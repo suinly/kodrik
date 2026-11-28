@@ -56,8 +56,8 @@ fn approval_view(
             vec![InlineButton {
                 text: language
                     .pick(
-                        "No checks for this session",
-                        "Без проверок для этого диалога",
+                        "Allow all for this session",
+                        "Разрешить всё для этого диалога",
                     )
                     .into(),
                 data: format!("ca:s:{}", approval.id),
@@ -185,12 +185,12 @@ impl GatewayRunner {
         let language = self.message_language(message);
         if !matches!(
             args,
-            [] | ["trusted" | "review" | "ask" | "on" | "off" | "status"]
+            [] | ["allow-all" | "trusted" | "review" | "ask" | "on" | "off" | "status"]
         ) {
             return Ok(language
                 .pick(
-                    "Use /audit trusted|review|ask|status.",
-                    "Используйте /audit trusted|review|ask|status.",
+                    "Use /audit allow-all|review|ask|status.",
+                    "Используйте /audit allow-all|review|ask|status.",
                 )
                 .into());
         }
@@ -205,7 +205,7 @@ impl GatewayRunner {
                 session = runner.new_session(&conversation).await?.id().clone();
             }
             let mode = match *value {
-                "trusted" | "off" => CommandAuditMode::Trusted,
+                "allow-all" | "trusted" | "off" => CommandAuditMode::Trusted,
                 "review" | "on" => CommandAuditMode::Review,
                 "ask" => CommandAuditMode::Ask,
                 _ => unreachable!(),
@@ -214,7 +214,7 @@ impl GatewayRunner {
         }
         let mode = store.command_audit_mode(session.as_str()).await?;
         Ok(format!(
-            "◈ {}: {}.{}\n/audit trusted — {}\n/audit review — {}\n/audit ask — {}",
+            "◈ {}: {}.{}\n/audit allow-all — {}\n/audit review — {}\n/audit ask — {}",
             language.pick("Session command mode", "Режим инструментов диалога"),
             mode.label(language),
             if mode == CommandAuditMode::Trusted {
@@ -491,7 +491,7 @@ impl GatewayRunner {
             store
                 .disable_command_audit_for_approval(session.id().as_str(), id)
                 .await?;
-            return Ok(language.pick("No checks for this session. Pending tool calls may proceed. /audit review enables AI review; /audit ask always asks.", "Без проверок для этого диалога. Ожидающие действия могут выполняться. /audit review включает проверку ИИ; /audit ask спрашивает всегда."));
+            return Ok(language.pick("Allow all is enabled for this session. Pending tool calls may proceed. /audit review enables AI review; /audit ask always asks.", "Для этого диалога включён режим «Разрешать всё». Ожидающие действия могут выполняться. /audit review включает проверку ИИ; /audit ask спрашивает всегда."));
         }
         let approve = *action == "a";
         store

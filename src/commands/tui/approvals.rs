@@ -38,7 +38,7 @@ pub(super) fn update_audit_picker(app: &mut App, key: KeyEvent) -> Option<String
             let picker = app.audit_picker.take()?;
             return Some(format!(
                 "/audit {}{}",
-                AUDIT_MODES[picker.choice].code(),
+                AUDIT_MODES[picker.choice].command_argument(),
                 picker
                     .session
                     .map_or_else(String::new, |id| format!(" {}", id.as_str()))
@@ -150,7 +150,7 @@ pub(super) fn update(app: &mut App, key: KeyEvent) -> Option<String> {
                     0 => format!("/approve {}", approval.id),
                     1 => format!("/deny {}", approval.id),
                     2 => format!(
-                        "/audit trusted {} {}",
+                        "/audit allow-all {} {}",
                         app.shown_approvals.get(&approval.id)?,
                         approval.id
                     ),
@@ -242,7 +242,7 @@ pub(super) async fn handle_command(
         app.push_kodrik_message(if error.is::<crate::agent::command_audit::CommandApprovalUnavailable>() {
             app.language.pick("This tool call is no longer pending. Refresh with /approvals.", "Это действие больше не ожидает решения. Обновите список через /approvals.")
         } else {
-            app.language.pick("Could not apply the command control. Check the session ID and use /audit trusted|review|ask|status [SESSION_ID] or /approvals.", "Не удалось применить управление командой. Проверьте ID сеанса и используйте /audit trusted|review|ask|status [SESSION_ID] или /approvals.")
+            app.language.pick("Could not apply the command control. Check the session ID and use /audit allow-all|review|ask|status [SESSION_ID] or /approvals.", "Не удалось применить управление командой. Проверьте ID сеанса и используйте /audit allow-all|review|ask|status [SESSION_ID] или /approvals.")
         }.into());
         if let Err(error) = refresh(app, runner, conversation).await {
             log::warn!("Could not refresh command approvals: {error:#}");
@@ -343,14 +343,17 @@ async fn audit_command(
     anyhow::ensure!(
         matches!(
             args,
-            [] | ["trusted" | "review" | "ask" | "on" | "off" | "status"]
-                | ["trusted" | "review" | "ask" | "on" | "off" | "status", _]
-                | ["trusted" | "off", _, _]
+            [] | ["allow-all" | "trusted" | "review" | "ask" | "on" | "off" | "status"]
+                | [
+                    "allow-all" | "trusted" | "review" | "ask" | "on" | "off" | "status",
+                    _
+                ]
+                | ["allow-all" | "trusted" | "off", _, _]
         ),
         "{}",
         app.language.pick(
-            "Use /audit trusted|review|ask|status [SESSION_ID].",
-            "Используйте /audit trusted|review|ask|status [SESSION_ID]."
+            "Use /audit allow-all|review|ask|status [SESSION_ID].",
+            "Используйте /audit allow-all|review|ask|status [SESSION_ID]."
         )
     );
     let store = runner
@@ -380,7 +383,7 @@ async fn audit_command(
             session = runner.new_session(conversation).await?.id().clone();
         }
     }
-    if let ["trusted" | "off", _, approval_id] = args {
+    if let ["allow-all" | "trusted" | "off", _, approval_id] = args {
         anyhow::ensure!(
             app.shown_approvals.get(*approval_id).map(String::as_str) == Some(session.as_str())
                 && app
@@ -394,7 +397,7 @@ async fn audit_command(
             .await?;
     } else if args[0] != "status" {
         let mode = match args[0] {
-            "trusted" | "off" => CommandAuditMode::Trusted,
+            "allow-all" | "trusted" | "off" => CommandAuditMode::Trusted,
             "review" | "on" => CommandAuditMode::Review,
             "ask" => CommandAuditMode::Ask,
             _ => unreachable!(),
@@ -406,7 +409,7 @@ async fn audit_command(
         app.approval_session = Some(session.clone());
     }
     app.push_kodrik_message(format!(
-        "{}: {}. {}: {}.{}\n/audit trusted|review|ask {}",
+        "{}: {}. {}: {}.{}\n/audit allow-all|review|ask {}",
         app.language.pick("Session", "Сеанс"),
         session.as_str(),
         app.language.pick("Tool mode", "Режим инструментов"),
@@ -528,7 +531,7 @@ mod tests {
         assert_eq!(app.approval_choice, Some(2));
         assert_eq!(
             app.update(key(KeyCode::Enter)).as_deref(),
-            Some("/audit trusted cli:once:owner request")
+            Some("/audit allow-all cli:once:owner request")
         );
         assert_eq!(app.update(key(KeyCode::Enter)), None);
         assert_eq!(
@@ -661,7 +664,7 @@ mod tests {
             None
         );
         let command = app.update(key(KeyCode::Enter)).unwrap();
-        assert_eq!(command, format!("/audit trusted {}", active.as_str()));
+        assert_eq!(command, format!("/audit allow-all {}", active.as_str()));
         decide(&mut app, &runner, &conversation, &command)
             .await
             .unwrap();
@@ -758,7 +761,7 @@ mod tests {
                 .last()
                 .unwrap()
                 .content
-                .contains("/audit trusted|review|ask")
+                .contains("/audit allow-all|review|ask")
         );
         for input in ["/audit maybe", "/audit on missing", "/audit on extra extra"] {
             assert!(
@@ -1194,7 +1197,7 @@ mod tests {
         assert!(
             footer.contains("> Allow once")
                 && footer.contains("Reject")
-                && footer.contains("No checks for this session")
+                && footer.contains("Allow all for this session")
         );
         assert!(!footer.contains("draft message"));
         app.language = crate::i18n::Language::Ru;
@@ -1211,7 +1214,7 @@ mod tests {
         assert!(
             text.contains("> Разрешить один раз")
                 && text.contains("Отклонить")
-                && text.contains("Без проверок для этого сеанса")
+                && text.contains("Разрешить всё для этого сеанса")
         );
         for (width, height) in [(1, 1), (3, 3), (8, 5)] {
             let mut small = Terminal::new(TestBackend::new(width, height)).unwrap();

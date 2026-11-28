@@ -39,7 +39,7 @@ its endpoint. Already accepted tasks and their conversations are preserved.
 
 Each webhook has its own **Webhook tool audit** setting:
 
-- `trusted` — **No checks**: tools run without audit or confirmation.
+- `trusted` — **Allow all**: tools run without audit or confirmation.
 - `review` — **AI review**: tools, including MCP calls, are reviewed; risky or
   unclear actions require approval.
 - `ask` — **Always ask**: every tool call requires approval, without AI review.

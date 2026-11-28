@@ -13,7 +13,7 @@ export function useWebhooks(active:Ref<boolean>) {
   const confirmation=ref<'rotate'|'delete'|null>(null)
   const draft=reactive({name:'',instruction:'',enabled:true,command_audit_mode:'review' as CommandAuditMode})
   const auditModes=computed(()=>[
-    {value:'trusted',label:t('Без проверок')},
+    {value:'trusted',label:t('Разрешать всё')},
     {value:'review',label:t('Проверка ИИ')},
     {value:'ask',label:t('Спрашивать всегда')},
   ])

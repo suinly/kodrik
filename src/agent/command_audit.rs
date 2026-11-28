@@ -21,6 +21,13 @@ pub(crate) enum CommandAuditMode {
 }
 
 impl CommandAuditMode {
+    pub(crate) fn command_argument(self) -> &'static str {
+        match self {
+            Self::Trusted => "allow-all",
+            _ => self.code(),
+        }
+    }
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Trusted => "trusted",
@@ -30,7 +37,7 @@ impl CommandAuditMode {
     }
     pub(crate) fn label(self, language: crate::i18n::Language) -> &'static str {
         match self {
-            Self::Trusted => language.pick("No checks", "Без проверок"),
+            Self::Trusted => language.pick("Allow all", "Разрешать всё"),
             Self::Review => language.pick("AI review", "Проверка ИИ"),
             Self::Ask => language.pick("Always ask", "Спрашивать всегда"),
         }

@@ -5,7 +5,7 @@ import {t} from '../utils/i18n'
 const props=defineProps<{mode:CommandAuditMode;disabled?:boolean;loading?:boolean;profile?:boolean;compactMobile?:boolean}>()
 const emit=defineEmits<{select:[mode:CommandAuditMode]}>()
 const commandAuditModes = [
-  {value:'trusted',label:'Без проверок',icon:'i-lucide-shield-off',description:'Инструменты выполняются без проверки и подтверждения.'},
+  {value:'trusted',label:'Разрешать всё',icon:'i-lucide-shield-off',description:'Инструменты выполняются без проверки и подтверждения.'},
   {value:'review',label:'Проверка ИИ',icon:'i-lucide-shield-check',description:'ИИ проверяет все инструменты, включая MCP, и запрашивает разрешение для рискованных или неясных действий.'},
   {value:'ask',label:'Спрашивать всегда',icon:'i-lucide-hand',description:'Каждый вызов инструмента требует вашего разрешения. Проверка ИИ не используется.'},
 ] as const

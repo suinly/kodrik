@@ -167,9 +167,12 @@ pub(super) fn audit_mode(
 ) -> anyhow::Result<crate::agent::command_audit::CommandAuditMode> {
     let parts = input.split_whitespace().collect::<Vec<_>>();
     let ["/audit", mode] = parts.as_slice() else {
-        anyhow::bail!("Use /audit trusted|review|ask for the current server session");
+        anyhow::bail!("Use /audit allow-all|review|ask for the current server session");
     };
-    mode.parse()
+    match *mode {
+        "allow-all" => Ok(crate::agent::command_audit::CommandAuditMode::Trusted),
+        _ => mode.parse(),
+    }
 }
 
 #[derive(Debug)]
@@ -854,7 +857,8 @@ impl Remote {
             }
             input if input.starts_with("/audit ") => {
                 let parts = input.split_whitespace().collect::<Vec<_>>();
-                if let ["/audit", "trusted", session, approval_id] = parts.as_slice() {
+                if let ["/audit", "allow-all" | "trusted", session, approval_id] = parts.as_slice()
+                {
                     ensure!(
                         *session == self.session.as_str()
                             && app
@@ -878,8 +882,8 @@ impl Remote {
                 }
                 let mode = audit_mode(input).map_err(|_| {
                     anyhow::anyhow!(app.language.pick(
-                        "Use /audit trusted|review|ask for the current server session",
-                        "Используйте /audit trusted|review|ask для текущего диалога на сервере"
+                        "Use /audit allow-all|review|ask for the current server session",
+                        "Используйте /audit allow-all|review|ask для текущего диалога на сервере"
                     ))
                 })?;
                 self.chat

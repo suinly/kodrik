@@ -178,7 +178,7 @@ export const en = {
   'Нет аккаунтов для отображения.': 'No accounts to show.',
   'Учтены только сохранённые записи вызовов в личных пространствах. Общие, отозванные и удалённые данные не учитываются. Это не счёт от поставщика.': 'Only retained call records in personal spaces are counted. Shared, revoked, and deleted data are excluded. This is not a provider invoice.',
   'Учёт неполный: старые вызовы или данные провайдера могут отсутствовать.': 'Incomplete tracking: older calls or provider data may be missing.',
-  'Без проверок': 'No checks',
+  'Разрешать всё': 'Allow all',
   'Проверка ИИ': 'AI review',
   'Спрашивать всегда': 'Always ask',
   'Проверка инструментов: {0}': 'Tool audit: {0}',

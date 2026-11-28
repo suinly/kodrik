@@ -692,7 +692,7 @@ async fn telegram_background_approval_scan_keeps_delivery_cap_and_context_budget
 async fn telegram_audit_commands_toggle_only_the_private_active_session_without_model_work() {
     let (_dir, gateway, store, sent, _, _) = setup_with_model(vec![], Arc::new(NoModel)).await;
     let conversation = SessionId::new("telegram:test:42");
-    for text in ["/audit status", "/audit off", "/audit status"] {
+    for text in ["/audit status", "/audit allow-all", "/audit status"] {
         assert!(
             gateway
                 .handle_session_command(&command(text))
@@ -743,7 +743,7 @@ async fn telegram_audit_commands_toggle_only_the_private_active_session_without_
     for (mode, label) in [
         (
             crate::agent::command_audit::CommandAuditMode::Trusted,
-            "Без проверок",
+            "Разрешать всё",
         ),
         (
             crate::agent::command_audit::CommandAuditMode::Review,

@@ -690,8 +690,8 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                     language.pick("Allow once", "Разрешить один раз"),
                     language.pick("Reject", "Отклонить"),
                     language.pick(
-                        "No checks for this session",
-                        "Без проверок для этого сеанса",
+                        "Allow all for this session",
+                        "Разрешить всё для этого сеанса",
                     ),
                 ]
                 .into_iter()
@@ -1480,7 +1480,7 @@ mod tests {
         assert!(text.contains("unsafe\\u{1b}[31m\\u{202e}"), "{text}");
         assert!(text.contains("> Reject"));
         assert!(!text.contains("do not show this draft"));
-        assert!(!text.contains("No checks for this session"));
+        assert!(!text.contains("Allow all for this session"));
         assert!(!terminal.backend().cursor_visible());
         for _ in 0..10 {
             app.update(crossterm::event::KeyEvent::new(
@@ -1739,7 +1739,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert!(row(23).starts_with(" ◈ No checks · test-model"));
+        assert!(row(23).starts_with(" ◈ Allow all · test-model"));
         assert_eq!(buffer[(1, 23)].fg, Color::Yellow);
         assert!(row(0).trim().is_empty());
         let notice = (74..80)

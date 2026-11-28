@@ -264,7 +264,7 @@ This control covers every tool call, including file tools and MCP. The existing
 
 The top of a Web or TUI chat shows an icon and the current command mode. Choose:
 
-- **No checks**: execute tools without review or confirmation.
+- **Allow all**: execute tools without review or confirmation.
 - **AI review** (default): System One reviews each tool call and asks about risky or
   uncertain effects.
 - **Always ask**: require permission for every tool call, without calling
@@ -283,8 +283,9 @@ security changes and uncertain effects require confirmation. An unavailable revi
 requires confirmation. Review the tool name, full arguments and reason:
 
 - In Web or a private Telegram bot chat, choose **Allow once** or **Reject**.
+  A private Telegram bot chat also offers **Allow all for this session**.
 - In TUI, pending commands replace the input field with **Allow once**, **Reject**
-  and **No checks for this session**.
+  and **Allow all for this session**.
   Read the invocation above, select with ↑/↓ or j/k and confirm with Enter; Esc rejects it.
   **Allow once** is selected initially. Requests appear one at a time, and your draft
   returns after the last decision. `/approvals SESSION_ID` reviews another personal
@@ -302,16 +303,18 @@ still applies, so their requests cannot authorize a new child invocation.
 
 In Web, click the header mode button to change it. TUI shows the current mode in
 the bottom status line. TUI and Telegram accept
-`/audit trusted|review|ask|status`; TUI also accepts a trailing `SESSION_ID` to
-control another personal session in the same store. `/audit off` and `/audit on`
-remain aliases for No checks and AI review. These commands are handled directly
+`/audit allow-all|review|ask|status`; the local TUI also accepts a trailing
+`SESSION_ID` to control another personal session in the same store.
+`/audit trusted` remains an alias for `/audit allow-all`.
+The local TUI and Telegram also keep `/audit off` and `/audit on` as aliases
+for Allow all and AI review. These commands are handled directly
 by the interface and are not sent to the model.
 
 In TUI, `/audit` without arguments opens a mode picker with the current mode
 selected. Use ↑/↓ or j/k to move, Enter to apply, and Esc to close without changes.
 
 The mode survives restart and applies to the session's child agents. Changing it
-affects tool calls that have not started. No checks releases pending requests;
+affects tool calls that have not started. Allow all releases pending requests;
 previously rejected invocations stay rejected. Always ask also blocks tool calls
 already assessed as safe, until explicitly approved.
 

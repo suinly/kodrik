@@ -1217,6 +1217,10 @@ fn remote_sessions_later_page_failure_keeps_rows_and_retries_same_offset() {
 #[test]
 fn remote_audit_rejects_ignored_session_or_approval_arguments() {
     assert!(remote::audit_mode("/audit trusted unrelated approval").is_err());
+    assert!(remote::audit_mode("/audit allow-all unrelated approval").is_err());
+    for input in ["/audit allow-all", "/audit trusted"] {
+        assert_eq!(remote::audit_mode(input).unwrap().code(), "trusted");
+    }
     assert_eq!(remote::audit_mode("/audit ask").unwrap().code(), "ask");
 }
 

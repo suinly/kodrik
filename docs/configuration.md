@@ -191,7 +191,7 @@ calls from one model response share one review request, with a separate decision
 for each call. Reviews have a 15-second timeout, no retries and a bounded output;
 failure requires user confirmation. See [command approvals](usage.md#command-approvals).
 The default mode is **AI review**. In **Profile → Tool audit in new conversations**, choose
-**No checks**, **AI review**, or **Always ask** for new sessions. Existing sessions
+**Allow all**, **AI review**, or **Always ask** for new sessions. Existing sessions
 keep their mode, which can be changed in the chat header. These persistent settings
 are stored per user, separately from TOML.
 
