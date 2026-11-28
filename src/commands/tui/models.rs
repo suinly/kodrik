@@ -184,9 +184,13 @@ pub(super) fn refresh(
 ) -> anyhow::Result<bool> {
     let model = runner.effective_model_identity(session)?;
     let model_override = session.model_override().map(str::to_owned);
-    let changed = app.model != model || app.model_override != model_override;
+    let context_limit = runner.context_window_tokens(session).map(u64::from);
+    let changed = app.model != model
+        || app.model_override != model_override
+        || app.context_limit != context_limit;
     app.model = model;
     app.model_override = model_override;
+    app.context_limit = context_limit;
     Ok(changed)
 }
 
@@ -263,6 +267,9 @@ mod draft_tests {
         fn identity(&self) -> String {
             format!("test:{}", self.0)
         }
+        fn context_window_tokens(&self) -> Option<u32> {
+            Some(if self.0 == "chosen" { 400_000 } else { 250_000 })
+        }
         async fn list_models(&self) -> anyhow::Result<Vec<String>> {
             Ok(vec!["chosen".into()])
         }
@@ -321,9 +328,11 @@ mod draft_tests {
             let session = runner.load_session(conversation.clone()).await.unwrap();
             refresh(&mut app, &runner, &session).unwrap();
             assert_eq!(app.model, "test:chosen");
+            assert_eq!(app.context_limit, Some(400_000));
             assert_eq!(session.id(), draft.id());
             handle_command(&mut app, &runner, &conversation, "/model").await;
             assert_eq!(app.model_override, None);
+            assert_eq!(app.context_limit, Some(250_000));
             assert!(store.list().await.unwrap().is_empty());
         }
         handle_command(&mut app, &runner, &conversation, "/model chosen").await;

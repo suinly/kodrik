@@ -63,7 +63,7 @@ fn remote_context_tokens_follow_server_snapshots() {
 }
 
 #[test]
-fn remote_footer_shows_session_total_without_token_count_and_clears_it_without_data() {
+fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_without_data() {
     use ratatui::{Terminal, backend::TestBackend};
 
     let mut view = snapshot();
@@ -71,6 +71,7 @@ fn remote_footer_shows_session_total_without_token_count_and_clears_it_without_d
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     let run = view.run.as_mut().unwrap();
     run["context_tokens"] = json!(12_000);
+    run["context_limit"] = json!(250_000);
     run["session_cost"] = json!({"total_usd":0.023456,"partial":true,"calls":[]});
     run["run_cost"] = json!({"total_usd":0.01,"partial":false});
     remote::project(&mut app, &view).unwrap();
@@ -81,13 +82,16 @@ fn remote_footer_shows_session_total_without_token_count_and_clears_it_without_d
             .collect::<String>()
     };
     let row = footer(&terminal);
-    assert!(row.contains("≥$0.023456") && !row.contains("12K"), "{row}");
+    assert!(row.contains("≥$0.023456"), "{row}");
+    assert!(row.contains("12K · 5%"), "{row}");
 
     view.run.as_mut().unwrap()["session_cost"] = serde_json::Value::Null;
+    view.run.as_mut().unwrap()["context_limit"] = serde_json::Value::Null;
     remote::project(&mut app, &view).unwrap();
     terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
     let row = footer(&terminal);
     assert!(!row.contains("12K") && !row.contains('$'), "{row}");
+    assert!(!row.contains('%'), "{row}");
 }
 
 #[test]

@@ -22,8 +22,8 @@ their existing server-side sandbox; device access adds only the tools approved
 on that device. Selecting another conversation in one interface does not move
 the environment to it.
 
-The footer shows the server-reported context token count when available. It is
-cleared when switching to a session without a context estimate.
+The footer shows the context token count and the percentage of the selected
+model's context window (e.g. `25K · 5%`) when the server reports both values.
 
 When launched inside Herdr, remote TUI reports working, approval-blocked and idle
 states and releases the pane on exit. Herdr's restart command preserves remote

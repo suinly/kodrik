@@ -16,6 +16,7 @@ pub struct App {
     pub remote_grant: Option<RemoteGrant>,
     pub remote_grant_scroll: usize,
     pub context_tokens: Option<u64>,
+    pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
     pub compacting: bool,

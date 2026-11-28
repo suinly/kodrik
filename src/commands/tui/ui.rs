@@ -908,8 +908,21 @@ fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
         .model
         .split_once('/')
         .map_or(app.model.as_str(), |(_, model)| model);
+    let context = app
+        .context_tokens
+        .zip(app.context_limit.filter(|limit| *limit > 0))
+        .map(|(tokens, limit)| {
+            let percent = (tokens as f64 / limit as f64 * 100.0).round();
+            let count = if tokens < 1_000 {
+                tokens.to_string()
+            } else {
+                format!("{:.0}K", tokens as f64 / 1_000.0)
+            };
+            format!("{count} · {percent:.0}%")
+        });
     for text in [
         (!model.is_empty()).then(|| literal_text(model)),
+        context,
         app.remote_environment
             .as_deref()
             .filter(|name| !name.is_empty())
@@ -1370,6 +1383,33 @@ mod tests {
             .collect::<String>();
         assert!(row.contains("model · <$0.000001"), "{row}");
         assert!(!row.contains("12K") && !row.contains("provider/"), "{row}");
+    }
+
+    #[test]
+    fn footer_shows_compact_context_usage_only_when_usage_and_limit_are_known() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let mut app = App {
+            language: crate::i18n::Language::Ru,
+            context_compaction_threshold: Some(20_000),
+            ..Default::default()
+        };
+        for (tokens, limit, label) in [
+            (Some(0), Some(250_000), Some("0 · 0%")),
+            (Some(999), Some(10_000), Some("999 · 10%")),
+            (Some(25_000), Some(500_000), Some("25K · 5%")),
+            (Some(12_000), Some(0), None),
+            (None, Some(250_000), None),
+        ] {
+            app.context_tokens = tokens;
+            app.context_limit = limit;
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let row = screen_lines(&terminal).last().unwrap();
+            if let Some(label) = label {
+                assert!(row.contains(label), "{row}");
+            } else {
+                assert!(!row.contains('%'), "{row}");
+            }
+        }
     }
 
     #[test]

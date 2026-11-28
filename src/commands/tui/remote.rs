@@ -2072,6 +2072,7 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
         .into();
     app.model_override = run["model_override"].as_str().map(str::to_owned);
     app.context_tokens = run["context_tokens"].as_u64();
+    app.context_limit = run["context_limit"].as_u64();
     app.context_compaction_threshold = run["context_compaction_threshold"].as_u64();
     let cost = &run["session_cost"];
     app.session_cost = cost["total_usd"].as_f64().zip(cost["partial"].as_bool());
