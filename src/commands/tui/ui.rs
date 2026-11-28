@@ -960,6 +960,14 @@ pub(super) fn tool_command_line(message: &AppMessage, index: usize) -> bool {
     if let Some(end) = message.content.lines().position(|line| line == "Arguments") {
         return index > 0 && index < end;
     }
+    if message
+        .content
+        .lines()
+        .nth(index)
+        .is_some_and(|line| line.starts_with("│ ") || line.starts_with("+ "))
+    {
+        return false;
+    }
     index > 0
         && message
             .content
@@ -1008,6 +1016,12 @@ pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<
                 dim
             },
         ));
+    }
+    if let Some(body) = line.strip_prefix("│ ") {
+        return Line::from(vec![
+            Span::styled("│ ", dim),
+            Span::styled(body.to_owned(), neutral),
+        ]);
     }
     if let Some((label, body)) = line.split_once(" │ ") {
         return Line::from(vec![

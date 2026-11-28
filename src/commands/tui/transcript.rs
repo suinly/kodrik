@@ -1,6 +1,10 @@
 use super::app::{App, AppMessage};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+pub(super) fn expand_hint(language: crate::i18n::Language) -> &'static str {
+    language.pick("Ctrl+T to expand", "Ctrl+T — развернуть")
+}
+
 // Keep multiline text readable, while retaining all other metadata (including truncation and paths).
 pub fn payload(value: &serde_json::Value) -> String {
     if let Some(text) = value.as_str() {
@@ -71,12 +75,11 @@ impl App {
                     if self.tools_expanded {
                         let header = message.content.lines().next().unwrap_or_default();
                         message.content = format!("{header}\n{full}");
-                    } else {
+                    } else if !message.content.lines().last().is_some_and(|line| {
+                        line.starts_with("+ ") && line.contains(" (Ctrl+T ") && line.ends_with(')')
+                    }) {
                         message.content.push('\n');
-                        message.content.push_str(
-                            self.language
-                                .pick("Ctrl+T to expand", "Ctrl+T — развернуть"),
-                        );
+                        message.content.push_str(expand_hint(self.language));
                     }
                 }
                 message

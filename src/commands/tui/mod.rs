@@ -1607,47 +1607,41 @@ fn short(text: &str, limit: usize) -> String {
 }
 
 fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -> String {
-    const PREVIEW_LINES: usize = 4;
-    ["stdout", "stderr"]
+    let streams = if output["exit_code"].as_i64() == Some(0) && output["timed_out"] != true {
+        ["stdout", "stderr"]
+    } else {
+        ["stderr", "stdout"]
+    };
+    let Some(text) = streams
         .into_iter()
-        .filter_map(|stream| {
-            let lines = output[stream]
-                .as_str()
-                .unwrap_or("")
-                .lines()
-                .enumerate()
-                .filter(|(_, line)| !line.trim().is_empty())
-                .collect::<Vec<_>>();
-            if lines.is_empty() {
-                return None;
-            }
-            let tail_start = lines.len().saturating_sub(PREVIEW_LINES);
-            let hidden = lines[tail_start].0;
-            let notice = (hidden > 0).then(|| {
-                let label = language.pick("Hidden lines above", "Строк скрыто выше");
-                format!("  {stream} │ … {label}: {hidden}")
-            });
-            let tail = lines[tail_start..]
-                .iter()
-                .enumerate()
-                .map(|(index, (_, line))| {
-                    let label = if index == 0 && hidden == 0 {
-                        stream
-                    } else {
-                        "      "
-                    };
-                    format!("  {label} │ {}", short(line, 160))
-                });
-            Some(
-                notice
-                    .into_iter()
-                    .chain(tail)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .filter_map(|stream| output[stream].as_str())
+        .find(|text| !text.trim().is_empty())
+    else {
+        return String::new();
+    };
+
+    let mut lines = text.lines();
+    let mut preview = lines
+        .by_ref()
+        .take(4)
+        .map(|line| format!("│ {}", short(line, 160)))
+        .collect::<Vec<_>>();
+    let hidden = lines.count();
+    if hidden > 0 {
+        let en = if hidden == 1 { "line" } else { "lines" };
+        let ru = match (hidden % 10, hidden % 100) {
+            (_, 11..=14) => "строк",
+            (1, _) => "строка",
+            (2..=4, _) => "строки",
+            _ => "строк",
+        };
+        preview.push(format!(
+            "+ {hidden} {} ({})",
+            language.pick(en, ru),
+            transcript::expand_hint(language)
+        ));
+    }
+    preview.join("\n")
 }
 
 #[cfg(test)]
@@ -1655,7 +1649,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transcript_refresh_changes_full_data_with_identical_compact_tail() {
+    fn transcript_refresh_changes_full_data_with_identical_compact_preview() {
         use crate::agent::message::{ToolCall, ToolResult};
         let history = |prefix: &str| {
             let mut session = Session::new(SessionId::new("transcript"));
@@ -1664,7 +1658,7 @@ mod tests {
                 name: "exec_command".into(),
                 arguments: serde_json::json!({"cmd":"echo test"}),
             }));
-            session.push(Message::ToolResult(ToolResult { call_id: "c".into(), content: serde_json::json!({"exit_code":0,"stdout":format!("{prefix}\na\nb\nc\nd"),"stdout_truncated":true,"stdout_path":"/available/output"}).into() }));
+            session.push(Message::ToolResult(ToolResult { call_id: "c".into(), content: serde_json::json!({"exit_code":0,"stdout":format!("a\nb\nc\nd\n{prefix}"),"stdout_truncated":true,"stdout_path":"/available/output"}).into() }));
             session
         };
         let mut app = App::default();
@@ -1997,7 +1991,7 @@ mod tests {
         );
         assert_eq!(
             app.messages[1].content,
-            "код выхода 1\n  stderr │ unchanged error detail"
+            "код выхода 1\n│ unchanged error detail"
         );
         app.update_plan(
             crate::agent::tools::TaskPlan::parse(
@@ -2484,13 +2478,13 @@ mod tests {
             AgentEvent::ToolFinished {
                 call_id: "1".into(),
                 failed: false,
-                output: serde_json::json!({"exit_code": 1, "stdout": "first\nsecond\nthird\nfourth", "stderr": ""}),
+                output: serde_json::json!({"exit_code": 1, "stdout": "first\nsecond\nthird\nfourth\nfifth", "stderr": ""}),
             },
         );
         assert_eq!(app.messages.len(), 1);
         assert_eq!(
-            app.messages[0].content,
-            "exec_command — exit 1\n$ cargo test -q\n  stdout │ first\n         │ second\n         │ third\n         │ fourth"
+            app.display_messages()[0].content,
+            "exec_command — exit 1\n$ cargo test -q\n│ first\n│ second\n│ third\n│ fourth\n+ 1 line (Ctrl+T to expand)"
         );
         assert!(matches!(
             app.messages[0].role,
@@ -2533,27 +2527,29 @@ mod tests {
     }
 
     #[test]
-    fn command_output_keeps_both_stream_tails() {
-        let output = serde_json::json!({
-            "stdout": "one\ntwo\nthree\nfour",
-            "stderr": "warning\nerror"
+    fn command_output_prefers_stdout_on_success_and_stderr_on_failure() {
+        let mut output = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "result",
+            "stderr": "warning"
         });
-        assert_eq!(
-            command_output(&output, crate::i18n::Language::En),
-            "  stdout │ one\n         │ two\n         │ three\n         │ four\n  stderr │ warning\n         │ error"
-        );
+        assert_eq!(command_output(&output, Language::En), "│ result");
+        output["exit_code"] = serde_json::json!(1);
+        assert_eq!(command_output(&output, Language::En), "│ warning");
+        output["stderr"] = serde_json::json!("");
+        assert_eq!(command_output(&output, Language::En), "│ result");
     }
 
     #[test]
-    fn command_output_limits_stderr_to_last_four_lines() {
-        let output = serde_json::json!({"stderr": "one\n\ntwo\nthree\nfour\nfive"});
+    fn command_output_shows_first_four_lines_and_counts_the_rest_below() {
+        let output =
+            serde_json::json!({"exit_code": 0, "stdout": "one\n\nthree\nfour\nfive\nsix\n"});
         assert_eq!(
-            command_output(&output, crate::i18n::Language::En),
-            "  stderr │ … Hidden lines above: 2\n         │ two\n         │ three\n         │ four\n         │ five"
+            command_output(&output, Language::En),
+            "│ one\n│ \n│ three\n│ four\n+ 2 lines (Ctrl+T to expand)"
         );
         assert!(
-            command_output(&output, crate::i18n::Language::Ru)
-                .starts_with("  stderr │ … Строк скрыто выше: 2\n")
+            command_output(&output, Language::Ru).ends_with("+ 2 строки (Ctrl+T — развернуть)")
         );
     }
 
