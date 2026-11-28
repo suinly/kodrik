@@ -21,9 +21,82 @@ use super::{app::App, directory_prompt::DirectoryPrompt, ui};
 use crate::i18n::Language;
 
 #[cfg(windows)]
-type TerminalOutput = io::BufWriter<io::Stderr>;
+type TerminalOutput = FrameOutput<io::Stderr>;
 #[cfg(not(windows))]
 type TerminalOutput = io::Stderr;
+
+#[cfg(any(windows, test))]
+struct FrameOutput<W> {
+    output: W,
+    pending: Vec<u8>,
+    batching: bool,
+}
+
+#[cfg(any(windows, test))]
+impl<W: io::Write> FrameOutput<W> {
+    fn new(output: W) -> Self {
+        Self {
+            output,
+            pending: Vec::new(),
+            batching: false,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<W: io::Write> io::Write for FrameOutput<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.pending.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.batching {
+            return Ok(());
+        }
+        let result = self.output.write_all(&self.pending);
+        self.pending.clear();
+        result?;
+        self.output.flush()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn draw_frame<W: io::Write>(
+    terminal: &mut Terminal<CrosstermBackend<FrameOutput<W>>>,
+    render: impl FnOnce(&mut ratatui::Frame),
+) -> io::Result<()> {
+    #[cfg(windows)]
+    use crossterm::Command;
+    use io::Write;
+
+    // WinAPI fallbacks need immediate flushes to preserve ordering with ANSI writes.
+    #[cfg(windows)]
+    if !crossterm::cursor::MoveTo(0, 0).is_ansi_code_supported() {
+        return terminal.draw(render).map(|_| ());
+    }
+    // Ratatui flushes after showing the cursor, then moves it in a separate write.
+    terminal.backend_mut().writer_mut().batching = true;
+    let result = terminal.draw(render).map(|_| ());
+    let output = terminal.backend_mut().writer_mut();
+    output.batching = false;
+    if result.is_err() {
+        output.pending.clear();
+    }
+    result?;
+    output.flush()
+}
+
+impl Tui {
+    fn render_frame(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()> {
+        io::stderr().sync_update(|_| {
+            #[cfg(windows)]
+            return draw_frame(&mut self.terminal, render);
+            #[cfg(not(windows))]
+            self.terminal.draw(render).map(|_| ())
+        })?
+    }
+}
 
 pub struct Tui {
     terminal: Terminal<CrosstermBackend<TerminalOutput>>,
@@ -49,9 +122,8 @@ impl Tui {
             execute!(io::stderr(), EnterAlternateScreen)?;
             enable_input_modes(io::stderr(), report_key_events)?;
             let output = io::stderr();
-            // Crossterm formats ANSI commands in pieces; avoid a console write per piece.
             #[cfg(windows)]
-            let output = io::BufWriter::new(output);
+            let output = FrameOutput::new(output);
             let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
             terminal.hide_cursor()?;
             Ok(Self { terminal })
@@ -71,11 +143,7 @@ impl Tui {
         {
             self.terminal.hide_cursor()?;
         }
-        io::stderr().sync_update(|_| {
-            self.terminal
-                .draw(|frame| ui::render(app, frame))
-                .map(|_| ())
-        })??;
+        self.render_frame(|frame| ui::render(app, frame))?;
         Ok(())
     }
 
@@ -86,11 +154,7 @@ impl Tui {
     ) -> anyhow::Result<bool> {
         self.terminal.hide_cursor()?;
         let mut can_allow = false;
-        io::stderr().sync_update(|_| {
-            self.terminal
-                .draw(|frame| can_allow = prompt.render(frame, language))
-                .map(|_| ())
-        })??;
+        self.render_frame(|frame| can_allow = prompt.render(frame, language))?;
         Ok(can_allow)
     }
 
@@ -181,6 +245,45 @@ impl Drop for Tui {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_input_and_cursor_are_sent_in_the_same_terminal_write() {
+        use ratatui::{TerminalOptions, Viewport, layout::Rect};
+
+        #[derive(Default)]
+        struct Writes(Vec<Vec<u8>>);
+        impl io::Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let writer = FrameOutput::new(Writes::default());
+        let mut terminal = Terminal::with_options(
+            CrosstermBackend::new(writer),
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, 80, 12)),
+            },
+        )
+        .unwrap();
+        let mut app = App::default();
+        app.insert_input("ab");
+        draw_frame(&mut terminal, |frame| ui::render(&mut app, frame)).unwrap();
+        terminal.backend_mut().writer_mut().output.0.clear();
+        app.insert_input("X");
+        draw_frame(&mut terminal, |frame| ui::render(&mut app, frame)).unwrap();
+        let writes = &terminal.backend().writer().output.0;
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        let output = String::from_utf8_lossy(&writes[0]);
+        assert!(
+            output.contains('X') && output.contains("\x1b[10;7H"),
+            "{output:?}"
+        );
+    }
 
     #[test]
     fn keyboard_protocol_is_enabled_and_reset() {
