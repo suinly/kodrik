@@ -1419,60 +1419,10 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             if name == "update_plan" {
                 return true;
             }
-            let tool = name.split(" · ").next().unwrap_or_default();
-            let is_command = tool == "exec_command";
-            app.full_tools.insert(
-                app.messages.len(),
-                if is_command {
-                    format!("$ {}", arguments["cmd"].as_str().unwrap_or_default())
-                } else {
-                    transcript::payload(&arguments)
-                },
-            );
-            let detail = match tool {
-                "exec_command" => arguments.get("cmd"),
-                "apply_patch" => arguments.get("workdir"),
-                "view_image" => arguments.get("path"),
-                _ => None,
-            }
-            .and_then(|value| value.as_str())
-            .map(|value| {
-                if is_command {
-                    let command: String = value.trim().chars().take(120).collect();
-                    format!(
-                        "\n$ {}{}",
-                        command.replace('\n', "\n  "),
-                        if value.trim().chars().count() > 120 {
-                            "…"
-                        } else {
-                            ""
-                        }
-                    )
-                } else {
-                    format!(": {}", short(value, 120))
-                }
-            })
-            .unwrap_or_default();
-            let mut name = name;
-            if is_command {
-                if let Some(dir) = arguments["workdir"].as_str().filter(|dir| !dir.is_empty()) {
-                    let dir = dir.replace(['\r', '\n'], " ");
-                    name.push_str(&format!(" — {dir}"));
-                }
-                if let Some(ms) = arguments["timeout_ms"].as_u64() {
-                    if ms % 1000 == 0 {
-                        name.push_str(&format!(" — {}s", ms / 1000));
-                    } else {
-                        name.push_str(&format!(" — {ms}ms"));
-                    }
-                }
-            }
+            let (header, arguments_full) = tool_call_display(&name, &arguments, app.language);
+            app.full_tools.insert(app.messages.len(), arguments_full);
             app.pending_tools.insert(call_id, app.messages.len());
-            app.push_tool_message(if name == "wait_agent" {
-                format!("{name} — running")
-            } else {
-                format!("{name}{detail}")
-            });
+            app.push_tool_message(header);
         }
         AgentEvent::ToolFinished {
             call_id,
@@ -1487,107 +1437,79 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 .get(&call_id)
                 .copied()
                 .unwrap_or(app.messages.len());
+            let tool = app
+                .messages
+                .get(full_index)
+                .map(|message| tool_call_name(&message.content))
+                .unwrap_or_default();
+            let waiting = tool == "wait_agent";
+            let command_result = (tool == "exec_command" || tool.is_empty())
+                .then(|| output.get("exit_code"))
+                .flatten();
             let full = app.full_tools.entry(full_index).or_default();
-            if output.get("exit_code").is_some() {
-                let text = expanded_command_output(&output, app.language);
-                if !text.is_empty() {
-                    full.push('\n');
-                    full.push_str(&text);
-                }
-            } else {
-                full.push_str(&format!(
-                    "\n{}\n{}",
-                    if failed { "Error" } else { "Result" },
-                    transcript::payload(&output)
-                ));
+            let files = output["changed_files"].as_array();
+            let patch = !failed && tool == "apply_patch" && files.is_some();
+            if !failed && command_result.is_some() {
+                append_tool_details(full, &expanded_command_output(&output, app.language));
+            } else if !patch {
+                let label = if failed { "Error" } else { "Result" };
+                append_tool_details(full, &format!("{label}\n{}", transcript::payload(&output)));
             }
             let (failed, status, details) = if failed {
-                (
-                    true,
-                    short(
-                        output["error"]
-                            .as_str()
-                            .unwrap_or(app.language.pick("Tool error", "Ошибка инструмента")),
-                        160,
-                    ),
-                    String::new(),
-                )
-            } else if let Some(code) = output.get("exit_code") {
+                let details = output["error"]
+                    .as_str()
+                    .filter(|error| !error.is_empty())
+                    .map(|error| format!("│ {}", short(error, 160)))
+                    .unwrap_or_default();
+                (true, app.language.pick("failed", "ошибка").into(), details)
+            } else if let Some(code) = command_result {
                 let timed_out = output["timed_out"] == true;
                 let status = if timed_out {
                     app.language
                         .pick("timed out", "время ожидания истекло")
-                        .to_owned()
-                } else {
+                        .into()
+                } else if let Some(code) = code.as_i64() {
                     format!("{} {code}", app.language.pick("exit", "код выхода"))
+                } else {
+                    app.language.pick("failed", "ошибка").into()
                 };
                 let details = command_output(&output, app.language);
                 (timed_out || code.as_i64() != Some(0), status, details)
-            } else if let Some(files) = output["changed_files"].as_array() {
-                let details = files
-                    .iter()
-                    .filter_map(|file| {
-                        let path = file["path"].as_str()?;
-                        let added = file["added"].as_u64();
-                        let removed = file["removed"].as_u64();
-                        Some(match (added, removed) {
-                            (Some(added), Some(removed)) => {
-                                format!("  {path}  +{added} -{removed}")
-                            }
-                            _ => format!(
-                                "  {path}  ({})",
-                                file["action"]
-                                    .as_str()
-                                    .unwrap_or(app.language.pick("changed", "изменён"))
-                            ),
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+            } else if let Some(files) = files {
+                let (status, details) =
+                    patch_summary(files, if patch { full } else { "" }, app.language);
+                (false, status, details)
+            } else if waiting {
+                let (status, label) = match output["status"].as_str() {
+                    Some("running") => ("running", app.language.pick("running", "выполняется")),
+                    Some("stopped") => ("stopped", app.language.pick("stopped", "остановлен")),
+                    Some("failed") => ("failed", app.language.pick("failed", "ошибка")),
+                    _ => ("completed", app.language.pick("completed", "завершён")),
+                };
+                (status == "failed", label.into(), String::new())
+            } else {
                 (
                     false,
-                    format!(
-                        "{}: {}",
-                        app.language.pick("changed files", "изменено файлов"),
-                        files.len()
-                    ),
-                    details,
+                    app.language.pick("done", "готово").into(),
+                    String::new(),
                 )
-            } else if app
-                .messages
-                .get(full_index)
-                .is_some_and(|m| m.content.starts_with("wait_agent —"))
-            {
-                let status = match output["status"].as_str() {
-                    Some(status @ ("running" | "completed" | "stopped" | "failed")) => status,
-                    _ if output.get("error").is_some_and(|error| !error.is_null()) => "failed",
-                    _ => "completed",
-                };
-                (status == "failed", status.into(), String::new())
-            } else {
-                (false, short(&output.to_string(), 160), String::new())
             };
             if let Some(index) = app.pending_tools.remove(&call_id) {
-                app.messages[index].role = AppMessageRole::Tool(if failed {
+                let message = &mut app.messages[index];
+                message.role = AppMessageRole::Tool(if failed {
                     ToolState::Failed
-                } else if status == "running"
-                    && app.messages[index].content.starts_with("wait_agent —")
-                {
+                } else if waiting && output["status"] == "running" {
                     ToolState::Running
                 } else {
                     ToolState::Success
                 });
-                let content = &mut app.messages[index].content;
-                if content.starts_with("wait_agent —") {
-                    *content = format!("wait_agent — {status}");
-                } else {
-                    let header_end = content.find('\n').unwrap_or(content.len());
-                    content.insert_str(header_end, &format!(" — {status}"));
+                let header_end = message.content.find('\n').unwrap_or(message.content.len());
+                if let Some((header, _)) = message.content[..header_end].rsplit_once(" — ") {
+                    message
+                        .content
+                        .replace_range(header.len()..header_end, &format!(" — {status}"));
                 }
-                if !details.is_empty() {
-                    app.messages[index].content.push('\n');
-                    app.messages[index].content.push_str(&details);
-                }
+                append_tool_details(&mut message.content, &details);
                 return true;
             }
             app.push_tool_message(if details.is_empty() {
@@ -1605,6 +1527,158 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
     false
 }
 
+fn tool_call_name(content: &str) -> &str {
+    content
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split(" — ")
+        .next()
+        .unwrap_or_default()
+        .split(" · ")
+        .next()
+        .unwrap_or_default()
+}
+
+fn append_tool_details(content: &mut String, details: &str) {
+    if !details.is_empty() {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(details);
+    }
+}
+
+fn tool_call_display(name: &str, args: &serde_json::Value, language: Language) -> (String, String) {
+    use serde_json::Value;
+
+    let tool = tool_call_name(name);
+    let mut header = name.to_owned();
+    let shell = tool == "exec_command";
+    let patch = tool == "apply_patch";
+    let workdir = args["workdir"]
+        .as_str()
+        .filter(|dir| !dir.trim().is_empty());
+    let duration = |ms| {
+        if ms % 1000 == 0 {
+            format!("{}s", ms / 1000)
+        } else {
+            format!("{ms}ms")
+        }
+    };
+    if (shell || patch)
+        && let Some(dir) = workdir
+    {
+        header.push_str(&format!(" — {}", short(dir, 160)));
+    }
+    if shell && let Some(ms) = args["timeout_ms"].as_u64() {
+        header.push_str(&format!(" — {}", duration(ms)));
+    }
+    header.push_str(language.pick(" — running", " — выполняется"));
+
+    let full = if shell && let Some(cmd) = args["cmd"].as_str() {
+        let mut chars = cmd.trim().chars();
+        let preview: String = chars.by_ref().take(120).collect();
+        header.push_str(&format!(
+            "\n$ {}{}",
+            preview,
+            if chars.next().is_some() { "…" } else { "" }
+        ));
+        let mut full = format!("$ {cmd}");
+        // The recognized options are already in the header; retain any other supplied options.
+        if let Some(mut extra) = args.as_object().cloned() {
+            for key in ["cmd", "workdir", "timeout_ms"] {
+                extra.remove(key);
+            }
+            if !extra.is_empty() {
+                append_tool_details(&mut full, &transcript::payload(&Value::Object(extra)));
+            }
+        }
+        full
+    } else {
+        let pairs = args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                if (shell || patch) && key == "workdir" && workdir.is_some()
+                    || shell && key == "timeout_ms" && value.is_u64()
+                {
+                    return None;
+                }
+                let (key, text) = match value {
+                    Value::Null => return None,
+                    Value::String(text) if patch && key == "patch" => {
+                        let mut paths = text.lines().filter_map(|line| {
+                            [
+                                "*** Add File: ",
+                                "*** Delete File: ",
+                                "*** Update File: ",
+                                "*** Move to: ",
+                            ]
+                            .into_iter()
+                            .find_map(|prefix| line.strip_prefix(prefix))
+                        });
+                        let mut preview = paths
+                            .by_ref()
+                            .take(3)
+                            .map(|path| short(path, 48))
+                            .collect::<Vec<_>>();
+                        if paths.next().is_some() {
+                            preview.push("…".into());
+                        }
+                        (
+                            "patch",
+                            if preview.is_empty() {
+                                "…".into()
+                            } else {
+                                preview.join(", ")
+                            },
+                        )
+                    }
+                    Value::Number(_)
+                        if tool == "wait_agent" && key == "timeout_ms" && value.is_u64() =>
+                    {
+                        ("timeout", duration(value.as_u64()?))
+                    }
+                    Value::String(text) => (key.as_str(), short(text, 80)),
+                    Value::Array(_) => (key.as_str(), "[…]".into()),
+                    Value::Object(_) => (key.as_str(), "{…}".into()),
+                    _ => (key.as_str(), value.to_string()),
+                };
+                Some(format!("{}: {text}", short(key, 40)))
+            });
+        let mut pairs = pairs.peekable();
+        if pairs.peek().is_some() {
+            let preview = pairs.by_ref().take(4).collect::<Vec<_>>().join(" · ");
+            header.push_str(&format!(
+                "\n{}{}{}",
+                if patch && args["patch"].is_string() {
+                    "Δ "
+                } else {
+                    "  "
+                },
+                short(&preview, 160),
+                if pairs.next().is_some() {
+                    " · …"
+                } else {
+                    ""
+                }
+            ));
+        } else if !args.is_null() && !args.is_object() {
+            header.push_str("\n  …");
+        }
+        if patch && let Some(text) = args["patch"].as_str() {
+            text.to_owned()
+        } else if args.is_null() || args.as_object().is_some_and(|map| map.is_empty()) {
+            String::new()
+        } else {
+            transcript::payload(args)
+        }
+    };
+    (header, full)
+}
+
 fn short(text: &str, limit: usize) -> String {
     let clean = text.trim().replace(['\n', '\r', '\t'], " ");
     let mut chars = clean.chars();
@@ -1614,6 +1688,75 @@ fn short(text: &str, limit: usize) -> String {
     } else {
         result
     }
+}
+
+fn patch_summary(files: &[serde_json::Value], patch: &str, language: Language) -> (String, String) {
+    if files.is_empty() {
+        return (
+            language.pick("No changes", "Без изменений").into(),
+            String::new(),
+        );
+    }
+    let counts =
+        |file: &serde_json::Value| Some((file["added"].as_u64()?, file["removed"].as_u64()?));
+    let mut status = if let [file] = files {
+        let action = match file["action"].as_str() {
+            Some("added" | "add") => language.pick("Added", "Добавлен"),
+            Some("deleted" | "delete") => language.pick("Deleted", "Удалён"),
+            _ => language.pick("Edited", "Изменён"),
+        };
+        format!(
+            "{action} {}",
+            short(file["path"].as_str().unwrap_or("?"), 120)
+        )
+    } else if language == Language::Ru {
+        format!("Изменено файлов: {}", files.len())
+    } else {
+        format!("Edited {} files", files.len())
+    };
+    if let Some((added, removed)) = files
+        .iter()
+        .try_fold((0u64, 0u64), |(added, removed), file| {
+            let (a, r) = counts(file)?;
+            Some((added.checked_add(a)?, removed.checked_add(r)?))
+        })
+    {
+        status.push_str(&format!(" (+{added} -{removed})"));
+    }
+    let mut rows = Vec::new();
+    if files.len() > 1 {
+        for file in files.iter().take(6) {
+            let path = short(file["path"].as_str().unwrap_or("?"), 120);
+            rows.push(match counts(file) {
+                Some((a, r)) => format!("  {path}  +{a} -{r}"),
+                None => format!("  {path}"),
+            });
+        }
+        if files.len() > 6 {
+            rows.push(format!(
+                "  … +{} {}",
+                files.len() - 6,
+                language.pick("files", "файлов")
+            ));
+        }
+    }
+    let mut lines = patch.trim().lines();
+    if lines.next() == Some("*** Begin Patch") && lines.next_back() == Some("*** End Patch") {
+        rows.extend(lines.by_ref().take(6).map(|line| {
+            let mut chars = line.chars();
+            let text: String = chars.by_ref().take(160).collect();
+            format!("│ {text}{}", if chars.next().is_some() { "…" } else { "" })
+        }));
+        let hidden = lines.count();
+        if hidden > 0 {
+            rows.push(if language == Language::Ru {
+                format!("Скрыто строк: {hidden}")
+            } else {
+                format!("+ {hidden} {}", if hidden == 1 { "line" } else { "lines" })
+            });
+        }
+    }
+    (status, rows.join("\n"))
 }
 
 fn selected_command_stream(output: &serde_json::Value) -> Option<(&'static str, &str)> {
@@ -2470,6 +2613,69 @@ mod tests {
     }
 
     #[test]
+    fn generic_tool_keeps_arguments_separate_from_status_and_result() {
+        let mut app = App::default();
+        show_progress(
+            &mut app,
+            AgentEvent::ToolStarted {
+                call_id: "generic".into(),
+                name: "mcp__example__search · laptop".into(),
+                arguments: serde_json::json!({"query": "first\nsecond", "limit": 3, "filter": {"nested": "hidden"}, "optional": null}),
+            },
+        );
+        assert_eq!(
+            app.messages[0].content,
+            "mcp__example__search · laptop — running\n  filter: {…} · limit: 3 · query: first second"
+        );
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "generic".into(),
+                failed: false,
+                output: serde_json::json!({"results": ["result sentinel"]}),
+            },
+        );
+        assert_eq!(
+            app.messages[0].content,
+            "mcp__example__search · laptop — done\n  filter: {…} · limit: 3 · query: first second"
+        );
+        app.tools_expanded = true;
+        let expanded = &app.display_messages()[0].content;
+        assert!(expanded.contains("\"nested\": \"hidden\""));
+        assert!(expanded.contains("\nResult\n"));
+        assert!(expanded.contains("result sentinel"));
+    }
+
+    #[test]
+    fn failed_image_call_keeps_path_below_header_and_diagnostic_below_arguments() {
+        let mut app = App::default();
+        show_progress(
+            &mut app,
+            AgentEvent::ToolStarted {
+                call_id: "image".into(),
+                name: "view_image · laptop".into(),
+                arguments: serde_json::json!({"path": "screenshot.png"}),
+            },
+        );
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "image".into(),
+                failed: true,
+                output: serde_json::json!({"error": "Image not found"}),
+            },
+        );
+        assert_eq!(
+            app.messages[0].content,
+            "view_image · laptop — failed\n  path: screenshot.png\n│ Image not found"
+        );
+        assert!(matches!(
+            app.messages[0].role,
+            AppMessageRole::Tool(ToolState::Failed)
+        ));
+    }
+
+    #[test]
     fn hierarchy_keeps_status_in_header_and_wait_payload_raw() {
         let mut app = App::default();
         show_progress(
@@ -2490,17 +2696,20 @@ mod tests {
         );
         assert_eq!(
             app.messages[0].content,
-            "exec_command · mac — exit 0\n$ echo first\n  echo second"
+            "exec_command · mac — exit 0\n$ echo first\necho second"
         );
         show_progress(
             &mut app,
             AgentEvent::ToolStarted {
                 call_id: "wait".into(),
                 name: "wait_agent".into(),
-                arguments: serde_json::json!({}),
+                arguments: serde_json::json!({"agent_id": "reviewer", "timeout_ms": 10000}),
             },
         );
-        assert_eq!(app.messages[1].content, "wait_agent — running");
+        assert_eq!(
+            app.messages[1].content,
+            "wait_agent — running\n  agent_id: reviewer · timeout: 10s"
+        );
         show_progress(
             &mut app,
             AgentEvent::ToolFinished {
@@ -2509,7 +2718,10 @@ mod tests {
                 output: serde_json::json!({"agents": [{"status": "completed", "result": "raw sentinel"}]}),
             },
         );
-        assert_eq!(app.messages[1].content, "wait_agent — completed");
+        assert_eq!(
+            app.messages[1].content,
+            "wait_agent — completed\n  agent_id: reviewer · timeout: 10s"
+        );
         assert!(app.full_tools[&1].contains("raw sentinel"));
     }
 
@@ -2566,7 +2778,7 @@ mod tests {
         ));
         assert_eq!(app.messages.len(), 2);
         assert_eq!(app.messages[0].content, "exec_command — exit 0\n$ a");
-        assert_eq!(app.messages[1].content, "exec_command\n$ b");
+        assert_eq!(app.messages[1].content, "exec_command — running\n$ b");
         assert!(matches!(
             app.messages[0].role,
             AppMessageRole::Tool(ToolState::Success)
@@ -2612,7 +2824,7 @@ mod tests {
             AgentEvent::ToolStarted {
                 call_id: "patch".into(),
                 name: "apply_patch".into(),
-                arguments: serde_json::json!({"workdir": null}),
+                arguments: serde_json::json!({"workdir": "/project", "patch": "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-    before()\n+    after()\n*** Add File: new.txt\n+hello\n*** End Patch"}),
             },
         );
         show_progress(
@@ -2621,14 +2833,70 @@ mod tests {
                 call_id: "patch".into(),
                 failed: false,
                 output: serde_json::json!({"changed_files": [
-                    {"path": "src/main.rs", "action": "updated", "added": 3, "removed": 2},
+                    {"path": "src/main.rs", "action": "updated", "added": 1, "removed": 1},
                     {"path": "new.txt", "action": "added", "added": 1, "removed": 0}
                 ]}),
             },
         );
         assert_eq!(
             app.messages[0].content,
-            "apply_patch — changed files: 2\n  src/main.rs  +3 -2\n  new.txt  +1 -0"
+            "apply_patch — /project — Edited 2 files (+2 -1)\nΔ patch: src/main.rs, new.txt\n  src/main.rs  +1 -1\n  new.txt  +1 -0\n│ *** Update File: src/main.rs\n│ @@\n│ -    before()\n│ +    after()\n│ *** Add File: new.txt\n│ +hello"
         );
+        let rendered = ui::message_text(&app.messages[0]);
+        use ratatui::style::Color;
+        for (row, color) in [
+            (6, Color::Rgb(180, 110, 110)),
+            (7, Color::Rgb(105, 160, 115)),
+        ] {
+            assert_eq!(
+                rendered.lines[row].spans.last().unwrap().style.fg,
+                Some(color)
+            );
+        }
+        app.tools_expanded = true;
+        let expanded = &app.display_messages()[0].content;
+        assert!(expanded.contains("*** Begin Patch\n*** Update File: src/main.rs"));
+        assert!(expanded.ends_with("*** End Patch"));
+        assert!(!expanded.contains("changed_files"));
+    }
+
+    #[test]
+    fn patch_preview_is_bounded_and_noop_does_not_show_proposed_edits() {
+        let mut app = App::default();
+        for (id, changed) in [("changed", true), ("noop", false)] {
+            show_progress(
+                &mut app,
+                AgentEvent::ToolStarted {
+                    call_id: id.into(),
+                    name: "apply_patch · macbook-pro".into(),
+                    arguments: serde_json::json!({"patch": "*** Begin Patch\n*** Add File: file.txt\n+one\n+two\n+three\n+four\n+five\n+last\n*** End Patch", "workdir": null}),
+                },
+            );
+            show_progress(
+                &mut app,
+                AgentEvent::ToolFinished {
+                    call_id: id.into(),
+                    failed: false,
+                    output: if changed {
+                        serde_json::json!({"changed_files": [{"path": "file.txt", "action": "added", "added": 6, "removed": 0}]})
+                    } else {
+                        serde_json::json!({"changed_files": []})
+                    },
+                },
+            );
+        }
+        assert!(
+            app.messages[0]
+                .content
+                .starts_with("apply_patch · macbook-pro — Added file.txt (+6 -0)")
+        );
+        assert!(app.messages[0].content.ends_with("+ 1 line"));
+        assert!(!app.messages[0].content.contains("+last"));
+        assert_eq!(
+            app.messages[1].content,
+            "apply_patch · macbook-pro — No changes\nΔ patch: file.txt"
+        );
+        app.tools_expanded = true;
+        assert!(app.display_messages()[0].content.contains("\n+last\n"));
     }
 }

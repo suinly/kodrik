@@ -951,50 +951,35 @@ fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
     }
 }
 
-pub(super) fn tool_command_line(message: &AppMessage, index: usize) -> bool {
+pub(super) fn tool_command_lines(message: &AppMessage) -> std::ops::Range<usize> {
     let mut lines = message.content.lines();
     lines.next();
     if !lines.next().is_some_and(|line| line.starts_with("$ ")) {
-        return false;
+        return 0..0;
     }
-    if let Some(end) = message
-        .content
-        .lines()
-        .enumerate()
-        .filter_map(|(i, line)| matches!(line, "Result" | "Error").then_some(i))
-        .last()
-    {
-        return index > 0 && index < end;
-    }
-    if message
-        .content
-        .lines()
-        .nth(index)
-        .is_some_and(|line| line.starts_with("│ ") || line.starts_with("+ "))
-    {
-        return false;
-    }
-    index > 0
-        && message
-            .content
-            .lines()
-            .skip(2)
-            .take(index.saturating_sub(1))
-            .all(|line| line.starts_with("  ") && !line.contains(" │ "))
+    1..2 + lines
+        .take_while(|line| {
+            !line.starts_with("│ ")
+                && !line.starts_with("+ ")
+                && !line.starts_with("  stdout │ ")
+                && !line.starts_with("  stderr │ ")
+        })
+        .count()
 }
 
+pub(super) const COMMAND_COLOR: Color = Color::Rgb(140, 180, 220);
+
 // Shared by buffered short messages and unbounded semantic transcript rows.
-pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<'static> {
+pub(super) fn tool_line(
+    message: &AppMessage,
+    index: usize,
+    line: &str,
+    command_line: bool,
+) -> Line<'static> {
     let neutral = Style::default().fg(Color::Gray);
     let dim = neutral.dim();
     if index == 0 {
-        let (header, status) = if matches!(message.role, AppMessageRole::Tool(ToolState::Running))
-            && !line.starts_with("wait_agent — ")
-        {
-            (line, "")
-        } else {
-            line.rsplit_once(" — ").unwrap_or((line, ""))
-        };
+        let (header, status) = line.rsplit_once(" — ").unwrap_or((line, ""));
         let (tool, metadata) = header.split_once(" — ").unwrap_or((header, ""));
         let (name, device) = tool.split_once(" · ").unwrap_or((tool, ""));
         let mut spans = vec![Span::styled(name.to_owned(), Style::default().bold())];
@@ -1017,10 +1002,10 @@ pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<
         }
         return Line::from(spans);
     }
-    if tool_command_line(message, index) {
+    if command_line {
         return Line::from(Span::styled(
             line.to_owned(),
-            Style::default().fg(Color::Rgb(140, 180, 220)),
+            Style::default().fg(COMMAND_COLOR),
         ));
     }
     if line == "Result" {
@@ -1038,6 +1023,30 @@ pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<
                 dim
             },
         ));
+    }
+    let mut message_lines = message.content.lines();
+    let is_patch = message_lines
+        .next()
+        .is_some_and(|header| super::tool_call_name(header) == "apply_patch");
+    if is_patch {
+        let (prefix, body) = line
+            .strip_prefix("│ ")
+            .map_or(("", line), |body| ("│ ", body));
+        let style = match body.as_bytes().first() {
+            Some(b'+') if !prefix.is_empty() || message_lines.next() == Some("*** Begin Patch") => {
+                Some(Style::default().fg(Color::Rgb(105, 160, 115)))
+            }
+            Some(b'-') => Some(Style::default().fg(Color::Rgb(180, 110, 110))),
+            Some(b'@') => Some(dim),
+            Some(b'*') => Some(neutral.bold()),
+            _ => None,
+        };
+        if let Some(style) = style {
+            return Line::from(vec![
+                Span::styled(prefix, dim),
+                Span::styled(body.to_owned(), style),
+            ]);
+        }
     }
     if let Some(body) = line.strip_prefix("│ ") {
         return Line::from(vec![
@@ -1059,7 +1068,7 @@ pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<
             Span::styled(body.to_owned(), neutral),
         ]);
     }
-    if message.content.starts_with("apply_patch")
+    if is_patch
         && let Some((path, counts)) = line.rsplit_once("  +")
         && let Some((added, removed)) = counts.split_once(" -")
         && !added.is_empty()
@@ -1093,11 +1102,14 @@ pub fn message_text(message: &AppMessage) -> Text<'static> {
         source
     };
     if matches!(message.role, AppMessageRole::Tool(_)) {
+        let command_lines = tool_command_lines(message);
         Text::from(
             source
                 .lines()
                 .enumerate()
-                .map(|(index, line)| tool_line(message, index, line))
+                .map(|(index, line)| {
+                    tool_line(message, index, line, command_lines.contains(&index))
+                })
                 .collect::<Vec<_>>(),
         )
     } else if matches!(message.role, AppMessageRole::Approval) {

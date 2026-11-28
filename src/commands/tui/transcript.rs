@@ -73,11 +73,12 @@ impl App {
                 let mut message = message.clone();
                 if let Some(full) = self.full_tools.get(&index) {
                     let header = message.content.lines().next().unwrap_or_default();
+                    if full.is_empty() {
+                        return message;
+                    }
                     if self.tools_expanded {
                         message.content = format!("{header}\n{full}");
-                    } else if !matches!(header.strip_prefix("exec_command"), Some(rest)
-                        if rest.is_empty() || rest.starts_with(" · ") || rest.starts_with(" — "))
-                    {
+                    } else if super::tool_call_name(header) != "exec_command" {
                         message.content.push('\n');
                         message.content.push_str(expand_hint(self.language));
                     }

@@ -415,6 +415,27 @@ fn remote_tool_display_uses_short_name_and_device_without_internal_ids() {
 }
 
 #[test]
+fn remote_tool_projection_uses_the_same_header_and_argument_rows() {
+    let mut view = snapshot();
+    let part = &mut view.messages[1]["parts"][0];
+    part["toolName"] = json!("local__image__opaque");
+    part["origin"] = json!({"label":"macbook-pro","project_root":"/project","tool_id":"view_image","environment":{"generation":"27a00aff-d9da-43ee-874d-1174f180c23c"}});
+    part["input"] = json!({"path":"screenshot.png"});
+    part["output"] = json!({"width":100,"height":120});
+    let mut app = App::default();
+    remote::project(&mut app, &view).unwrap();
+    let row = app
+        .messages
+        .iter()
+        .find(|row| matches!(row.role, AppMessageRole::Tool(_)))
+        .unwrap();
+    assert_eq!(
+        row.content,
+        "view_image · macbook-pro — done\n  path: screenshot.png"
+    );
+}
+
+#[test]
 fn stale_remote_snapshots_cannot_rewind_history_or_cross_sessions() {
     let mut state = remote::Projection::default();
     let mut app = App::default();

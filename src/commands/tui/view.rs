@@ -128,6 +128,7 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
             AppMessageRole::Tool(super::app::ToolState::Failed) => ("●", Color::Red),
             _ => ("●", Color::Green),
         };
+        let command_lines = ui::tool_command_lines(message);
         for (index, line) in message.content.split('\n').enumerate() {
             let source: Arc<str> = Arc::from(
                 line.replace('\t', "    ")
@@ -135,39 +136,50 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                     .filter(|c| !c.is_control())
                     .collect::<String>(),
             );
-            let command_line = ui::tool_command_line(message, index);
+            let command_line = command_lines.contains(&index);
+            let gutter = 2.min(available.saturating_sub(1));
+            let continuation = command_line && index > 1;
             let mut start = 0;
             let mut end = 0;
             let mut cells = 0;
             let mut display = Vec::new();
             let mut emit = |start, end, display: Vec<Span<'static>>| {
-                let row_x = x + if start > 0 && command_line {
-                    2.min(width.saturating_sub(x + 1))
+                let margin = if command_line && (continuation || start > 0) {
+                    gutter
                 } else {
                     0
                 };
-                let prefix = if rows.len() == 1 && x >= 2 {
-                    format!(" {icon}{}", " ".repeat(x as usize - 2))
+                let row_x = x + margin as u16;
+                let prefix = if margin > 0 {
+                    Span::styled(
+                        format!(
+                            "{}{}",
+                            " ".repeat(x as usize),
+                            if margin == 2 { "│ " } else { "│" }
+                        ),
+                        Style::default().fg(ui::COMMAND_COLOR),
+                    )
+                } else if rows.len() == 1 && x >= 2 {
+                    Span::styled(
+                        format!(" {icon}{}", " ".repeat(x as usize - 2)),
+                        Style::default().fg(color),
+                    )
                 } else {
-                    " ".repeat(row_x as usize)
+                    Span::raw(" ".repeat(x as usize))
                 };
                 rows.push(Row {
-                    display: Line::from(
-                        std::iter::once(Span::styled(prefix, Style::default().fg(color)))
-                            .chain(display)
-                            .collect::<Vec<_>>(),
-                    ),
+                    display: Line::from(std::iter::once(prefix).chain(display).collect::<Vec<_>>()),
                     source: source.clone(),
                     range: start..end,
                     x: row_x,
                     semantic: true,
                 });
             };
-            let styled = ui::tool_line(message, index, source.as_ref());
+            let styled = ui::tool_line(message, index, source.as_ref(), command_line);
             for grapheme in styled.styled_graphemes(Style::default()) {
                 let size = Span::raw(grapheme.symbol).width();
-                let margin = if start > 0 && command_line {
-                    2.min(available.saturating_sub(1))
+                let margin = if command_line && (continuation || start > 0) {
+                    gutter
                 } else {
                     0
                 };
@@ -177,8 +189,8 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                     cells = 0;
                 }
                 end += grapheme.symbol.len();
-                let margin = if start > 0 && command_line {
-                    2.min(available.saturating_sub(1))
+                let margin = if command_line && (continuation || start > 0) {
+                    gutter
                 } else {
                     0
                 };
@@ -782,6 +794,41 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         find(&terminal, "first sentinel");
         assert_eq!(app.messages[0].content, "compact tail");
+    }
+
+    #[test]
+    fn multiline_command_has_a_blue_gutter_without_changing_copy_text() {
+        let mut app = App::default();
+        super::super::show_progress(
+            &mut app,
+            crate::agent::AgentEvent::ToolStarted {
+                call_id: "shell".into(),
+                name: "exec_command".into(),
+                arguments: serde_json::json!({"cmd":"echo one\necho two\necho three"}),
+            },
+        );
+        super::super::show_progress(
+            &mut app,
+            crate::agent::AgentEvent::ToolFinished {
+                call_id: "shell".into(),
+                failed: false,
+                output: serde_json::json!({"exit_code":0,"stdout":"output"}),
+            },
+        );
+        for expanded in [false, true] {
+            app.tools_expanded = expanded;
+            let block = tool_block(&app.display_messages()[0], 80);
+            for index in [3, 4] {
+                let row = &block.rows[index];
+                assert!(row.display.spans[0].content.ends_with("│ "));
+                assert_eq!(
+                    row.display.spans[0].style.fg,
+                    Some(Color::Rgb(140, 180, 220))
+                );
+                assert!(!row.source.contains('│'));
+            }
+            assert_eq!(block.rows[5].display.spans[1].style.fg, Some(Color::Gray));
+        }
     }
 
     #[test]
