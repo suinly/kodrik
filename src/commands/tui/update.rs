@@ -46,6 +46,13 @@ pub(super) async fn check() -> Option<String> {
         .newer_than(env!("CARGO_PKG_VERSION"))
 }
 
+pub(super) fn notify(app: &mut super::app::App, version: &str) {
+    app.set_copy_notice(format!(
+        "{}: {version}",
+        app.language.pick("Update available", "Доступно обновление")
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

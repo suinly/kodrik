@@ -379,7 +379,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         working_state.push_str(language.pick(" · Esc to stop", " · Esc для остановки"));
     }
 
-    let (animation_frame, state, done_at) = if app.model_picker.is_some() {
+    let (animation_frame, state, versions) = if app.model_picker.is_some() {
         (
             "◇",
             language.pick(
@@ -469,7 +469,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                 working_state.as_str(),
                 String::new(),
             ),
-            Status::Done(time) => ("✓", language.pick("Done", "Готово"), format!(" {time}")),
+            Status::Done => ("✓", language.pick("Done", "Готово"), String::new()),
             Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
         }
     };
@@ -490,18 +490,24 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                 .max(0);
             format!(" · {}:{:02}", seconds / 60, seconds % 60)
         });
+    let context_warning = !app.compacting
+        && app
+            .context_tokens
+            .zip(app.context_compaction_threshold)
+            .is_some_and(|(tokens, threshold)| {
+                threshold > 0 && tokens >= threshold - threshold / 10
+            });
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::raw(format!(" {animation_frame} {state}")),
             Span::styled(
                 format!(
-                    "{done_at}{elapsed}{} · {}{}",
+                    "{versions}{elapsed}{}{}{}",
                     if app.input_images.is_empty() {
                         String::new()
                     } else {
                         format!(" · Images: {} · Ctrl+C clear", app.input_images.len())
                     },
-                    language.pick("Ctrl+T tool details", "Ctrl+T детали"),
                     if app.scroll > 0
                         && !has_picker
                         && app.navigation.selected.is_none()
@@ -510,7 +516,12 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                         language.pick(" · Esc to latest", " · Esc в конец")
                     } else {
                         ""
-                    }
+                    },
+                    if context_warning {
+                        language.pick(" · Context nearing compaction", " · Скоро сжатие контекста")
+                    } else {
+                        ""
+                    },
                 ),
                 Style::default().fg(if app.selected_versions().is_some() {
                     Color::Cyan
@@ -862,146 +873,66 @@ fn format_session_cost((usd, partial): (f64, bool)) -> String {
     format!("{bound}${whole}.{cents}")
 }
 
-fn render_footer(app: &App, frame: &mut Frame, mut footer: Rect) {
+fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
     let language = app.language;
     let (mode_icon, mode_color) = match app.audit_mode {
         CommandAuditMode::Trusted => ("◈", Color::Yellow),
         CommandAuditMode::Review => ("◇", Color::Cyan),
         CommandAuditMode::Ask => ("◆", Color::Green),
     };
-    let audit = format!("{mode_icon} {}", app.audit_mode.label(language));
-    let connection = app.remote_connection.map(|connection| match connection {
-        "connected" => language.pick("connected", "подключено"),
-        "disconnected" => language.pick("disconnected", "нет связи"),
-        "detached" => language.pick("detached", "отключено"),
-        other => other,
-    });
-    let mandatory_width = Span::raw(audit.as_str()).width()
-        + connection.map_or(0, |label| Span::raw(label).width() + 3);
-    if let Some(version) = &app.available_update {
-        let badge = Span::styled(format!("↑ {version}"), Style::default().fg(Color::Cyan));
-        let badge_width = badge.width();
-        if mandatory_width + badge_width < usize::from(footer.width) {
-            let badge_width = badge_width as u16;
-            frame.render_widget(
-                Paragraph::new(Line::from(badge)),
-                Rect::new(
-                    footer.right() - badge_width,
-                    footer.y,
-                    badge_width,
-                    footer.height,
-                ),
-            );
-            footer.width -= badge_width + 1;
-        }
-    }
-    if let Some(connection) = connection {
-        let model = app
-            .model
-            .split_once('/')
-            .map_or(app.model.as_str(), |(_, model)| model);
-        let mut parts = vec![audit.clone(), literal_text(model)];
-        if let Some(project) = &app.remote_environment {
-            parts.push(literal_text(project));
-        }
-        parts.push(connection.into());
-        if let Some(tokens) = app.context_tokens {
-            parts.push(format!("{}K", tokens / 1000));
-        }
-        if let Some(cost) = app.session_cost {
-            parts.push(format_session_cost(cost));
-        }
-        let width = usize::from(footer.width);
-        let notice_width = app
-            .copy_notice
-            .as_ref()
-            .map_or(0, |(notice, _)| Span::raw(notice.as_str()).width() + 1);
-        let metadata_width = if mandatory_width + notice_width <= width {
-            width.saturating_sub(notice_width)
-        } else {
-            width
-        };
-        // Audit and connection take priority over notices; notices take priority over metadata.
-        if Span::raw(parts.join(" · ")).width() > metadata_width && app.session_cost.is_some() {
-            parts.pop();
-        }
-        if Span::raw(parts.join(" · ")).width() > metadata_width && app.context_tokens.is_some() {
-            parts.pop();
-        }
-        if Span::raw(parts.join(" · ")).width() > metadata_width && app.remote_environment.is_some()
-        {
-            parts.remove(2);
-        }
-        if Span::raw(parts.join(" · ")).width() > metadata_width {
-            parts.remove(1);
-        }
-        if Span::raw(parts.join(" · ")).width() > width {
-            parts[0] = mode_icon.into();
-        }
-        let text_width = Span::raw(parts.join(" · ")).width();
-        let mut spans = vec![Span::styled(
-            parts.remove(0),
-            Style::default().fg(mode_color),
-        )];
-        spans.push(Span::styled(
-            format!(" · {}", parts.join(" · ")),
-            Style::default().fg(Color::Yellow),
-        ));
-        frame.render_widget(Paragraph::new(Line::from(spans)), footer);
-        if let Some((notice, _)) = &app.copy_notice {
-            let notice_width = Span::raw(notice.as_str()).width();
-            if text_width + 1 + notice_width <= width {
-                frame.render_widget(
-                    Paragraph::new(notice.as_str())
-                        .right_aligned()
-                        .style(Style::default().fg(Color::Gray)),
-                    Rect::new(
-                        footer.x + text_width as u16 + 1,
-                        footer.y,
-                        footer.width.saturating_sub(text_width as u16 + 1),
-                        footer.height,
-                    ),
-                );
-            }
-        }
-        return;
-    }
-    let notice_width = app.copy_notice.as_ref().map_or(0, |(notice, _)| {
-        Span::raw(notice.as_str())
-            .width()
-            .min(usize::from(footer.width)) as u16
-    });
-    let model_width = footer
-        .width
-        .saturating_sub(notice_width)
-        .saturating_sub(u16::from(notice_width > 0));
-    let mut model = match app.context_tokens {
-        Some(tokens) => format!("{} · {}K", app.model, tokens / 1000),
-        None => app.model.clone(),
+    let mut audit = format!("{mode_icon} {}", app.audit_mode.label(language));
+    let connection = match app.remote_connection {
+        None | Some("connected") => "",
+        Some("disconnected") => language.pick("disconnected", "нет связи"),
+        Some("detached") => language.pick("detached", "отключено"),
+        Some(other) => other,
     };
-    if let Some(cost) = app.session_cost {
-        let cost = format_session_cost(cost);
-        let full = format!(" · {model} · {cost}");
-        if Span::raw(audit.as_str()).width() + Span::raw(full.as_str()).width()
-            <= usize::from(model_width)
-        {
-            model.push_str(&format!(" · {cost}"));
+    let mut parts = Vec::new();
+    if !connection.is_empty() {
+        parts.push(Span::styled(format!(" · {connection}"), Color::Yellow));
+    }
+    let width = usize::from(footer.width);
+    let mut left_width =
+        Span::raw(audit.as_str()).width() + parts.iter().map(Span::width).sum::<usize>();
+    if left_width > width {
+        audit = mode_icon.into();
+        left_width = 1 + parts.iter().map(Span::width).sum::<usize>();
+    }
+    let notice = app
+        .copy_notice
+        .as_ref()
+        .map(|(text, _)| text.as_str())
+        .filter(|text| left_width + 1 + Span::raw(*text).width() <= width);
+    let left_limit = width - notice.map_or(0, |text| 1 + Span::raw(text).width());
+    let model = app
+        .model
+        .split_once('/')
+        .map_or(app.model.as_str(), |(_, model)| model);
+    for text in [
+        (!model.is_empty()).then(|| literal_text(model)),
+        app.remote_environment
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(literal_text),
+        app.session_cost.map(format_session_cost),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let part = Span::styled(format!(" · {text}"), Color::Yellow);
+        if left_width + part.width() <= left_limit {
+            left_width += part.width();
+            parts.push(part);
         }
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(audit, Style::default().fg(mode_color)),
-            Span::styled(format!(" · {model}"), Style::default().fg(Color::Yellow)),
-        ])),
-        Rect::new(footer.x, footer.y, model_width, footer.height),
-    );
-    if let Some((notice, _)) = &app.copy_notice {
+    parts.insert(0, Span::styled(audit, mode_color));
+    frame.render_widget(Paragraph::new(Line::from(parts)), footer);
+    if let Some(notice) = notice {
+        let notice_width = Span::raw(notice).width() as u16;
         frame.render_widget(
-            Paragraph::new(notice.as_str())
-                .right_aligned()
-                .style(Style::default().fg(Color::Gray)),
+            Paragraph::new(notice).style(Style::default().fg(Color::Gray)),
             Rect::new(
-                footer.right().saturating_sub(notice_width),
+                footer.right() - notice_width,
                 footer.y,
                 notice_width,
                 footer.height,
@@ -1156,34 +1087,61 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
+    fn screen_lines(terminal: &Terminal<TestBackend>) -> impl Iterator<Item = String> + '_ {
+        let buffer = terminal.backend().buffer();
+        buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+    }
+
     #[test]
-    fn update_badge_is_at_bottom_right_in_local_and_remote_tui() {
+    fn update_notice_expires_in_local_and_remote_tui() {
         for connection in [None, Some("connected")] {
             let mut app = App {
                 remote_connection: connection,
-                model: "a-long-model-name".into(),
+                model: "test-model".into(),
                 ..Default::default()
             };
-            let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
-            let row = |terminal: &Terminal<TestBackend>| {
-                (0..40)
-                    .map(|x| terminal.backend().buffer()[(x, 11)].symbol())
-                    .collect::<String>()
-            };
+            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            let row = |terminal: &Terminal<TestBackend>| screen_lines(terminal).last().unwrap();
+            super::super::update::notify(&mut app, "v1.2.3");
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
-            assert!(!row(&terminal).contains("↑ v"));
-            app.available_update = Some("v1.2.3".into());
-            app.set_copy_notice("Copied".into());
-            terminal.draw(|frame| render(&mut app, frame)).unwrap();
-            let footer = row(&terminal);
-            assert!(footer.ends_with("Copied ↑ v1.2.3"), "{footer}");
+            assert!(row(&terminal).ends_with("Update available: v1.2.3"));
+            assert!(row(&terminal).contains("test-model"));
             assert!(
-                footer.contains(app.audit_mode.label(app.language)),
-                "{footer}"
+                app.expire_copy_notice(
+                    std::time::Instant::now() + std::time::Duration::from_secs(4)
+                )
             );
-            if let Some(connection) = connection {
-                assert!(footer.contains(connection), "{footer}");
-            }
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            assert!(!row(&terminal).contains("v1.2.3"));
+        }
+    }
+
+    #[test]
+    fn status_warns_near_known_compaction_threshold_without_a_permanent_shortcut() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let mut app = App::default();
+        for (tokens, threshold, compacting, warning) in [
+            (9_000, None, false, false),
+            (9_000, Some(0), false, false),
+            (8_999, Some(10_000), false, false),
+            (9_000, Some(10_000), false, true),
+            (9_000, Some(10_000), true, false),
+            (2_000, Some(10_000), false, false),
+        ] {
+            app.context_tokens = Some(tokens);
+            app.context_compaction_threshold = threshold;
+            app.compacting = compacting;
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let screen = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+            assert_eq!(
+                screen.contains("Context nearing compaction"),
+                warning,
+                "{screen}"
+            );
+            assert!(!screen.contains("Ctrl+T"), "{screen}");
         }
     }
 
@@ -1213,7 +1171,7 @@ mod tests {
                 let row = (0..100)
                     .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
                     .collect::<String>();
-                assert!(row.contains(label), "{row}");
+                assert_eq!(row.contains(label), state != "connected", "{row}");
                 assert_eq!(app.remote_connection, Some(state));
             }
         }
@@ -1390,8 +1348,11 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains("gpt-5.4 · kodrik · connected"), "{row}");
-        assert!(!row.contains("openai/"), "{row}");
+        assert!(row.contains("gpt-5.4 · kodrik"), "{row}");
+        assert!(
+            !row.contains("openai/") && !row.contains("connected"),
+            "{row}"
+        );
     }
 
     #[test]
@@ -1407,12 +1368,13 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains("12K · <$0.000001"), "{row}");
+        assert!(row.contains("model · <$0.000001"), "{row}");
+        assert!(!row.contains("12K") && !row.contains("provider/"), "{row}");
     }
 
     #[test]
     fn remote_footer_keeps_connection_visible_before_project_model_and_notice() {
-        for connection in ["connected", "disconnected", "detached"] {
+        for connection in ["disconnected", "detached"] {
             for width in [24, 28, 40, 80] {
                 let mut app = App {
                     model: "provider/an-extremely-long-model-name".into(),
@@ -1448,7 +1410,7 @@ mod tests {
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
         assert!(row.contains("AI review"), "{row}");
-        assert!(row.contains("connected"), "{row}");
+        assert!(!row.contains("connected"), "{row}");
         assert!(row.ends_with("Copy requested from terminal"), "{row}");
     }
 
@@ -1724,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_notice_is_at_the_bottom_right_with_model_and_tokens_on_the_left() {
+    fn copy_notice_is_at_the_bottom_right_with_model_on_the_left() {
         let mut app = App {
             model: "test-model".into(),
             context_tokens: Some(12_000),
@@ -1737,7 +1699,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert!(row(23).starts_with(" ◈ No checks · test-model · 12K"));
+        assert!(row(23).starts_with(" ◈ No checks · test-model"));
         assert_eq!(buffer[(1, 23)].fg, Color::Yellow);
         assert!(row(0).trim().is_empty());
         let notice = (74..80)
@@ -1748,12 +1710,12 @@ mod tests {
         for (mode, label, color) in [
             (
                 crate::agent::command_audit::CommandAuditMode::Review,
-                " ◇ AI review · test-model · 12K",
+                " ◇ AI review · test-model",
                 Color::Cyan,
             ),
             (
                 crate::agent::command_audit::CommandAuditMode::Ask,
-                " ◆ Always ask · test-model · 12K",
+                " ◆ Always ask · test-model",
                 Color::Green,
             ),
         ] {
@@ -1834,6 +1796,9 @@ mod tests {
                 .find(|line| line.contains(label))
                 .unwrap();
             assert!(text.contains(" · 2:05"), "{text}");
+            if !busy {
+                assert!(text.contains(&format!("{label} · 2:05")), "{text}");
+            }
         }
     }
 

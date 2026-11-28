@@ -54,10 +54,16 @@ fn remote_context_tokens_follow_server_snapshots() {
         remote::project(&mut app, &view).unwrap();
         assert_eq!(app.context_tokens, Some(tokens));
     }
+    view.run.as_mut().unwrap()["context_compaction_threshold"] = json!(25_000);
+    remote::project(&mut app, &view).unwrap();
+    assert_eq!(app.context_compaction_threshold, Some(25_000));
+    view.run.as_mut().unwrap()["context_compaction_threshold"] = serde_json::Value::Null;
+    remote::project(&mut app, &view).unwrap();
+    assert_eq!(app.context_compaction_threshold, None);
 }
 
 #[test]
-fn remote_footer_shows_session_total_next_to_context_and_clears_it_without_data() {
+fn remote_footer_shows_session_total_without_token_count_and_clears_it_without_data() {
     use ratatui::{Terminal, backend::TestBackend};
 
     let mut view = snapshot();
@@ -75,13 +81,13 @@ fn remote_footer_shows_session_total_next_to_context_and_clears_it_without_data(
             .collect::<String>()
     };
     let row = footer(&terminal);
-    assert!(row.contains("12K · ≥$0.023456"), "{row}");
+    assert!(row.contains("≥$0.023456") && !row.contains("12K"), "{row}");
 
     view.run.as_mut().unwrap()["session_cost"] = serde_json::Value::Null;
     remote::project(&mut app, &view).unwrap();
     terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
     let row = footer(&terminal);
-    assert!(row.contains("12K") && !row.contains('$'), "{row}");
+    assert!(!row.contains("12K") && !row.contains('$'), "{row}");
 }
 
 #[test]

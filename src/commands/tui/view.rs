@@ -1064,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn latest_hint_is_next_to_tool_details_and_is_not_clickable() {
+    fn latest_hint_is_visible_and_is_not_clickable_when_scrolled() {
         let mut app = App::default();
         for index in 0..30 {
             app.push_kodrik_message(format!("row {index}"));
@@ -1073,7 +1073,6 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         mouse(&mut app, MouseEventKind::ScrollUp, 10, 10);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        find(&terminal, "Ctrl+T tool details · Esc to latest");
         let (x, y) = find(&terminal, "Esc to latest");
         let scroll = app.scroll;
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
@@ -1318,31 +1317,33 @@ mod tests {
     }
 
     #[test]
-    fn footer_selection_survives_notice_expiry_and_token_updates_consistently() {
+    fn footer_selection_survives_notice_expiry_and_model_updates_consistently() {
         let mut app = App {
             model: "test-model".into(),
-            context_tokens: Some(1000),
             ..Default::default()
         };
         app.set_copy_notice("Copied".into());
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        let (x, y) = find(&terminal, "1K");
-        assert_eq!(select(&mut app, (x, y), (x + 1, y)).as_deref(), Some("1K"));
+        let (x, y) = find(&terminal, "test-model");
+        assert_eq!(
+            select(&mut app, (x, y), (x + 9, y)).as_deref(),
+            Some("test-model")
+        );
         app.copy_notice = None;
-        app.context_tokens = Some(2000);
+        app.model = "new-model".into();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let row = |terminal: &Terminal<TestBackend>| {
             (0..60)
                 .map(|x| terminal.backend().buffer()[(x, 19)].symbol())
                 .collect::<String>()
         };
-        assert!(row(&terminal).starts_with(" ◇ AI review · test-model · 1K"));
+        assert!(row(&terminal).starts_with(" ◇ AI review · test-model"));
         assert!(row(&terminal).ends_with("Copied"));
-        assert_eq!(app.view.selected_text().as_deref(), Some("1K"));
+        assert_eq!(app.view.selected_text().as_deref(), Some("test-model"));
         app.view.clear_selection();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert_eq!(row(&terminal).trim(), "◇ AI review · test-model · 2K");
+        assert_eq!(row(&terminal).trim(), "◇ AI review · new-model");
     }
 
     #[test]

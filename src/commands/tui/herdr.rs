@@ -259,7 +259,7 @@ mod tests {
         reporter.update(&app);
         wait_for(|| reports(dir.path()).len() == 2).await;
         app.approval = None;
-        app.status = Status::Done("12:00".into());
+        app.status = Status::Done;
         app.session = Some(SessionId::new("new-session"));
         reporter.update(&app);
         reporter.finish().await;
@@ -336,7 +336,7 @@ mod tests {
             (Status::Stopping, "working"),
             (Status::Ready, "idle"),
             (Status::Stopped, "idle"),
-            (Status::Done("12:00".into()), "idle"),
+            (Status::Done, "idle"),
             (Status::Error, "idle"),
         ] {
             let app = App {

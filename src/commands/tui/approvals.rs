@@ -833,7 +833,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(rendered.contains("◇ AI review ·"));
+        assert!(rendered.contains("◇ AI review"));
         decide(&mut app, &runner, &conversation, "/audit on cli:once:owner")
             .await
             .unwrap();

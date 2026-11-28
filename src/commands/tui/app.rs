@@ -16,6 +16,7 @@ pub struct App {
     pub remote_grant: Option<RemoteGrant>,
     pub remote_grant_scroll: usize,
     pub context_tokens: Option<u64>,
+    pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
     pub compacting: bool,
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
@@ -57,7 +58,6 @@ pub struct App {
     pub scroll: usize,
     pub view: super::view::View,
     pub copy_notice: Option<(String, std::time::Instant)>,
-    pub(super) available_update: Option<String>,
     pub animation_frame: usize,
     pub status: Status,
     pub task_started_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -77,7 +77,7 @@ pub enum Status {
     Working,
     Stopping,
     Stopped,
-    Done(String),
+    Done,
     Error,
 }
 

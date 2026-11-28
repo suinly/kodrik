@@ -120,6 +120,7 @@ async fn run_session_inner(
     let mut app = App {
         language,
         status: Status::Recovering,
+        context_compaction_threshold: runner.context_compaction_threshold(),
         ..Default::default()
     };
     app.model = model;
@@ -219,8 +220,10 @@ async fn run_session_inner(
         tokio::select! {
             version = &mut update, if checking_update => {
                 checking_update = false;
-                app.available_update = version;
-                redraw |= app.available_update.is_some();
+                if let Some(version) = version {
+                    update::notify(&mut app, &version);
+                    redraw = true;
+                }
             },
             result = pages.next() => {
                 pages.receive(&mut app, result);
@@ -512,7 +515,7 @@ async fn run_session_inner(
                 match result {
                     Ok(Ok(message)) => {
                         app.finish_stream(message.content);
-                        app.status = Status::Done(chrono::Local::now().format("%H:%M").to_string());
+                        app.status = Status::Done;
                     }
                     Ok(Err(error)) => {
                         app.streaming_message = None;
@@ -528,7 +531,7 @@ async fn run_session_inner(
                 redraw = true;
             }
             _ = history_tick.tick(), if !recovering && idle_inputs.is_some() && app.sessions.is_none()
-                && matches!(app.status, Status::Ready | Status::Done(_)) => {
+                && matches!(app.status, Status::Ready | Status::Done) => {
                 if let Some(store) = runner.sqlite_store() {
                     let revision = store.view_revision().await?;
                     if history_revision != Some(revision) {
@@ -709,7 +712,7 @@ fn reset_session(app: &mut App) {
     *app = App {
         language: app.language,
         model: std::mem::take(&mut app.model),
-        available_update: app.available_update.take(),
+        context_compaction_threshold: app.context_compaction_threshold,
         ..Default::default()
     };
 }
