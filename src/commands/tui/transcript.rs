@@ -72,12 +72,12 @@ impl App {
             .map(|(index, message)| {
                 let mut message = message.clone();
                 if let Some(full) = self.full_tools.get(&index) {
+                    let header = message.content.lines().next().unwrap_or_default();
                     if self.tools_expanded {
-                        let header = message.content.lines().next().unwrap_or_default();
                         message.content = format!("{header}\n{full}");
-                    } else if !message.content.lines().last().is_some_and(|line| {
-                        line.starts_with("+ ") && line.contains(" (Ctrl+T ") && line.ends_with(')')
-                    }) {
+                    } else if !matches!(header.strip_prefix("exec_command"), Some(rest)
+                        if rest.is_empty() || rest.starts_with(" · ") || rest.starts_with(" — "))
+                    {
                         message.content.push('\n');
                         message.content.push_str(expand_hint(self.language));
                     }

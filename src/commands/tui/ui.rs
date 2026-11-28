@@ -957,7 +957,13 @@ pub(super) fn tool_command_line(message: &AppMessage, index: usize) -> bool {
     if !lines.next().is_some_and(|line| line.starts_with("$ ")) {
         return false;
     }
-    if let Some(end) = message.content.lines().position(|line| line == "Arguments") {
+    if let Some(end) = message
+        .content
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| matches!(line, "Result" | "Error").then_some(i))
+        .last()
+    {
         return index > 0 && index < end;
     }
     if message
@@ -982,11 +988,21 @@ pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<
     let neutral = Style::default().fg(Color::Gray);
     let dim = neutral.dim();
     if index == 0 {
-        let (header, status) = line.split_once(" — ").unwrap_or((line, ""));
-        let (name, device) = header.split_once(" · ").unwrap_or((header, ""));
+        let (header, status) = if matches!(message.role, AppMessageRole::Tool(ToolState::Running))
+            && !line.starts_with("wait_agent — ")
+        {
+            (line, "")
+        } else {
+            line.rsplit_once(" — ").unwrap_or((line, ""))
+        };
+        let (tool, metadata) = header.split_once(" — ").unwrap_or((header, ""));
+        let (name, device) = tool.split_once(" · ").unwrap_or((tool, ""));
         let mut spans = vec![Span::styled(name.to_owned(), Style::default().bold())];
         if !device.is_empty() {
             spans.push(Span::styled(format!(" · {device}"), dim));
+        }
+        if !metadata.is_empty() {
+            spans.push(Span::styled(format!(" — {metadata}"), dim));
         }
         if !status.is_empty() {
             let color = match message.role {
@@ -1005,6 +1021,12 @@ pub(super) fn tool_line(message: &AppMessage, index: usize, line: &str) -> Line<
         return Line::from(Span::styled(
             line.to_owned(),
             Style::default().fg(Color::Rgb(140, 180, 220)),
+        ));
+    }
+    if line == "Result" {
+        return Line::from(Span::styled(
+            line.to_owned(),
+            neutral.bg(Color::Rgb(54, 58, 79)).bold(),
         ));
     }
     if matches!(line, "stdout:" | "stderr:") {
@@ -1335,6 +1357,26 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn expanded_tool_result_header_has_a_background() {
+        let mut app = App {
+            tools_expanded: true,
+            ..Default::default()
+        };
+        app.push_tool_message("example_tool — completed".into());
+        app.messages[0].role = AppMessageRole::Tool(ToolState::Success);
+        app.full_tools
+            .insert(0, "{}\nResult\nexample output".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let y = (0..24)
+            .find(|&y| (3..9).map(|x| buffer[(x, y)].symbol()).collect::<String>() == "Result")
+            .unwrap();
+        assert_eq!(buffer[(3, y)].bg, Color::Rgb(54, 58, 79));
+        assert_eq!(buffer[(3, y + 1)].bg, Color::Reset);
     }
 
     #[test]

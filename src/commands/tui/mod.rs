@@ -1419,27 +1419,17 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             if name == "update_plan" {
                 return true;
             }
+            let tool = name.split(" · ").next().unwrap_or_default();
+            let is_command = tool == "exec_command";
             app.full_tools.insert(
                 app.messages.len(),
-                if name.split(" · ").next() == Some("exec_command") {
-                    let mut metadata = arguments.clone();
-                    let command = metadata.as_object_mut().and_then(|o| o.remove("cmd"));
-                    format!(
-                        "$ {}\nArguments\n{}",
-                        command
-                            .as_ref()
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default(),
-                        transcript::payload(&metadata)
-                    )
+                if is_command {
+                    format!("$ {}", arguments["cmd"].as_str().unwrap_or_default())
                 } else {
                     transcript::payload(&arguments)
                 },
             );
-            let detail = match name
-                .split_once(" · ")
-                .map_or(name.as_str(), |(tool, _)| tool)
-            {
+            let detail = match tool {
                 "exec_command" => arguments.get("cmd"),
                 "apply_patch" => arguments.get("workdir"),
                 "view_image" => arguments.get("path"),
@@ -1447,7 +1437,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             }
             .and_then(|value| value.as_str())
             .map(|value| {
-                if name.split(" · ").next() == Some("exec_command") {
+                if is_command {
                     let command: String = value.trim().chars().take(120).collect();
                     format!(
                         "\n$ {}{}",
@@ -1463,6 +1453,20 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 }
             })
             .unwrap_or_default();
+            let mut name = name;
+            if is_command {
+                if let Some(dir) = arguments["workdir"].as_str().filter(|dir| !dir.is_empty()) {
+                    let dir = dir.replace(['\r', '\n'], " ");
+                    name.push_str(&format!(" — {dir}"));
+                }
+                if let Some(ms) = arguments["timeout_ms"].as_u64() {
+                    if ms % 1000 == 0 {
+                        name.push_str(&format!(" — {}s", ms / 1000));
+                    } else {
+                        name.push_str(&format!(" — {ms}ms"));
+                    }
+                }
+            }
             app.pending_tools.insert(call_id, app.messages.len());
             app.push_tool_message(if name == "wait_agent" {
                 format!("{name} — running")
@@ -1483,14 +1487,20 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 .get(&call_id)
                 .copied()
                 .unwrap_or(app.messages.len());
-            app.full_tools
-                .entry(full_index)
-                .or_default()
-                .push_str(&format!(
+            let full = app.full_tools.entry(full_index).or_default();
+            if output.get("exit_code").is_some() {
+                let text = expanded_command_output(&output, app.language);
+                if !text.is_empty() {
+                    full.push('\n');
+                    full.push_str(&text);
+                }
+            } else {
+                full.push_str(&format!(
                     "\n{}\n{}",
                     if failed { "Error" } else { "Result" },
                     transcript::payload(&output)
                 ));
+            }
             let (failed, status, details) = if failed {
                 (
                     true,
@@ -1606,17 +1616,49 @@ fn short(text: &str, limit: usize) -> String {
     }
 }
 
-fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -> String {
+fn selected_command_stream(output: &serde_json::Value) -> Option<(&'static str, &str)> {
     let streams = if output["exit_code"].as_i64() == Some(0) && output["timed_out"] != true {
         ["stdout", "stderr"]
     } else {
         ["stderr", "stdout"]
     };
-    let Some(text) = streams
+    streams
         .into_iter()
-        .filter_map(|stream| output[stream].as_str())
-        .find(|text| !text.trim().is_empty())
-    else {
+        .filter_map(|stream| Some((stream, output[stream].as_str()?)))
+        .find(|(_, text)| !text.trim().is_empty())
+}
+
+fn expanded_command_output(output: &serde_json::Value, language: Language) -> String {
+    let Some((stream, text)) = selected_command_stream(output) else {
+        return String::new();
+    };
+    let (truncated, path) = if stream == "stdout" {
+        ("stdout_truncated", "stdout_path")
+    } else {
+        ("stderr_truncated", "stderr_path")
+    };
+    let mut result = String::new();
+    for line in text.split_inclusive('\n') {
+        result.push_str("│ ");
+        result.push_str(line);
+    }
+    if output[truncated] != true {
+        return result;
+    }
+    if !result.ends_with('\n') {
+        result.push('\n');
+    }
+    result.push_str("│ ");
+    result.push_str(language.pick("Output truncated", "Вывод сокращён"));
+    if let Some(path) = output[path].as_str() {
+        let label = language.pick("Full output", "Полный вывод");
+        result.push_str(&format!(" · {label}: {path}"));
+    }
+    result
+}
+
+fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -> String {
+    let Some((_, text)) = selected_command_stream(output) else {
         return String::new();
     };
 
@@ -1667,14 +1709,14 @@ mod tests {
         assert!(refresh_history(&mut app, &history("new prefix")));
         assert_eq!(app.messages[0].content, compact);
         assert!(app.full_tools[&0].contains("new prefix"));
-        assert!(app.full_tools[&0].contains("stdout_truncated"));
+        assert!(app.full_tools[&0].contains("Output truncated · Full output: /available/output"));
         assert!(!refresh_history(&mut app, &history("new prefix")));
         reset_session(&mut app);
         assert!(app.full_tools.is_empty());
     }
 
     #[test]
-    fn transcript_keeps_full_tool_payload() {
+    fn expanded_command_shows_only_the_selected_stream() {
         let mut app = App::default();
         let cmd = "long command ".repeat(100) + "\nprintf done";
         show_progress(
@@ -1682,7 +1724,7 @@ mod tests {
             AgentEvent::ToolStarted {
                 call_id: "full".into(),
                 name: "exec_command".into(),
-                arguments: serde_json::json!({"cmd": cmd}),
+                arguments: serde_json::json!({"cmd": cmd, "workdir": "/tmp/project", "timeout_ms": 30000}),
             },
         );
         show_progress(
@@ -1697,9 +1739,18 @@ mod tests {
             app.full_tools[&0].contains(&cmd),
             "full command must be available"
         );
-        assert!(app.full_tools[&0].contains("stdout sentinel"));
-        assert!(app.full_tools[&0].contains("stderr sentinel\nsecond stderr"));
-        assert!(app.full_tools[&0].contains("stdout sentinel\nsecond stdout"));
+        assert!(!app.display_messages()[0].content.contains("Ctrl+T"));
+        app.tools_expanded = true;
+        let expanded = &app.display_messages()[0].content;
+        assert!(expanded.contains("\nprintf done\n│ stdout sentinel\n│ second stdout"));
+        assert!(!expanded.contains("\nResult\n"));
+        assert!(!expanded.contains("stderr sentinel"));
+        assert!(!expanded.contains("stdout:"));
+        let header = "exec_command — /tmp/project — 30s — exit 0";
+        assert_eq!(expanded.lines().next(), Some(header));
+        assert_eq!(app.messages[0].content.lines().next(), Some(header));
+        assert!(!expanded.contains("\nArguments\n"));
+        assert!(expanded.ends_with("│ second stdout"));
     }
 
     #[test]
@@ -2484,7 +2535,7 @@ mod tests {
         assert_eq!(app.messages.len(), 1);
         assert_eq!(
             app.display_messages()[0].content,
-            "exec_command — exit 1\n$ cargo test -q\n│ first\n│ second\n│ third\n│ fourth\n+ 1 line (Ctrl+T to expand)"
+            "exec_command — 30s — exit 1\n$ cargo test -q\n│ first\n│ second\n│ third\n│ fourth\n+ 1 line (Ctrl+T to expand)"
         );
         assert!(matches!(
             app.messages[0].role,
