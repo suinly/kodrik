@@ -67,10 +67,16 @@ impl App {
             .enumerate()
             .map(|(index, message)| {
                 let mut message = message.clone();
-                if self.tools_expanded {
-                    if let Some(full) = self.full_tools.get(&index) {
+                if let Some(full) = self.full_tools.get(&index) {
+                    if self.tools_expanded {
                         let header = message.content.lines().next().unwrap_or_default();
                         message.content = format!("{header}\n{full}");
+                    } else {
+                        message.content.push('\n');
+                        message.content.push_str(
+                            self.language
+                                .pick("Ctrl+T to expand", "Ctrl+T — развернуть"),
+                        );
                     }
                 }
                 message
@@ -135,6 +141,12 @@ mod tests {
         };
         app.push_tool_message("compact".into());
         app.full_tools.insert(0, "complete payload".into());
+        app.push_tool_message("no details".into());
+        assert_eq!(
+            app.display_messages()[0].content,
+            "compact\nCtrl+T to expand"
+        );
+        assert_eq!(app.display_messages()[1].content, "no details");
         app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
         assert!(app.tools_expanded);
         assert_eq!(app.input, "draft");
@@ -151,7 +163,11 @@ mod tests {
         assert!(app.tools_expanded, "Escape must retain its normal meaning");
         app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
         assert!(!app.tools_expanded);
-        assert_eq!(app.display_messages()[0].content, "compact");
+        app.language = crate::i18n::Language::Ru;
+        assert_eq!(
+            app.display_messages()[0].content,
+            "compact\nCtrl+T — развернуть"
+        );
     }
 
     #[test]

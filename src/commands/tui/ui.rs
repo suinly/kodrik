@@ -904,10 +904,7 @@ fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
         .map(|(text, _)| text.as_str())
         .filter(|text| left_width + 1 + Span::raw(*text).width() <= width);
     let left_limit = width - notice.map_or(0, |text| 1 + Span::raw(text).width());
-    let model = app
-        .model
-        .split_once('/')
-        .map_or(app.model.as_str(), |(_, model)| model);
+    let model = app.model.strip_prefix("openai:").unwrap_or(&app.model);
     let context = app
         .context_tokens
         .zip(app.context_limit.filter(|limit| *limit > 0))
@@ -1349,9 +1346,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_footer_shortens_provider_model_prefix() {
+    fn remote_footer_shows_full_model_id() {
         let mut app = App {
-            model: "openai/gpt-5.4".into(),
+            model: "openai:cx/gpt-6.2-sol".into(),
             remote_environment: Some("kodrik".into()),
             remote_connection: Some("connected"),
             ..Default::default()
@@ -1361,11 +1358,8 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains("gpt-5.4 · kodrik"), "{row}");
-        assert!(
-            !row.contains("openai/") && !row.contains("connected"),
-            "{row}"
-        );
+        assert!(row.contains(" · cx/gpt-6.2-sol · kodrik"), "{row}");
+        assert!(!row.contains("connected"), "{row}");
     }
 
     #[test]
@@ -1381,8 +1375,8 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains("model · <$0.000001"), "{row}");
-        assert!(!row.contains("12K") && !row.contains("provider/"), "{row}");
+        assert!(row.contains("provider/model · <$0.000001"), "{row}");
+        assert!(!row.contains("12K"), "{row}");
     }
 
     #[test]

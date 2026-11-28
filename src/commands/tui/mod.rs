@@ -1511,7 +1511,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 } else {
                     format!("{} {code}", app.language.pick("exit", "код выхода"))
                 };
-                let details = command_output(&output);
+                let details = command_output(&output, app.language);
                 (timed_out || code.as_i64() != Some(0), status, details)
             } else if let Some(files) = output["changed_files"].as_array() {
                 let details = files
@@ -1606,7 +1606,8 @@ fn short(text: &str, limit: usize) -> String {
     }
 }
 
-fn command_output(output: &serde_json::Value) -> String {
+fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -> String {
+    const PREVIEW_LINES: usize = 4;
     ["stdout", "stderr"]
         .into_iter()
         .filter_map(|stream| {
@@ -1614,22 +1615,33 @@ fn command_output(output: &serde_json::Value) -> String {
                 .as_str()
                 .unwrap_or("")
                 .lines()
-                .filter(|line| !line.trim().is_empty())
+                .enumerate()
+                .filter(|(_, line)| !line.trim().is_empty())
                 .collect::<Vec<_>>();
             if lines.is_empty() {
                 return None;
             }
+            let tail_start = lines.len().saturating_sub(PREVIEW_LINES);
+            let hidden = lines[tail_start].0;
+            let notice = (hidden > 0).then(|| {
+                let label = language.pick("Hidden lines above", "Строк скрыто выше");
+                format!("  {stream} │ … {label}: {hidden}")
+            });
+            let tail = lines[tail_start..]
+                .iter()
+                .enumerate()
+                .map(|(index, (_, line))| {
+                    let label = if index == 0 && hidden == 0 {
+                        stream
+                    } else {
+                        "      "
+                    };
+                    format!("  {label} │ {}", short(line, 160))
+                });
             Some(
-                lines
+                notice
                     .into_iter()
-                    .rev()
-                    .take(4)
-                    .rev()
-                    .enumerate()
-                    .map(|(index, line)| {
-                        let label = if index == 0 { stream } else { "      " };
-                        format!("  {label} │ {}", short(line, 160))
-                    })
+                    .chain(tail)
                     .collect::<Vec<_>>()
                     .join("\n"),
             )
@@ -2527,17 +2539,21 @@ mod tests {
             "stderr": "warning\nerror"
         });
         assert_eq!(
-            command_output(&output),
+            command_output(&output, crate::i18n::Language::En),
             "  stdout │ one\n         │ two\n         │ three\n         │ four\n  stderr │ warning\n         │ error"
         );
     }
 
     #[test]
     fn command_output_limits_stderr_to_last_four_lines() {
-        let output = serde_json::json!({"stderr": "one\ntwo\nthree\nfour\nfive"});
+        let output = serde_json::json!({"stderr": "one\n\ntwo\nthree\nfour\nfive"});
         assert_eq!(
-            command_output(&output),
-            "  stderr │ two\n         │ three\n         │ four\n         │ five"
+            command_output(&output, crate::i18n::Language::En),
+            "  stderr │ … Hidden lines above: 2\n         │ two\n         │ three\n         │ four\n         │ five"
+        );
+        assert!(
+            command_output(&output, crate::i18n::Language::Ru)
+                .starts_with("  stderr │ … Строк скрыто выше: 2\n")
         );
     }
 
