@@ -319,6 +319,10 @@ async fn chat_form_actions_write_only_the_authenticated_users_dataset() {
 
 #[async_trait::async_trait]
 impl LlmProvider for FakeLlm {
+    fn context_window_tokens(&self) -> Option<u32> {
+        Some(400_000)
+    }
+
     async fn list_models(&self) -> anyhow::Result<Vec<String>> {
         Ok(vec!["test-alpha".into(), "test-beta".into()])
     }
@@ -3499,7 +3503,7 @@ async fn token_usage_is_exposed_by_snapshot_and_run_after_reload() {
         assert_eq!(value["token_usage"]["cached_tokens"], 40);
         assert_eq!(value["token_usage"]["requests"], 1);
         assert_eq!(value["context_tokens"], 100);
-        assert!(value["context_limit"].is_null());
+        assert_eq!(value["context_limit"], 400_000);
     }
 }
 

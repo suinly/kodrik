@@ -702,10 +702,18 @@ mod tests {
     fn named_models_share_a_provider_and_validate_references() {
         let source = "[gateway]\n[provider.shared]\ntype='openai'\napi_key='PRIVATE_KEY'\n\
                       [model.fast]\nprovider='shared'\nmodel='cheap'\nreasoning_effort='low'\n\
-                      [model.deep]\nprovider='shared'\nmodel='strong'\nreasoning_effort='max'\n\
+                      [model.deep]\nprovider='shared'\nmodel='strong'\nreasoning_effort='max'\ncontext_window_tokens=400000\n\
                       [model.deep.rates]\noutput_usd_per_million=40\n";
         let form = super::form_document(source).unwrap();
         assert_eq!(form.values["model"]["deep"]["provider"], json!("shared"));
+        assert_eq!(
+            form.values["model"]["fast"]["context_window_tokens"],
+            json!(250000)
+        );
+        assert_eq!(
+            form.values["model"]["deep"]["context_window_tokens"],
+            json!(400000)
+        );
         assert_eq!(
             form.values["model"]["deep"]["reasoning_effort"],
             json!("max")
@@ -718,6 +726,7 @@ mod tests {
             source.replace("provider='shared'", "provider='missing'"),
             source.replace("[model.deep]", "[model.unknown]"),
             source.replace("reasoning_effort='max'", "reasoning_effort='extra'"),
+            source.replace("context_window_tokens=400000", "context_window_tokens=0"),
             source.replace("model='strong'", "model=''"),
         ] {
             let error = super::validate_source(&invalid).unwrap_err().to_string();

@@ -208,6 +208,7 @@ fn retry_after(value: &str) -> Option<std::time::Duration> {
 pub struct OpenAiLlm {
     client: Client<OpenAIConfig>,
     model: String,
+    context_window_tokens: std::num::NonZeroU32,
     rates: Option<crate::billing::Rates>,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -289,6 +290,7 @@ impl OpenAiLlm {
 
         Self {
             client,
+            context_window_tokens: crate::config::DEFAULT_CONTEXT_WINDOW_TOKENS,
             rates: None,
             max_output_tokens: None,
             reasoning_effort: None,
@@ -305,6 +307,11 @@ impl OpenAiLlm {
 
     pub(crate) fn with_rates(mut self, rates: Option<crate::billing::Rates>) -> Self {
         self.rates = rates;
+        self
+    }
+
+    pub(crate) fn with_context_window_tokens(mut self, tokens: std::num::NonZeroU32) -> Self {
+        self.context_window_tokens = tokens;
         self
     }
 
@@ -638,6 +645,7 @@ impl LlmProvider for OpenAiLlm {
         if selected.model != model {
             selected.rates = None;
             selected.reasoning_effort = None;
+            selected.context_window_tokens = crate::config::DEFAULT_CONTEXT_WINDOW_TOKENS;
         }
         selected.model = model.into();
         Ok(std::sync::Arc::new(selected))
@@ -645,6 +653,10 @@ impl LlmProvider for OpenAiLlm {
 
     fn identity(&self) -> String {
         format!("openai:{}", self.model)
+    }
+
+    fn context_window_tokens(&self) -> Option<u32> {
+        Some(self.context_window_tokens.get())
     }
 
     async fn generate_attempt(

@@ -109,7 +109,12 @@ rate: model selection, upstream routing and cache retention still matter.
 ### Model profiles
 
 Each `[model.<role>]` sets `provider` (the connection name), `model` (the API
-model ID) and optionally `reasoning_effort` and [token prices](#optional-token-prices).
+model ID) and optionally `context_window_tokens`, `reasoning_effort` and
+[token prices](#optional-token-prices).
+`context_window_tokens` is a positive integer used by the web chat usage indicator.
+It defaults to `250000` (also for legacy model configs and IDs without a profile),
+is not discovered from the provider, and does not change the actual API limit or
+the `sessions.compact_threshold_tokens` setting.
 Supported effort values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 and `max`; choose a value accepted by the selected model and endpoint. If omitted,
 Kodrik leaves `reasoning.effort` unset and the endpoint uses its default.
@@ -134,6 +139,7 @@ api_key = "your-key"
 provider = "openai"
 model = "gpt-6-luna"
 reasoning_effort = "low"
+# context_window_tokens = 250000
 
 [model.fast.rates]
 input_usd_per_million = 0.10

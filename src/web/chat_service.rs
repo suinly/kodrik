@@ -393,7 +393,7 @@ impl Chat {
             "model_override":view.session.model_override(),
             "token_usage":view.session.token_usage(),
             "context_tokens":view.session.input_tokens,
-            "context_limit":null,
+            "context_limit":self.runner.context_window_tokens(&view.session),
             "context_compaction_threshold":self.runner.context_compaction_threshold(),
             "compaction":view.run.as_ref().and_then(|r| r.compaction.as_ref()),
             "phase":view.run.as_ref().map(|r| &r.run.phase),

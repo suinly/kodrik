@@ -64,6 +64,7 @@ export const configSchema=object({
   model:{...map(object({
     provider:{...string(),label:'Провайдер',description:'Имя существующего подключения из [provider], например openai для [provider.openai].'},
     model:{...string(),label:'Идентификатор модели в API',description:'Точный идентификатор модели, принимаемый этим API, а не произвольное название подключения.'},
+    context_window_tokens:{...number(true,1,4294967295),description:'Размер окна контекста для индикатора в чате. По умолчанию 250 000 токенов. Не меняет порог сжатия истории.'},
     reasoning_effort:reasoningEffort,rates,
   }),{provider:'',model:''}),allowedKeys:['fast','smart','deep','vision'],label:'Профиль модели',description:'Роли профилей: fast — быстрые и фоновые задачи, smart — обычные диалоги, deep — сложные задачи, vision — изображения. Если задан [model.smart], «Авто» начинает со smart; в прежней конфигурации «Авто» начинает с fast.'},
   gateway:map(object({type:string(),token:secret,stream:boolean}),{type:'telegram',token:'',stream:true}),
@@ -75,6 +76,7 @@ export const configLabel=(key:string)=>t(fieldLabels[key] ?? key)
 
 Object.assign(fieldLabels, {
   reasoning_effort:'Уровень рассуждений',
+  context_window_tokens:'Окно контекста, токены',
   tool_discovery:'Обнаружение инструментов',
   rates:'Цены за токены',input_usd_per_million:'Входные токены, USD за 1 млн',
   cached_input_usd_per_million:'Кэшированные входные токены, USD за 1 млн',

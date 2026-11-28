@@ -219,6 +219,7 @@ pub(crate) async fn build_app_with_access(
         OpenAiLlm::new(api_key, Some(profile.model), api_base.as_deref())
             .with_tool_discovery(*tool_discovery)
             .with_reasoning_effort(profile.reasoning_effort.cloned())
+            .with_context_window_tokens(profile.context_window_tokens)
             .with_rates(profile.rates)
             .with_access(access.clone())
     };
@@ -520,10 +521,26 @@ mod tests {
             ("vision", "none"),
         ] {
             source.push_str(&format!("[model.{role}]\nprovider='shared'\nmodel='fixture-{role}'\nreasoning_effort='{effort}'\n"));
+            if role == "smart" {
+                source.push_str("context_window_tokens=400000\n");
+            }
         }
         let config: Config = toml::from_str(&source).unwrap();
         let root = tempfile::tempdir().unwrap();
         let app = build_app_at(&config, root.path(), false).await.unwrap();
+        let mut session = Session::new(SessionId::new("cli:limits"));
+        for (selection, expected) in [
+            (None, 400_000),
+            (Some("fast"), 250_000),
+            (Some("fixture-smart"), 400_000),
+            (Some("another-model"), 250_000),
+        ] {
+            session.set_model_override(selection.map(str::to_owned));
+            assert_eq!(
+                app.agent_runner.context_window_tokens(&session),
+                Some(expected)
+            );
+        }
         assert_eq!(
             app.agent_runner.available_models().await.unwrap(),
             ["fast", "smart", "deep", "vision"]

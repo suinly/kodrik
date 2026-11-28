@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     fs,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -10,6 +11,12 @@ use async_openai::types::responses::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 
 use crate::billing::Rates;
+
+pub(crate) const DEFAULT_CONTEXT_WINDOW_TOKENS: NonZeroU32 = NonZeroU32::new(250_000).unwrap();
+
+fn default_context_window_tokens() -> NonZeroU32 {
+    DEFAULT_CONTEXT_WINDOW_TOKENS
+}
 
 static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
@@ -149,6 +156,7 @@ impl Config {
                 ResolvedModel {
                     provider,
                     model: &model.model,
+                    context_window_tokens: model.context_window_tokens,
                     reasoning_effort: model.reasoning_effort.as_ref(),
                     rates: model.rates,
                 },
@@ -165,6 +173,7 @@ impl Config {
             Some(ResolvedModel {
                 provider,
                 model: model.as_deref()?,
+                context_window_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
                 reasoning_effort: reasoning_effort.as_ref(),
                 rates: *rates,
             })
@@ -445,6 +454,8 @@ pub enum ProviderConfig {
 pub struct ModelConfig {
     pub provider: String,
     pub model: String,
+    #[serde(default = "default_context_window_tokens")]
+    pub context_window_tokens: NonZeroU32,
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default, deserialize_with = "deserialize_rates")]
     pub rates: Option<Rates>,
@@ -454,6 +465,7 @@ pub struct ModelConfig {
 pub(crate) struct ResolvedModel<'a> {
     pub provider: &'a ProviderConfig,
     pub model: &'a str,
+    pub context_window_tokens: NonZeroU32,
     pub reasoning_effort: Option<&'a ReasoningEffort>,
     pub rates: Option<Rates>,
 }

@@ -406,7 +406,7 @@ impl Chat {
         snapshot["model"] = json!(self.runner.displayed_model(&view.session));
         snapshot["model_override"] = json!(view.session.model_override());
         snapshot["context_tokens"] = json!(view.session.input_tokens);
-        snapshot["context_limit"] = Value::Null;
+        snapshot["context_limit"] = json!(self.runner.context_window_tokens(&view.session));
         snapshot["context_compaction_threshold"] =
             json!(self.runner.context_compaction_threshold());
         snapshot["revision"] = json!(view.revision);

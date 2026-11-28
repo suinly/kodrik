@@ -24,6 +24,10 @@ pub trait LlmProvider: Send + Sync {
     fn identity(&self) -> String {
         std::any::type_name::<Self>().into()
     }
+
+    fn context_window_tokens(&self) -> Option<u32> {
+        None
+    }
     /// One generation attempt. Durable runtime owns retries and charges each attempt.
     async fn generate_attempt(
         &self,

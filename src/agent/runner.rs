@@ -41,6 +41,13 @@ impl AgentRunner {
         self.agent.context_compaction_threshold()
     }
 
+    pub(crate) fn context_window_tokens(&self, session: &Session) -> Option<u32> {
+        self.agent
+            .provider_for(session.model_override())
+            .ok()?
+            .context_window_tokens()
+    }
+
     pub async fn available_models(&self) -> anyhow::Result<Vec<String>> {
         match self.agent.model_roles() {
             Some(roles) => Ok(roles),
