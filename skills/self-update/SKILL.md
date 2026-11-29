@@ -13,6 +13,73 @@ Follow the requested operation:
 
 Explicit restrictions in the user's request take precedence. Reading this skill alone does not authorize any operation. Never reset, stash, discard changes, switch branches, or create merge commits as part of this workflow.
 
+## Linux: identify, update and restart
+
+Check the OS first with `uname -s`. On Linux, follow this section; the launchd,
+Homebrew and code-signing instructions below apply only to macOS.
+
+For update or restart of a gateway, inspect:
+
+```sh
+systemctl --user show kodrik-gateway.service -p MainPID -p ExecStart -p WorkingDirectory -p Restart -p FragmentPath -p DropInPaths
+systemctl --user cat kodrik-gateway.service
+```
+
+Verify the actual positive MainPID and `/proc/<pid>/exe`, executable path,
+arguments, working directory, unit file and any overrides. The Linux installer
+uses `~/.local/bin/kodrik gateway`, `~/.kodrik/workspace` and `Restart=always`.
+Require that policy for cooperative restart: the gateway exits successfully.
+Do not identify the installation from PATH. An unknown installation, missing
+user manager, unexpected process, customized supervisor or unverified update
+channel requires stopping and reporting the observed state, not guessing.
+If `/proc/<pid>/exe` refers to a deleted/replaced binary, investigate an already
+pending update/restart before making another request.
+
+**Verified prebuilt package:** resolve the latest published stable release using
+the HTTPS redirect from `https://github.com/suinly/kodrik/releases/latest`.
+Require the resolved URL to be exactly that repository's `/releases/tag/vX.Y.Z`
+with a stable numeric version. Download `install-linux.sh` and `SHA256SUMS`
+from `/releases/download/vX.Y.Z/` into a private temporary directory. Use curl
+with failure checking and HTTPS-only redirects. Require exactly one valid
+64-hex-digit checksum entry named `install-linux.sh`, verify that checksum
+before executing the script, and run `sh install-linux.sh --version X.Y.Z`.
+Use the same resolved version for both files and installation. Do not pass
+`--service` during an update: the existing service must keep running. The
+installer checks the package checksum and executable version before replacing
+the binary atomically. Stop on any failure; do not restart or fall back to a
+source build. Verify the installed binary's `--version` afterwards. Clean up
+only the temporary downloads. Configuration and history remain untouched.
+
+**Verified source install:** use the explicitly identified checkout and the
+clean-tree, upstream and fast-forward checks in **Update from Git**, then the
+frontend/Rust commands in **Build**. Build-only requests skip Git updates,
+installation and restart. For an update, verify the successful build's version,
+create a private staging directory alongside the verified installed executable,
+copy the built executable there and atomically rename it over the installed
+binary. Clean up staging on failure and leave the running gateway untouched.
+Linux source binaries do not use `codesign`. Never substitute a checkout build
+for a prebuilt package update.
+
+**Restart:** when handling the request inside the verified gateway, invoke the
+verified installed executable with `request-restart <verified-pid>` after the
+successful update (or directly for restart-only). Do not call systemctl restart
+from inside that gateway: it can kill the response before delivery. Report
+restart as requested, not completed; the gateway saves its session, sends its
+final response, then exits, and systemd starts the new binary. Never use delayed
+signals, background shells or a new unit/timer to arrange restart.
+
+Outside the gateway, finish active conversations, then use
+`systemctl --user restart kodrik-gateway.service` only after verifying the unit.
+Check its new MainPID, `/proc/<new-pid>/exe`, installed version, ActiveState and
+`journalctl --user -u kodrik-gateway.service -n 50 --no-pager` for startup errors.
+Report package/source update, build, restart request and confirmation separately.
+If confirmation is missing, inspect `~/.kodrik/restart-request.json` and
+`~/.kodrik/restart-receipt.json`; do not create a second pending restart.
+
+For CLI-only updates without a gateway, verify the explicitly requested prebuilt
+installation and use the package steps without service commands or restart.
+After completing the Linux operation, stop; do not run the macOS sections.
+
 ## Identify the installation and gateway
 
 For update or restart, inspect the running Kodrik process and its launchd job.

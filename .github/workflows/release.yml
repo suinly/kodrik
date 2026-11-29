@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux:
+    uses: ./.github/workflows/linux.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
   windows:
     uses: ./.github/workflows/windows.yml
     with:
@@ -88,7 +92,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
   publish:
-    needs: [release, windows]
+    needs: [release, windows, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -111,11 +115,14 @@ jobs:
           test -f "dist/kodrik-${TAG#v}-aarch64-apple-darwin.tar.gz"
           test -f "dist/kodrik-${TAG#v}-x86_64-pc-windows-msvc.zip"
           test -f "dist/kodrik-${TAG#v}-aarch64-pc-windows-msvc.zip"
+          test -f "dist/kodrik-${TAG#v}-x86_64-unknown-linux-gnu.tar.gz"
+          test -f "dist/kodrik-${TAG#v}-aarch64-unknown-linux-gnu.tar.gz"
+          test -f dist/install-linux.sh
           test -f dist/kodrik.rb
-          (cd dist && sha256sum -- *.tar.gz *.zip > SHA256SUMS)
+          (cd dist && sha256sum -- *.tar.gz *.zip install-linux.sh > SHA256SUMS)
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/kodrik.rb --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS dist/kodrik.rb dist/install-linux.sh --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "Kodrik $TAG" --generate-notes

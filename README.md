@@ -6,7 +6,7 @@
 
 [![M8ven Score](https://m8ven.ai/badge/mcp/suinly/kodrik)](https://m8ven.ai/mcp/suinly/kodrik?s=readme)
 [![Release](https://img.shields.io/github/v/release/suinly/kodrik)](https://github.com/suinly/kodrik/releases/latest)
-[![Release macOS](https://github.com/suinly/kodrik/actions/workflows/release.yml/badge.svg)](https://github.com/suinly/kodrik/actions/workflows/release.yml)
+[![Release](https://github.com/suinly/kodrik/actions/workflows/release.yml/badge.svg)](https://github.com/suinly/kodrik/actions/workflows/release.yml)
 [![Stars](https://img.shields.io/github/stars/suinly/kodrik?style=flat)](https://github.com/suinly/kodrik/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -48,7 +48,7 @@ and tool calling. An endpoint that only supports Chat Completions is insufficien
 
 The Homebrew package currently targets macOS 14 Sonoma or newer on Apple Silicon.
 This is the package's chosen support floor; older macOS versions have not been
-validated. Intel Macs and Linux are not included in this release pipeline.
+validated. Intel Macs are not included in this release pipeline.
 
 ```sh
 brew install suinly/tap/kodrik
@@ -68,6 +68,15 @@ for the one-command installer, checksum verification, first launch and updates.
 The installer automatically selects the latest published stable release for your architecture.
 No Rust or Node.js is needed for the ZIP installation. Windows support is under
 development; see the guide's current limitations.
+
+### Install on Linux (x86_64 or ARM64)
+
+Use the [Linux installation guide](docs/linux.md) to install or update a prebuilt
+package without sudo, Rust or Node.js. Packages require glibc 2.39+ and OpenSSL 3;
+the same installer handles updates and can enable an optional systemd user
+gateway service. Configuration and history are preserved. Linux packages become
+available with the first published release containing the new Linux artifacts;
+earlier releases do not include them.
 
 ### Build from source
 
@@ -247,6 +256,9 @@ conversations before restarting the service; see the
 [update procedure](docs/homebrew.md#update-and-restart) for preserving running
 processes and verifying restart. Configuration and history remain in `~/.kodrik/`
 when the package is upgraded or uninstalled.
+
+Linux installations update by rerunning `install-linux.sh`; the running gateway
+is restarted separately. See [Linux updates](docs/linux.md#update-and-restart).
 
 Homebrew release binaries use ad-hoc signing, without Apple notarization.
 Maintainers can follow [GitHub setup and release steps](docs/homebrew.md#maintainer-setup):
