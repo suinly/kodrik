@@ -435,6 +435,12 @@ impl PrivateTerminal {
             {
                 return;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing {:?}: {:?}",
+                String::from_utf8_lossy(needle),
+                String::from_utf8_lossy(&self.output)
+            );
             let mut bytes = [0; 8192];
             match self.master.as_mut().unwrap().read(&mut bytes) {
                 Ok(count) if count > 0 => {
@@ -448,19 +454,14 @@ impl PrivateTerminal {
                         self.send(b"\x1b[1;1R");
                     }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 other => panic!(
                     "terminal read {other:?}: {:?}",
                     String::from_utf8_lossy(&self.output)
                 ),
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "missing {:?}: {:?}",
-                String::from_utf8_lossy(needle),
-                String::from_utf8_lossy(&self.output)
-            );
-            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
