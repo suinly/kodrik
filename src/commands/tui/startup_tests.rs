@@ -260,17 +260,34 @@ pub(super) struct PrivateTerminal {
     pub(super) output: Vec<u8>,
 }
 
+#[test]
+fn terminal_wait_observes_an_erased_frame() {
+    let frame = b"\x1b[16;4HLocal\x1b[16;10Hattachment\x1b[16;21Hfailed\x1b[?2026l";
+    let output = [frame.as_slice(), b"\x1b[2J\x1b[?2026l"].concat();
+    assert!(!screen_text(&output).contains("Local attachment failed"));
+    assert!(terminal_contains(&output, b"Local attachment failed", 0));
+    assert!(!terminal_contains(
+        &output,
+        b"Local attachment failed",
+        frame.len()
+    ));
+}
+
 pub(super) fn screen_text(output: &[u8]) -> String {
+    replay_screen(output, |_, _| {})
+}
+
+fn replay_screen(output: &[u8], mut on_frame: impl FnMut(usize, &[Vec<char>])) -> String {
     let text = String::from_utf8_lossy(output);
-    let mut chars = text.chars().peekable();
+    let mut chars = text.char_indices();
     let mut screen = vec![vec![' '; 80]; 24];
     let (mut x, mut y) = (0usize, 0usize);
-    while let Some(ch) = chars.next() {
+    while let Some((_, ch)) = chars.next() {
         match ch {
-            '\x1b' => match chars.next() {
+            '\x1b' => match chars.next().map(|(_, ch)| ch) {
                 Some('[') => {
                     let mut sequence = String::new();
-                    for ch in chars.by_ref() {
+                    for (index, ch) in chars.by_ref() {
                         if ('@'..='~').contains(&ch) {
                             match ch {
                                 'H' | 'f' => {
@@ -287,6 +304,7 @@ pub(super) fn screen_text(output: &[u8]) -> String {
                                 'J' if sequence == "2" => {
                                     screen.iter_mut().for_each(|row| row.fill(' '))
                                 }
+                                'l' if sequence == "?2026" => on_frame(index, &screen),
                                 _ => {}
                             }
                             break;
@@ -295,8 +313,10 @@ pub(super) fn screen_text(output: &[u8]) -> String {
                     }
                 }
                 Some(']') => {
-                    while let Some(ch) = chars.next() {
-                        if ch == '\x07' || (ch == '\x1b' && chars.next() == Some('\\')) {
+                    while let Some((_, ch)) = chars.next() {
+                        if ch == '\x07'
+                            || (ch == '\x1b' && chars.next().is_some_and(|(_, ch)| ch == '\\'))
+                        {
                             break;
                         }
                     }
@@ -317,6 +337,29 @@ pub(super) fn screen_text(output: &[u8]) -> String {
         .map(|row| row.into_iter().collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn terminal_contains(output: &[u8], needle: &[u8], since: usize) -> bool {
+    if output[since..]
+        .windows(needle.len())
+        .any(|window| window == needle)
+    {
+        return true;
+    }
+    if needle.first() == Some(&0x1b) {
+        return false;
+    }
+    let needle = std::str::from_utf8(needle).unwrap();
+    let mut seen = false;
+    // One PTY read can contain both a synchronized frame and the frame that erases it.
+    let screen = replay_screen(output, |end, rows| {
+        if !seen && end >= since {
+            seen = rows
+                .iter()
+                .any(|row| row.iter().collect::<String>().contains(needle));
+        }
+    });
+    seen || screen.contains(needle)
 }
 
 impl Drop for PrivateTerminal {
@@ -427,12 +470,7 @@ impl PrivateTerminal {
         use std::io::Read;
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            if self.output[since..]
-                .windows(needle.len())
-                .any(|window| window == needle)
-                || (needle.first() != Some(&0x1b)
-                    && screen_text(&self.output).contains(std::str::from_utf8(needle).unwrap()))
-            {
+            if terminal_contains(&self.output, needle, since) {
                 return;
             }
             assert!(
