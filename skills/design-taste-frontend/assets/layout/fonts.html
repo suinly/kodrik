@@ -88,8 +88,19 @@
     return "https://fonts.googleapis.com/css2?" + parts.map(p => "family=" + p).join("&") + "&display=swap";
   }
 
+  function append(parent, tag, text, className) {
+    const el = document.createElement(tag);
+    if (text != null) el.textContent = text;
+    if (className) el.className = className;
+    parent.append(el);
+    return el;
+  }
   const nav = document.getElementById("kinds");
-  nav.innerHTML = [["", "all"], ...KINDS.map(k => [k, k])].map(([k, l]) => "<a href='?" + (k ? "page=" + k : "") + "'" + ((want || "") === k ? " aria-current='page'" : "") + ">" + l + "</a>").join("");
+  for (const k of ["", ...KINDS]) {
+    const link = append(nav, "a", k || "all");
+    link.href = k ? "?page=" + k : "?";
+    if ((want || "") === k) link.setAttribute("aria-current", "page");
+  }
   const pool = all.filter(t => !want || (want === "place" ? !!t.place : (t.kinds || {})[want] > 0));
   document.getElementById("count").textContent = pool.length + (want ? " for " + want + ", " : ", ") + "all on Google Fonts, dealt by the kind of page.";
   const list = document.getElementById("list");
@@ -105,9 +116,19 @@
     const el = document.createElement("article");
     el.className = "spec";
     el.style.cssText = "--sd: \"" + p.display.family + "\", " + (serif ? "Georgia, serif" : "system-ui, sans-serif") + "; --sx: \"" + p.text.family + "\", system-ui, sans-serif; --sw: " + w + "; --st: " + tr + "em; --st-xl: " + trXl + "em; --ss: " + stretch + "; " + (p.display.axes && !place ? "--sa: " + p.display.axes + ";" : "") + " --sc: " + scale;
-    const tags = [...kindsOf(p), ...(p.place ? ["place: " + p.place] : []), ...p.moods].map(t => "<span>" + t + "</span>").join("");
-    el.innerHTML = "<div class='spec__meta'><b>" + p.display.family + (p.text.family !== p.display.family ? " + " + p.text.family : "") + "</b><span>" + p.id + ", " + p.class + ", shown as " + kind + ": display " + w + (stretch !== "100%" ? ", width " + stretch : "") + (place ? "" : ", " + pc(trXl) + " at hero size, scale " + scale) + (p.display.letters && !place ? ", axis " + p.display.letters : ", static") + "</span><div class='tags'>" + tags + "</div><span>" + p.suits + "</span></div>" +
-      "<div class='spec__show'><h2>" + h + "</h2><p class='lead'>" + line + "</p><h3>" + h2 + " <span class='muted'>" + run + "</span></h3><p>" + line + "</p></div>";
+    const meta = append(el, "div", null, "spec__meta");
+    append(meta, "b", p.display.family + (p.text.family !== p.display.family ? " + " + p.text.family : ""));
+    append(meta, "span", p.id + ", " + p.class + ", shown as " + kind + ": display " + w +
+      (stretch !== "100%" ? ", width " + stretch : "") + (place ? "" : ", " + pc(trXl) + " at hero size, scale " + scale) +
+      (p.display.letters && !place ? ", axis " + p.display.letters : ", static"));
+    const tags = append(meta, "div", null, "tags");
+    for (const tag of [...kindsOf(p), ...(p.place ? ["place: " + p.place] : []), ...p.moods]) append(tags, "span", tag);
+    append(meta, "span", p.suits);
+    const show = append(el, "div", null, "spec__show");
+    append(show, "h2", h);
+    append(show, "p", line, "lead");
+    append(append(show, "h3", h2 + " "), "span", run, "muted");
+    append(show, "p", line);
     list.append(el);
   }
   await document.fonts.ready;

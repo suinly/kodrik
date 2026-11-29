@@ -6,7 +6,7 @@ use super::{
 use crate::config::{Config, McpServerConfig, ProviderConfig};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, FromRequest, Request, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -22,7 +22,9 @@ use std::{
 // Serializes read/check/backup/replace across every router instance in this process.
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Validate offline; never return parser diagnostics containing submitted secrets.
+/// Decode into a fixed data schema and validate offline before saving. Parsing
+/// does not activate providers, gateways or tools. Do not return raw parser
+/// diagnostics: they can contain submitted secrets.
 pub(crate) fn validate_source(source: &str) -> anyhow::Result<Config> {
     let config: Config = toml::from_str(source).map_err(|error: toml::de::Error| {
         let line = error.span().map(|span| {
@@ -171,29 +173,10 @@ async fn read(State(state): State<ConfigurationState>, headers: HeaderMap) -> Re
     .await
 }
 
-async fn update(
-    State(state): State<ConfigurationState>,
-    headers: HeaderMap,
-    input: Result<Json<Document>, JsonRejection>,
-) -> Response {
-    if let Err(response) = owner(&state, &headers) {
-        return response;
-    }
-    if !valid_origin(&state.settings, &headers) {
-        return failure(StatusCode::FORBIDDEN, "Invalid origin");
-    }
-    let input = match input {
-        Ok(Json(input)) => input,
-        Err(error) => {
-            return failure(
-                if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    StatusCode::PAYLOAD_TOO_LARGE
-                } else {
-                    StatusCode::BAD_REQUEST
-                },
-                "Invalid configuration request",
-            );
-        }
+async fn update(State(state): State<ConfigurationState>, request: Request) -> Response {
+    let input: Document = match authorized_update(&state, request).await {
+        Ok(input) => input,
+        Err(response) => return response,
     };
     run(move || {
         if let Err(error) = validate_source(&input.config) {
@@ -220,6 +203,31 @@ async fn update(
         Ok(Json(document(input.config)).into_response())
     })
     .await
+}
+
+async fn authorized_update<T: serde::de::DeserializeOwned>(
+    state: &ConfigurationState,
+    request: Request,
+) -> Result<T, Response> {
+    owner(state, request.headers())?;
+    if !valid_origin(&state.settings, request.headers()) {
+        return Err(failure(StatusCode::FORBIDDEN, "Invalid origin"));
+    }
+    // Use Axum's normal extractor with the router's body limit, but only
+    // after owner and origin checks have passed.
+    Json::<T>::from_request(request, &())
+        .await
+        .map(|Json(input)| input)
+        .map_err(|error: JsonRejection| {
+            failure(
+                if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                "Invalid configuration request",
+            )
+        })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -278,29 +286,10 @@ async fn read_form(State(state): State<ConfigurationState>, headers: HeaderMap) 
     .await
 }
 
-async fn update_form(
-    State(state): State<ConfigurationState>,
-    headers: HeaderMap,
-    input: Result<Json<FormDocument>, JsonRejection>,
-) -> Response {
-    if let Err(response) = owner(&state, &headers) {
-        return response;
-    }
-    if !valid_origin(&state.settings, &headers) {
-        return failure(StatusCode::FORBIDDEN, "Invalid origin");
-    }
-    let mut input = match input {
-        Ok(Json(input)) => input,
-        Err(error) => {
-            return failure(
-                if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    StatusCode::PAYLOAD_TOO_LARGE
-                } else {
-                    StatusCode::BAD_REQUEST
-                },
-                "Invalid configuration request",
-            );
-        }
+async fn update_form(State(state): State<ConfigurationState>, request: Request) -> Response {
+    let mut input: FormDocument = match authorized_update(&state, request).await {
+        Ok(input) => input,
+        Err(response) => return response,
     };
     run(move || {
         // TOML has no null; nullable form fields mean an absent optional value.
@@ -321,7 +310,9 @@ async fn update_form(
             }
         }
         omit_nulls(&mut input.values);
-        let source = match serde_json::from_value::<toml::Value>(input.values)
+        // This is a data-only JSON-to-TOML conversion; the result still needs
+        // the same typed configuration validation as a raw TOML submission.
+        let source = match serde_json::from_value::<toml::Table>(input.values)
             .map_err(anyhow::Error::from)
             .and_then(|value| toml::to_string_pretty(&value).map_err(Into::into))
         {
@@ -469,6 +460,36 @@ mod tests {
         origin: Option<&str>,
     ) -> (StatusCode, Value) {
         request_at("/api/config", app, token, input, origin).await
+    }
+
+    #[tokio::test]
+    async fn configuration_checks_access_before_reading_update_bodies() {
+        let (_dir, app, owner, guest) = fixture();
+        for path in ["/api/config", "/api/config/form"] {
+            for (token, origin, expected) in [
+                (&guest, "http://127.0.0.1", StatusCode::FORBIDDEN),
+                (&owner, "https://example.com", StatusCode::FORBIDDEN),
+            ] {
+                let body = Body::from_stream(futures::stream::poll_fn(
+                    |_| -> std::task::Poll<Option<Result<&'static str, std::io::Error>>> {
+                        panic!("configuration update must check access before reading its body")
+                    },
+                ));
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::put(path)
+                            .header("cookie", format!("kodrik_web_session={token}"))
+                            .header("origin", origin)
+                            .header("content-type", "application/json")
+                            .body(body)
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected);
+            }
+        }
     }
 
     #[tokio::test]

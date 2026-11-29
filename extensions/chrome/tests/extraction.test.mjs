@@ -39,6 +39,23 @@ test('captured preformatted table cells preserve literal backslashes',async()=>{
   } finally {await browser.close();}
 });
 
+test('captured table headers and image alternatives share the cell escaping rules',async()=>{
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await browser.newPage();
+    await page.setContent('<main><table><tr><th></th><th>Preview</th></tr><tr><td>Path</td><td><img width="20" height="20"></td></tr></table></main>');
+    const label=String.raw`a\|b`;
+    await page.locator('th').first().evaluate((cell,label)=>{cell.textContent=label},label);
+    await page.locator('img').evaluate((img,label)=>{img.alt=label},label);
+    const {text}=await page.evaluate(extractPage);
+    const {body}=await parseChatMarkdown(text);
+    const table=body.children.find(node=>node.tag==='table');
+    assert.ok(table);
+    assert.deepEqual(table.children.find(node=>node.tag==='thead').children[0].children[0].children,[{type:'text',value:label}]);
+    assert.deepEqual(table.children.find(node=>node.tag==='tbody').children[0].children[1].children,[{type:'text',value:label}]);
+  } finally {await browser.close();}
+});
+
 test('capture excludes hidden content, form fields and editable secrets; prefers selection',async()=>{
   const browser=await chromium.launch({headless:true});
   try {

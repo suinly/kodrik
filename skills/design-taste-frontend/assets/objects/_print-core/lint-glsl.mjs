@@ -43,7 +43,8 @@ if (!files.length) {
   }
 } else {
   // every template literal in a file that reads as GLSL; an interpolation counts as a blank
-  const tpl = /`((?:\\[\s\S]|\$\{(?:[^{}`]|\{[^{}]*\})*\}|[^`\\])*)`/g;
+  // An interpolation start is not also plain template text.
+  const tpl = /`((?:\\[\s\S]|\$\{(?:[^{}`]|\{[^{}]*\})*\}|\$(?!\{)|[^`\\$])*)`/g;
   for (const f of files) {
     const src = fs.readFileSync(f, 'utf8');
     let n = 0;

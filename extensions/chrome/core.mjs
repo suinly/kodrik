@@ -50,6 +50,9 @@ export function extractPage(options = {}) {
   const root = document.querySelector('article, main, [role="main"]') || document.body;
   if (!root) throw new Error(t('У страницы нет доступного текста.'));
   let length = 0, truncated = false;
+  // Escape table delimiters and literal backslashes together in ordinary cell text.
+  // In code, Markdown keeps literal backslashes; only the table delimiter needs escaping.
+  const cellText = (text, pre) => text.replace(/[\\|]/g, char => pre && char === '\\' ? char : '\\' + char);
   const visible = element => {
     // display:contents has no box itself, but its children can still be visible.
     const style = getComputedStyle(element);
@@ -70,7 +73,7 @@ export function extractPage(options = {}) {
         }).join('');
       }
       text = pre ? text : text.replace(/\s+/g,' ');
-      if (cell && !pre && !selection) text = text.replace(/\\/g,'\\\\');
+      if (cell && !selection) text = cellText(text, pre);
       length += text.length;
       return text;
     }
@@ -80,7 +83,7 @@ export function extractPage(options = {}) {
     if (tag === 'img') {
       if (selection && !ranges.some(range => range.intersectsNode(node))) return '';
       let alt = (node.getAttribute('alt') || '').replace(/\s+/g,' ');
-      if (cell && !pre && !selection) alt = alt.replace(/\\/g,'\\\\');
+      if (cell && !selection) alt = cellText(alt, pre);
       length += alt.length;
       return alt;
     }
@@ -94,7 +97,8 @@ export function extractPage(options = {}) {
       try {
         const url = new URL(node.getAttribute('href'),document.baseURI);
         if (node.hasAttribute('href') && ['http:','https:'].includes(url.protocol) && !url.username && !url.password) {
-          return `[${text.trim()}](${url.href.replace(/\(/g,'%28').replace(/\)/g,'%29')})`;
+          const href = url.href.replace(/\(/g,'%28').replace(/\)/g,'%29');
+          return `[${text.trim()}](${cell ? href.replace(/\|/g,'%7C').replace(/\\/g,'%5C') : href})`;
         }
       } catch {}
     }
@@ -103,7 +107,7 @@ export function extractPage(options = {}) {
       const marker = node.parentElement?.localName === 'ol' ? `${Array.from(node.parentElement.children).indexOf(node) + 1}.` : '-';
       return `${marker} ${text.trim()}\n`;
     }
-    if (tag === 'th' || tag === 'td') return `${text.trim().replace(/\|/g,'\\|').replace(/\n+/g,' ')} | `;
+    if (tag === 'th' || tag === 'td') return `${text.trim().replace(/\n+/g,' ')} | `;
     if (tag === 'tr') return `| ${text.trim()}\n`;
     if (tag === 'table') {
       const rows = text.trim().split('\n').filter(row => row.trim());

@@ -168,13 +168,6 @@ const lum = hex => {
   const v = [0, 2, 4].map(i => parseInt(x.slice(i, i + 2), 16) / 255).map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
   return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
 };
-// a full-colour mark drawn in black (GitHub, Vercel, OpenAI) takes the ink, unless it also has white parts (Notion)
-function inkify(body) {
-  const fills = body.match(/fill="#[0-9a-fA-F]{3,6}"/g) || [];
-  const hasWhite = /fill="(#fff|#ffffff|white)"/i.test(body) || fills.some(f => lum(f.slice(6, -1)) > 0.85);
-  if (hasWhite) return body;
-  return body.replace(/fill="(#[0-9a-fA-F]{3,6})"/g, (all, c) => (lum(c) < 0.05 ? 'fill="currentColor"' : all));
-}
 /* "never violet or lavender": icons.mjs decides which marks are mostly violet (Stripe, Twitch, Google Forms) and writes
    data-ic="violet" into the file; such a mark is shown in the text colour with its near-white parts kept as cut-outs,
    exactly as icons.mjs prints it. This file does not judge a colour itself. */
@@ -184,14 +177,82 @@ const rgbOf = c => {
   if (x.length <= 4) x = x.slice(0, 3).split('').map(k => k + k).join('');
   return [0, 2, 4].map(i => parseInt(x.slice(i, i + 2), 16));
 };
-const COLOUR_RE = /(fill|stroke|stop-color)(\s*=\s*"|\s*:\s*)(#[0-9a-f]{3,8})/gi;
-function monoMark(body) {
-  return body.replace(COLOUR_RE, (all, prop, eq, hex) => {
-    const c = rgbOf(hex);
-    const paper = c && Math.min(...c) >= 235;
-    if (paper && prop.toLowerCase() === 'fill' && eq.includes('=')) return `style="fill:var(--dg-node)" data-p${eq}${hex}`;
-    return `${prop}${eq}${paper ? hex : 'currentColor'}`;
+const ICON_TAGS = new Set(('svg g defs symbol use path circle ellipse line polyline polygon rect ' +
+  'linearGradient radialGradient stop clipPath mask filter feBlend feColorMatrix feFlood feGaussianBlur feMerge feMergeNode feOffset').split(' '));
+const ICON_ATTRS = new Set(('viewBox width height x y x1 x2 y1 y2 cx cy rx ry r fx fy fr d points transform preserveAspectRatio ' +
+  'fill-rule clip-rule fill-opacity stroke-opacity stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset ' +
+  'opacity vector-effect gradientTransform gradientUnits spreadMethod offset stop-opacity clipPathUnits maskUnits maskContentUnits ' +
+  'filterUnits primitiveUnits color-interpolation-filters in in2 mode result type values flood-opacity stdDeviation dx dy').split(' '));
+const ICON_PAINT = new Set(['fill', 'stroke', 'stop-color', 'flood-color']);
+const ICON_REFS = new Set(['filter', 'mask', 'clip-path']);
+const ICON_STYLES = new Set([...ICON_PAINT, 'stop-opacity', 'stroke-width', 'mask-type', 'mix-blend-mode']);
+const HEX = /^#[0-9a-f]{3,8}$/i;
+const LOCAL_ID = /^[\w.-]+$/;
+const XLINK = 'http://www.w3.org/1999/xlink';
+
+function makeIcon(text, set, color) {
+  // Parse off-document, then rebuild only static SVG drawing nodes. Never adopt
+  // fetched nodes or copy raw markup, arbitrary styles, or external references.
+  const source = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement;
+  const namespaceLess = source?.namespaceURI === null && source.prefix === null;
+  if (!source || source.localName !== 'svg' || (source.namespaceURI !== NS && !namespaceLess)) return null;
+  const suffix = '-dgi' + (++uid);
+  const tag = source.getAttribute('data-ic');
+  const mono = set !== 'ui' && tag === 'violet';
+  const rootFill = source.getAttribute('fill') || '';
+  const tint = color && /^#[0-9a-f]{3,6}$/i.test(color.trim()) ? color.trim() : null;
+  // Black marks take the page ink, except when their white parts are needed (e.g. Notion).
+  const ink = set !== 'ui' && (tag === 'ink' || !tag) && ![source, ...source.querySelectorAll('[fill]')].some(el => {
+    const fill = el.getAttribute('fill') || '';
+    return /^white$/i.test(fill) || (HEX.test(fill) && lum(fill) > 0.85);
   });
+  function paint(value, name, root = false, css = false) {
+    const ref = value.match(/^url\(#([\w.-]+)\)$/);
+    if (ref) return `url(#${ref[1]}${suffix})`;
+    if (ICON_REFS.has(name)) return value === 'none' ? value : null;
+    if (!HEX.test(value)) return /^[a-z]+$/i.test(value) ? value : null;
+    if (name === 'fill' && root && mono) return 'currentColor';
+    if (mono && !HEX.test(rootFill)) {
+      const rgb = rgbOf(value);
+      if (rgb && Math.min(...rgb) >= 235) return name === 'fill' && !css ? 'var(--dg-node)' : value;
+      return 'currentColor';
+    }
+    if (name === 'fill' && ink && !css && lum(value) < 0.05) return 'currentColor';
+    if (name === 'fill' && root && tint) return tint;
+    return value;
+  }
+  function copy(from) {
+    if ((from.namespaceURI !== NS && !(namespaceLess && from.namespaceURI === null && from.prefix === null)) ||
+        !ICON_TAGS.has(from.localName)) return null;
+    const el = document.createElementNS(NS, from.localName);
+    for (const { namespaceURI, localName: name, value } of from.attributes) {
+      if (name === 'href' && (!namespaceURI || namespaceURI === XLINK) &&
+          ['use', 'linearGradient', 'radialGradient'].includes(from.localName) &&
+          value.startsWith('#') && LOCAL_ID.test(value.slice(1))) {
+        el.setAttribute('href', value + suffix);
+      } else if (namespaceURI) continue;
+      else if (name === 'id' && LOCAL_ID.test(value)) el.id = value + suffix;
+      else if (ICON_ATTRS.has(name)) el.setAttribute(name, set === 'ui' && name === 'stroke-width' && value === '2' ? '1.75' : value);
+      else if (ICON_PAINT.has(name) || ICON_REFS.has(name)) {
+        const v = paint(value.trim(), name, from === source);
+        if (v === 'var(--dg-node)') el.style.fill = v;
+        else if (v != null) el.setAttribute(name, v);
+      } else if (name === 'style') {
+        for (const decl of value.split(';')) {
+          const [prop, raw] = decl.split(':').map(x => x.trim());
+          if (!ICON_STYLES.has(prop) || !raw) continue;
+          const v = ICON_PAINT.has(prop) ? paint(raw, prop, false, true) : /^[\w.%-]+$/.test(raw) ? raw : null;
+          if (v != null) el.style.setProperty(prop, v);
+        }
+      }
+    }
+    for (const child of from.children) {
+      const node = copy(child);
+      if (node) el.appendChild(node);
+    }
+    return el;
+  }
+  return { svg: copy(source), mono };
 }
 // what is known of an icon before it is drawn (a wordmark needs a wide slot): base|spec -> { wide }
 const iconMeta = new Map();
@@ -210,29 +271,15 @@ function putIcon(span, spec, color, fallbackText, base, onWide) {
       im.onerror = () => { im.remove(); letter(span, fallbackText); };
       return;
     }
-    // the file's own <svg>, cleaned, its ids made unique on the page
-    const id = 'dgi' + (++uid);
-    let t = d.svg.replace(/<\?xml[\s\S]*?\?>|<!--[\s\S]*?-->|<title>[\s\S]*?<\/title>|<script[\s\S]*?<\/script>/gi, '')
-      .replace(/\son[a-z]+="[^"]*"/gi, '')
-      .replace(/\sid="([^"]+)"/g, ` id="$1-${id}"`)
-      .replace(/url\(#([^)]+)\)/g, `url(#$1-${id})`)
-      .replace(/href="#([^"]+)"/g, `href="#$1-${id}"`);
-    const tag = (t.match(/<svg\b[^>]*\sdata-ic="([a-z]+)"/i) || [])[1] || '';
-    if (d.set === 'ui') t = t.replace(/stroke-width="2"/g, 'stroke-width="1.75"');
-    else if (tag === 'violet') {
-      // a one-colour mark (the root carries its fill) or a multi-colour one: the text colour, paper parts cut out
-      t = /<svg\b[^>]*\sfill="#/i.test(t) ? t.replace(/(<svg\b[^>]*\sfill=")#[0-9a-f]{3,8}"/i, '$1currentColor"') : monoMark(t);
-      span.classList.add('dg-ic--mono');
-    } else if (tag === 'ink' || !tag) t = inkify(t);
-    // an explicit color on the node tints a one-colour mark (the root's fill), never a full-colour one
-    if (color && /<svg\b[^>]*\sfill="#/i.test(t) && /^#[0-9a-f]{3,6}$/i.test(color.trim())) t = t.replace(/(<svg\b[^>]*\sfill=")#[0-9a-f]{3,8}"/i, `$1${color.trim()}"`);
-    span.innerHTML = t;
-    const svg = span.querySelector('svg');
-    if (!svg) return letter(span, fallbackText);
+    const icon = makeIcon(d.svg, d.set, color);
+    if (!icon) return letter(span, fallbackText);
+    const { svg, mono } = icon;
+    if (mono) span.classList.add('dg-ic--mono');
     const w = svg.getAttribute('width'), hh = svg.getAttribute('height');
     if (!svg.hasAttribute('viewBox') && w && hh) svg.setAttribute('viewBox', `0 0 ${parseFloat(w)} ${parseFloat(hh)}`);
-    svg.removeAttribute('width'); svg.removeAttribute('height'); svg.removeAttribute('class');
+    svg.removeAttribute('width'); svg.removeAttribute('height');
     svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+    span.replaceChildren(svg);
     // a wordmark (over 1.8 times as wide as tall: Stripe, Visa) gets a 2:1 slot; the first time one is
     // seen the diagram is laid out again, after that the slot is known before the icon draws
     const vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);

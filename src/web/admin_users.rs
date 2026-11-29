@@ -50,12 +50,14 @@ async fn list(Extension(state): Extension<WebState>) -> Result<Response, Respons
                     let usage = if account.owner {
                         None
                     } else {
-                        let id = account.telegram_id.expect("Member always has an ID");
-                        let directory = crate::spaces::personal(auth.data_directory(), id);
-                        let usage = crate::web::pages::reject_symlinks(&directory)
-                            .map_err(Into::into)
-                            .and_then(|()| saved_account_usage(&directory));
-                        available(usage, id)
+                        available((|| {
+                            let id = account
+                                .telegram_id
+                                .ok_or_else(|| anyhow::anyhow!("Missing member account ID"))?;
+                            let directory = crate::spaces::personal(auth.data_directory(), id);
+                            crate::web::pages::reject_symlinks(&directory)?;
+                            saved_account_usage(&directory)
+                        })())
                     };
                     UserWithUsage { account, usage }
                 })
@@ -65,7 +67,7 @@ async fn list(Extension(state): Extension<WebState>) -> Result<Response, Respons
     .await
     .map_err(|e| internal(e.into()))?
     .map_err(internal)?;
-    users[0].usage = available(account_usage(&chat.sessions).await, "owner");
+    users[0].usage = available(account_usage(&chat.sessions).await);
     Ok(private_json(UsersReport { users }))
 }
 
@@ -146,23 +148,34 @@ async fn usage(
             "Invalid usage period or cursor",
         ));
     }
-    let directory = match member {
-        None => state
-            .chat()
-            .map_err(StatusCode::into_response)?
-            .sessions
-            .directory()
-            .to_owned(),
-        Some(id) => crate::spaces::personal(state.auth.data_directory(), id).join("sessions"),
+    let owner_directory = if member.is_none() {
+        Some(
+            state
+                .chat()
+                .map_err(StatusCode::into_response)?
+                .sessions
+                .directory()
+                .to_owned(),
+        )
+    } else {
+        None
     };
     let report = tokio::task::spawn_blocking(move || {
-        if state.auth.account(member)?.is_none() {
+        let Some(account) = state.auth.account(member)? else {
             return Ok(None);
-        }
-        // A member's saved workspace must remain under the canonical data directory.
-        if member.is_some() {
+        };
+        let directory = if let Some(directory) = owner_directory {
+            directory
+        } else {
+            let id = account
+                .telegram_id
+                .ok_or_else(|| anyhow::anyhow!("Missing member account ID"))?;
+            let directory =
+                crate::spaces::personal(state.auth.data_directory(), id).join("sessions");
+            // A member's saved workspace must remain under the canonical data directory.
             crate::web::pages::reject_symlinks(&directory)?;
-        }
+            directory
+        };
         account_report(&directory, period.from, period.to, period.before.as_deref()).map(Some)
     })
     .await
@@ -180,14 +193,12 @@ fn usage_error(e: anyhow::Error) -> Response {
     }
 }
 
-fn available(
-    usage: anyhow::Result<AccountUsage>,
-    account: impl std::fmt::Display,
-) -> Option<AccountUsage> {
+fn available(usage: anyhow::Result<AccountUsage>) -> Option<AccountUsage> {
     match usage {
         Ok(usage) => Some(usage),
-        Err(error) => {
-            log::warn!("Unable to read model usage for account {account}: {error:#}");
+        Err(_) => {
+            // Storage errors can also contain the account path.
+            log::warn!("Unable to read model usage for an account");
             None
         }
     }

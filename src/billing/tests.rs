@@ -208,6 +208,21 @@ fn account_report_handles_missing_storage_and_rejects_malformed_cursor() -> anyh
     Ok(())
 }
 
+#[test]
+fn account_report_requires_regular_database_companions() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let database = crate::agent::session::DATABASE;
+    drop(Connection::open(root.path().join(database))?);
+    for suffix in ["wal", "shm", "journal"] {
+        let sidecar = root.path().join(format!("{database}-{suffix}"));
+        std::fs::create_dir(&sidecar)?;
+        let error = account_report(root.path(), None, None, None).err().unwrap();
+        assert_eq!(error.to_string(), "Invalid account session database file");
+        std::fs::remove_dir(sidecar)?;
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn account_report_rejects_symlinked_account_directory() -> anyhow::Result<()> {

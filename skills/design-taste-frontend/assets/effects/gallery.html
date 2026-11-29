@@ -275,7 +275,6 @@
   const [{ default: fx }, { pick }] = await Promise.all([import(PATHS.fx + 'fx.js'), import(PATHS.fx + 'pick.js')]);
   const ui = await import(PATHS.ui + 'ui.js').then(m => m.default).catch(() => null);
 
-  $('#lab').href = PATHS.fx + 'lab.html';
   if (q.has('fallback')) fx.config.forceFallback = true;
   if (q.has('webgl1')) fx.config.forceWebGL1 = true;
   if (q.has('time')) fx.setClock(+q.get('time'));

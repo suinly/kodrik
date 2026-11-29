@@ -826,11 +826,9 @@ async fn native_submission_status_finds_send_retries_without_exposing_content() 
             .remote_command(&id, ChatCommand::SubmissionStatus { request_id })
             .await
             .unwrap();
-        assert_eq!(
-            status,
-            json!({"status":"Done","session_id":id.as_str()}),
-            "status must expose only metadata for {}",
-            id.as_str()
+        assert!(
+            status == json!({"status":"Done","session_id":id.as_str()}),
+            "status must expose only the expected submission metadata"
         );
         let session = chat.sessions.load(&id).await.unwrap().unwrap();
         assert_eq!(

@@ -31,7 +31,14 @@
 <script type="module">
   import { FB, RENDER_REF } from './print3d.js';
   const q = new URLSearchParams(location.search);
-  const ids = (q.get('ids') || 'print-cup,print-wheel,print-lamp,print-globe,print-cards').split(',');
+  const objects = new Map([
+    ['print-cup', () => import('../print-cup/object.js')],
+    ['print-wheel', () => import('../print-wheel/object.js')],
+    ['print-lamp', () => import('../print-lamp/object.js')],
+    ['print-globe', () => import('../print-globe/object.js')],
+    ['print-cards', () => import('../print-cards/object.js')],
+  ]);
+  const ids = q.get('ids') ? q.get('ids').split(',') : objects.keys();
   const host = document.getElementById('host'), out = document.getElementById('out');
   host.style.width = FB.w + 'px'; host.style.height = FB.h + 'px';
   window.__plates = {};
@@ -53,12 +60,16 @@
     window.__plates[`${id}/${name}`] = url;
     const a = document.createElement('a');
     a.href = url; a.download = `${id}-${name}`;
-    a.innerHTML = `<img src="${url}" alt=""> ${id}/${name}`;
+    const img = document.createElement('img');
+    img.src = url; img.alt = '';
+    a.append(img, ` ${id}/${name}`);
     out.appendChild(a);
   }
   try {
     for (const id of ids) {
-      const obj = (await import(`../${id}/object.js`)).default;
+      const loadObject = objects.get(id);
+      if (!loadObject) throw new Error(`Unknown print object: ${id}`);
+      const obj = (await loadObject()).default;
       const extra = obj.plates || [];
       // the prints
       const prints = [['fallback.png', 'light'], ['fallback-dark.png', 'dark'], ...extra.filter(p => !p.render).map(p => [p.file, p.paper, p.accent])];

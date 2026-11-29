@@ -369,6 +369,16 @@ async function cmdShoot(a) {
     const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
     const S = async (m, p) => { const r = await send(m, p, sessionId); if (r.error) throw new Error(`${m}: ${r.error.message}`); return r.result; };
     const ev = async x => (await S('Runtime.evaluate', { expression: x, awaitPromise: true, returnByValue: true })).result.value;
+    const call = async (fn, value) => {
+      const { result: { objectId } } = await S('Runtime.evaluate', { expression: 'this' });
+      try {
+        const r = await S('Runtime.callFunctionOn', { objectId, functionDeclaration: fn.toString(), arguments: [{ value }], awaitPromise: true, returnByValue: true });
+        if (r.exceptionDetails) throw new Error(String(r.exceptionDetails.exception?.description || r.exceptionDetails.text).split('\n')[0]);
+        return r.result?.value;
+      } finally {
+        await S('Runtime.releaseObject', { objectId }).catch(() => {});
+      }
+    };
     let logs = [];
     subs.push(m => {
       if (m.sessionId !== sessionId) return;
@@ -406,9 +416,15 @@ async function cmdShoot(a) {
             scrollTo(0, Math.max(0, Math.round(y)));
           })()`);
           if (spec.pointer) {
-            const sel = spec.pointer.target ? JSON.stringify(spec.pointer.target) : 'null';
-            const box = await ev(`(() => { const el = document.querySelector('[data-moment]'); const t = (${sel} && el.querySelector(${sel})) || el; const r = t.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
-            if (!Array.isArray(box)) { console.log(`${m.id}-${W}-${st}: no box for the pointer`); continue; }
+            let boxError;
+            const box = await call((selector) => {
+              const el = document.querySelector('[data-moment]');
+              if (!el) return null;
+              const t = (selector && el.querySelector(selector)) || el;
+              const r = t.getBoundingClientRect();
+              return [r.left, r.top, r.width, r.height];
+            }, spec.pointer.target || null).catch(e => { boxError = e.message; });
+            if (!Array.isArray(box)) { console.log(`${m.id}-${W}-${st}: no box for the pointer${boxError ? ` (${boxError})` : ''}`); continue; }
             const [x0, y0, w, h] = box;
             const from = spec.pointer.from || [0.3, 0.5], to = spec.pointer.to || from, n = spec.pointer.moves || 1;
             for (let i = 0; i <= n; i++) {
@@ -481,7 +497,7 @@ export function auditPage(html) {
   const stack = [];
   const tag = /<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
   let m;
-  const body = html.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, x => x.slice(0, x.indexOf('>') + 1) + '</' + x.match(/^<(\w+)/)[1] + '>');
+  const body = html.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, x => x.slice(0, x.indexOf('>') + 1) + '</' + x.match(/^<(\w+)/)[1] + '>');
   while ((m = tag.exec(body))) {
     const [, close, name, attrs] = m, n = name.toLowerCase();
     if (close) {

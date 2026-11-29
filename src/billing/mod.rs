@@ -47,7 +47,7 @@ pub(crate) async fn account_usage(store: &SqliteSessionStore) -> anyhow::Result<
 
 pub(crate) fn saved_account_usage(directory: &std::path::Path) -> anyhow::Result<AccountUsage> {
     match std::fs::symlink_metadata(directory) {
-        Ok(metadata) => anyhow::ensure!(metadata.is_dir(), "Invalid account directory"),
+        Ok(metadata) => anyhow::ensure!(is_directory(&metadata), "Invalid account directory"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(AccountUsage::empty());
         }
@@ -108,7 +108,7 @@ pub(crate) fn account_report(
     // Check the personal account leaf before canonicalizing the sessions path.
     if let Some(account) = directory.parent().filter(|p| !p.as_os_str().is_empty()) {
         match std::fs::symlink_metadata(account) {
-            Ok(metadata) => anyhow::ensure!(metadata.is_dir(), "Invalid account directory"),
+            Ok(metadata) => anyhow::ensure!(is_directory(&metadata), "Invalid account directory"),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -179,6 +179,24 @@ fn read_saved_usage(sessions: &Path) -> anyhow::Result<AccountUsage> {
     read_saved(sessions, |db| Ok((read_account_usage(db)?, ()))).map(|(usage, ())| usage)
 }
 
+fn is_directory(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_dir() && !crate::platform::is_link(metadata)
+}
+
+fn regular_file_present(path: &Path) -> anyhow::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            anyhow::ensure!(
+                metadata.is_file() && !crate::platform::is_link(&metadata),
+                "Invalid account session database file"
+            );
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn read_saved<T: Default>(
     sessions: &Path,
     read: impl FnOnce(&Connection) -> anyhow::Result<(AccountUsage, T)>,
@@ -187,37 +205,44 @@ fn read_saved<T: Default>(
     use std::{fs, io::ErrorKind};
 
     match fs::symlink_metadata(sessions) {
-        Ok(metadata) => anyhow::ensure!(metadata.is_dir(), "Invalid account session directory"),
+        Ok(metadata) => {
+            anyhow::ensure!(is_directory(&metadata), "Invalid account session directory")
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok((AccountUsage::empty(), T::default()));
         }
         Err(error) => return Err(error.into()),
     }
-    // SQLite's NOFOLLOW also rejects symlinks in ancestor paths (e.g. macOS /var).
-    let path = fs::canonicalize(sessions)?.join(crate::agent::session::DATABASE);
-    let (mut usage, extra) = match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => (AccountUsage::empty(), T::default()),
-        Err(error) => return Err(error.into()),
-        Ok(metadata) => {
-            anyhow::ensure!(metadata.is_file(), "Invalid account session database");
-            let db = Connection::open_with_flags(
-                &path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )?;
-            db.busy_timeout(std::time::Duration::from_secs(1))?;
-            let tx = db.unchecked_transaction()?;
-            let result = read(&tx)?;
-            let imported: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM schema_meta WHERE key='legacy_imported')",
-                [],
-                |row| row.get(0),
-            )?;
-            tx.commit()?;
-            if imported {
-                return Ok(result);
-            }
-            result
+    // Resolve trusted host aliases (e.g. macOS /var) once. The web caller
+    // rejects links inside the member workspace before reaching this point.
+    let sessions = fs::canonicalize(sessions)?;
+    let database = crate::agent::session::DATABASE;
+    let path = sessions.join(database);
+    let (mut usage, extra) = if regular_file_present(&path)? {
+        // SQLite can open these by name too. Check for Windows reparse points
+        // explicitly rather than relying on NOFOLLOW support in the SQLite VFS.
+        for suffix in ["wal", "shm", "journal"] {
+            regular_file_present(&sessions.join(format!("{database}-{suffix}")))?;
         }
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(std::time::Duration::from_secs(1))?;
+        let tx = db.unchecked_transaction()?;
+        let result = read(&tx)?;
+        let imported: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_meta WHERE key='legacy_imported')",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        if imported {
+            return Ok(result);
+        }
+        result
+    } else {
+        (AccountUsage::empty(), T::default())
     };
     for entry in fs::read_dir(sessions)? {
         if entry?.path().extension().is_some_and(|ext| ext == "json") {
