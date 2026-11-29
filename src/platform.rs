@@ -183,12 +183,6 @@ impl DirBuilder {
         }
         #[cfg(windows)]
         {
-            if path.exists() {
-                if !self.recursive {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-                return set_private(path, self.mode);
-            }
             if self.recursive {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                     if !parent.exists() {
@@ -196,7 +190,16 @@ impl DirBuilder {
                     }
                 }
             }
-            win::create_dir(path, self.mode & 0o077 == 0)
+            match win::create_dir(path, self.mode & 0o077 == 0) {
+                Err(error) if self.recursive && error.kind() == io::ErrorKind::AlreadyExists => {
+                    let directory = win::open_security(path, true)?;
+                    if !directory.metadata()?.is_dir() {
+                        return Err(error);
+                    }
+                    win::set_private_handle(&directory)
+                }
+                result => result,
+            }
         }
     }
 }
@@ -562,6 +565,41 @@ mod tests {
             .unwrap();
         assert!(is_private(&f).unwrap());
     }
+    #[test]
+    fn recursive_directory_creation_allows_concurrent_creators() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..8 {
+            let path = root.path().join(i.to_string()).join("private");
+            let ready = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        ready.wait();
+                        DirBuilder::new()
+                            .recursive(true)
+                            .mode(0o700)
+                            .create(&path)
+                            .unwrap();
+                    });
+                }
+            });
+            assert!(path_is_private(&path).unwrap());
+        }
+    }
+    #[test]
+    fn recursive_directory_creation_rejects_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        std::fs::write(&path, "unchanged").unwrap();
+        assert!(
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&path)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"unchanged");
+    }
     #[cfg(unix)]
     #[test]
     fn rejects_symlinks() {
@@ -653,6 +691,13 @@ mod windows_tests {
                 .is_err()
         );
         assert!(set_private(&junction, 0o700).is_err());
+        assert!(
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&junction)
+                .is_err()
+        );
         std::fs::remove_dir(junction).unwrap();
     }
     #[test]
