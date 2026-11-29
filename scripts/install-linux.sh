@@ -34,15 +34,18 @@ for tool in curl tar sha256sum awk grep mktemp; do
 done
 case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path';; esac
 binary="$HOME/.local/bin/kodrik"
-[ ! -d "$binary" ] && [ ! -L "$binary" ] || fail 'Refusing to replace a directory or symlink at the executable path'
+if [ -d "$binary" ] || [ -L "$binary" ]; then
+    fail 'Refusing to replace a directory or symlink at the executable path'
+fi
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 unit="$unit_dir/kodrik-gateway.service"
 if [ "$service" = true ]; then
     for tool in systemctl systemd-analyze; do
         command -v "$tool" >/dev/null 2>&1 || fail "Required command not found: $tool"
     done
-    [ -f "$HOME/.kodrik/config.toml" ] && [ -x "$binary" ] ||
+    if [ ! -f "$HOME/.kodrik/config.toml" ] || [ ! -x "$binary" ]; then
         fail 'Install without --service first, then run kodrik to configure it before adding the service'
+    fi
     systemctl --user show-environment >/dev/null || fail 'A working systemd user manager is required'
 fi
 mkdir -p "$(dirname "$binary")"
