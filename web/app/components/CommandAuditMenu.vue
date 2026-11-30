@@ -7,7 +7,7 @@ const emit=defineEmits<{select:[mode:CommandAuditMode]}>()
 const commandAuditModes = [
   {value:'trusted',label:'Разрешать всё',icon:'i-lucide-shield-off',description:'Инструменты выполняются без проверки и подтверждения.'},
   {value:'review',label:'Проверка ИИ',icon:'i-lucide-shield-check',description:'ИИ проверяет все инструменты, включая MCP, и запрашивает разрешение для рискованных или неясных действий.'},
-  {value:'ask',label:'Спрашивать всегда',icon:'i-lucide-hand',description:'Каждый вызов инструмента требует вашего разрешения. Проверка ИИ не используется.'},
+  {value:'ask',label:'Спрашивать всегда',icon:'i-lucide-hand',description:'Каждый вызов инструмента требует вашего разрешения. ИИ только описывает действие.'},
 ] as const
 const current=computed(()=>commandAuditModes.find(item=>item.value===props.mode) ?? commandAuditModes[1])
 const items=computed(()=>commandAuditModes.map(item=>({

@@ -267,8 +267,8 @@ The top of a Web or TUI chat shows an icon and the current command mode. Choose:
 - **Allow all**: execute tools without review or confirmation.
 - **AI review** (default): System One reviews each tool call and asks about risky or
   uncertain effects.
-- **Always ask**: require permission for every tool call, without calling
-  System One.
+- **Always ask**: require permission for every tool call. Fast describes the
+  call but does not decide whether to allow it.
 
 In **AI review**, an independent, tool-free model reviews the tool name, full
 arguments and available tool definition. Calls from the same response are reviewed
@@ -280,7 +280,9 @@ resolved before review.
 
 Potential data loss, external messages/publications, private-data disclosure,
 security changes and uncertain effects require confirmation. An unavailable reviewer or invalid response also
-requires confirmation. Review the tool name, full arguments and reason:
+requires confirmation. A short Fast-generated description, when available, is
+shown in the interface language alongside the tool name, full arguments and reason. Review the actual
+invocation before approving:
 
 - In Web or a private Telegram bot chat, choose **Allow once** or **Reject**.
   A private Telegram bot chat also offers **Allow all for this session**.

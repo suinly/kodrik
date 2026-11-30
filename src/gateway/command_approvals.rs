@@ -15,7 +15,7 @@ fn approval_view(
     context: &str,
 ) -> (String, Vec<Vec<InlineButton>>) {
     // Literal menus and debug quoting keep command control characters visible.
-    let text = format!(
+    let mut text = format!(
         "{}\n{context}\n{}: {:?}\n{}: {:?}\n{}: {}",
         language.pick("Tool approval required", "Требуется подтверждение действия"),
         language.pick("Tool", "Инструмент"),
@@ -25,6 +25,15 @@ fn approval_view(
         language.pick("Reason", "Причина"),
         approval.reason_text(language),
     );
+    if let Some(description) = approval.description_text(language) {
+        let line = format!(
+            "\n{}: {description}",
+            language.pick("AI description", "Описание от ИИ")
+        );
+        if text.encode_utf16().count() + line.encode_utf16().count() <= 4000 {
+            text.push_str(&line);
+        }
+    }
     // Never offer approval for a command that Telegram cannot display completely.
     if text.encode_utf16().count() > 4000 || approval.id.len() > 59 {
         let text = format!("{}\n{}\n{}: {session}\n/approvals {session}", language.pick(
@@ -522,16 +531,21 @@ mod tests {
             workdir: Some("/tmp/a b".into()),
             reason: "Destructive action".into(),
             reason_code: "destructive".into(),
+            description: Some("Deletes a test directory.".into()),
+            description_ru: Some("Удаляет тестовый каталог.".into()),
         };
         let (text, buttons) = approval_view(&approval, "session", Language::En, "");
         assert!(text.contains("rm -rf /tmp/test\\\\necho `done`"));
         assert!(text.contains("/tmp/a b"));
         assert!(text.contains("May delete data"));
+        assert!(text.contains("AI description: Deletes a test directory."));
         assert_eq!(buttons[0][0].data, "ca:a:request");
         assert_eq!(buttons[0][1].data, "ca:r:request");
         assert_eq!(buttons[1][0].data, "ca:s:request");
         let (russian, _) = approval_view(&approval, "session", Language::Ru, "");
         assert!(russian.contains("Возможны удаление данных"));
+        assert!(russian.contains("Описание от ИИ: Удаляет тестовый каталог."));
+        assert!(!russian.contains("Deletes a test directory."));
         assert!(!russian.contains("Destructive action") && !russian.contains("May delete data"));
         approval.cmd = "🙂".repeat(2200);
         let (text, buttons) = approval_view(&approval, "session", Language::En, "");

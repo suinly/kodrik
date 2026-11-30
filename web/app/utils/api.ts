@@ -26,7 +26,7 @@ export type Subagent = {id:string;task:string;status:'running'|'completed'|'stop
 export type CommandAuditMode = 'trusted'|'review'|'ask';
 export type RegisteredDevice = {id:string;label:string;expires_at:number};
 export type EnvironmentStatus = {session_id:string;environment?:{connection_id:string;generation:string}|null;label:string;project_root:string;state:string;reason?:string|null};
-export type CommandApproval = {id:string;run_id:string;call_id:string;tool_name?:string;arguments_json?:string;target?:{tool_kind:string;environment:{connection_id:string;generation:string};project_root:string;label?:string};cmd:string;workdir:string|null;reason:string;reason_code?:string};
+export type CommandApproval = {id:string;run_id:string;call_id:string;tool_name?:string;arguments_json?:string;target?:{tool_kind:string;environment:{connection_id:string;generation:string};project_root:string;label?:string};cmd:string;workdir:string|null;reason:string;reason_code?:string;description?:string;description_ru?:string};
 
 export async function checkedFetch(input: RequestInfo | URL, init?: RequestInit) {
   const headers=new Headers(init?.headers);

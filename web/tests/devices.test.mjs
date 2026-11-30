@@ -7,7 +7,7 @@ import {parse,compileScript} from '@vue/compiler-sfc';
 import {chromium,expect} from '@playwright/test';
 
 // Compile the real SFCs in memory: no app server, generated assets or Rust fixture needed.
-export async function componentPage(name,props={}) {
+export async function componentPage(name,props={},savedLanguage) {
   const root=fileURLToPath(new URL('../',import.meta.url));
   const child=name==='ProfilePage'?'DeviceConnections':null;
   const result=await build({stdin:{contents:`import * as VueForTests from 'vue';import {createApp,h,reactive} from 'vue';import Component from './app/components/${name}.vue';${child?`import Child from './app/components/${child}.vue';`:''}window.VueForTests=VueForTests;window.props=reactive(${JSON.stringify(props)});window.app=createApp({render:()=>h(Component,window.props)});${child?`app.component('${child}',Child);`:''}`,resolveDir:root},bundle:true,write:false,format:'iife',plugins:[{
@@ -20,6 +20,7 @@ export async function componentPage(name,props={}) {
   const browser=await chromium.launch({headless:true});
   try {
     const page=await browser.newPage({locale:'en-US'});
+    if(savedLanguage) await page.addInitScript(value=>localStorage.setItem('kodrik.language',value),savedLanguage);
     await page.route('https://kodrik.test/**',route=>route.fulfill({contentType:'text/html',body:'<script id="kodrik-config" type="application/json">{"prefix":"/nested/"}</script><div id="app"></div>'}));
     await page.goto('https://kodrik.test/nested/app/profile');
     await page.addScriptTag({content:result.outputFiles[0].text});

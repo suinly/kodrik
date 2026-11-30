@@ -185,7 +185,10 @@ otherwise it keeps the original `fast` default. The `fast` fallback to `smart`
 is resolved at startup, not as a retry after a provider error. See
 [model routing](sessions.md#model-routing-and-cost).
 
-The **AI review** tool mode uses `fast`. Configure a fast model to reduce the
+The **AI review** tool mode uses `fast` to review calls and describe actions
+that require confirmation. **Always ask** uses `fast` only for descriptions;
+every call still requires approval even if its description is unavailable.
+Configure a fast model to reduce the
 delay before tool execution. All tool
 calls from one model response share one review request, with a separate decision
 for each call. Reviews have a 15-second timeout, no retries and a bounded output;

@@ -255,6 +255,8 @@ mod tests {
             workdir: None,
             reason: "approval required".into(),
             reason_code: "test".into(),
+            description: None,
+            description_ru: None,
         });
         reporter.update(&app);
         wait_for(|| reports(dir.path()).len() == 2).await;

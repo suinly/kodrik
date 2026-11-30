@@ -5,24 +5,38 @@ import {componentPage} from './devices.test.mjs';
 
 const approval={id:'one',run_id:'run',call_id:'call',tool_name:'local__exec',arguments_json:'{"cmd":"pwd"}',cmd:'pwd',workdir:null,reason:'Review this invocation',target:{tool_kind:'exec',label:'<img src=x onerror=alert(1)>',project_root:'/work/<script>alert(1)</script>',environment:{connection_id:'connection',generation:'generation'}}};
 
-async function approvalPage(item=approval) {
-  const fixture=await componentPage('ChatCommandApprovals',{approvals:[item],deciding:[],problems:{},disabled:false});
+async function approvalPage(item=approval, language='en') {
+  const fixture=await componentPage('ChatCommandApprovals',{approvals:[item],deciding:[],problems:{},disabled:false},language);
   await fixture.page.evaluate(()=>{props.deciding=new Set();window.decisions=[];props.onDecide=(...decision)=>decisions.push(decision)});
   await fixture.mount();
   return fixture;
 }
 
-test('short approval renders literal origin label and root and permits explicit allow without extra consent',async()=>{
-  const {page,browser}=await approvalPage();
+test('short approval renders description and exact invocation as text and permits explicit allow',async()=>{
+  const {page,browser}=await approvalPage({...approval,description:'Prints the directory <script>literal</script>.'});
   try {
     const details=page.locator('pre');
     const rendered=JSON.parse(await details.textContent());
     assert.equal(rendered.target.label,'<img src=x onerror=alert(1)>');
     assert.equal(rendered.target.project_root,'/work/<script>alert(1)</script>');
+    assert.equal(rendered.arguments.cmd,'pwd');
+    await expect(page.getByText('AI description: Prints the directory <script>literal</script>.')).toBeVisible();
+    assert.equal(await page.getByTestId('command-approval-one').locator('img,script').count(),0);
     assert.equal(await details.locator('img,script').count(),0);
     assert.equal(await page.getByRole('checkbox').count(),0);
     await page.getByRole('button',{name:'Allow once',exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>decisions),[['one',true]]);
+  } finally {await browser.close()}
+});
+
+test('a saved Russian UI preference selects Russian descriptions, even with an English browser',async()=>{
+  const {page,browser}=await approvalPage({...approval,description:'Prints the current directory.',description_ru:'Выводит текущий каталог.'},'ru');
+  try {
+    await expect(page.getByText('Описание от ИИ: Выводит текущий каталог.')).toBeVisible();
+    await expect(page.getByText('Prints the current directory.',{exact:false})).toHaveCount(0);
+    await page.evaluate(()=>{delete props.approvals[0].description_ru});
+    await expect(page.getByText('Описание от ИИ:',{exact:true})).toHaveCount(0);
+    assert.equal(JSON.parse(await page.locator('pre').textContent()).arguments.cmd,'pwd');
   } finally {await browser.close()}
 });
 

@@ -31,7 +31,7 @@ pub(crate) fn safe_audit_response(request: &Value) -> Option<Value> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|id| json!({"id":id,"choice":"safe"}))
+        .map(|id| json!({"id":id,"choice":if input["criteria"].get("ask").is_some() { "ask" } else { "safe" }}))
         .collect();
     Some(
         json!({"output":[{"type":"message","content":[{"type":"output_text","text":json!({"choices":choices}).to_string()}]}]}),
@@ -285,10 +285,7 @@ async fn malformed_batch_requires_separate_permission_for_every_command() {
         assert!(!dir.path().join("first").exists());
         assert!(dir.path().join("risk").exists());
         assert!(!dir.path().join("last").exists());
-        assert_eq!(
-            auditor.calls.load(Ordering::SeqCst),
-            usize::from(mode == CommandAuditMode::Review)
-        );
+        assert_eq!(auditor.calls.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -319,8 +316,17 @@ async fn command_review_errors_and_timeouts_require_confirmation() {
             arguments: json!({"cmd":"pwd"}),
         }];
         let started = tokio::time::Instant::now();
-        let result = review(&service, &session, &calls, false, &[]).await;
+        let (result, descriptions) = review(
+            &service,
+            &session,
+            &calls,
+            false,
+            &[],
+            CommandAuditMode::Review,
+        )
+        .await;
         assert_eq!(result[0].1, "unavailable");
+        assert!(descriptions.is_empty());
         if timeout {
             assert_eq!(started.elapsed(), std::time::Duration::from_secs(15));
         }
@@ -472,6 +478,70 @@ async fn pending_run(store: &SqliteSessionStore) -> (Checkpoint, Session, ToolCa
     .await
     .unwrap();
     (cp, session, call)
+}
+
+#[tokio::test]
+async fn fast_description_is_persisted_without_granting_permission() {
+    struct Describer(String);
+    #[async_trait::async_trait]
+    impl LlmProvider for Describer {
+        async fn generate(
+            &self,
+            _: &LlmContext<'_>,
+            tools: &[&dyn Tool],
+            _: Option<&tokio::sync::mpsc::Sender<crate::agent::AgentEvent>>,
+        ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+            assert!(tools.is_empty());
+            Ok((
+                vec![Message::Assistant(AssistantMessage {
+                    content: self.0.clone(),
+                })],
+                None,
+            ))
+        }
+    }
+    for (mode, choice, expected_reason) in [
+        (CommandAuditMode::Review, "destructive", "destructive"),
+        (CommandAuditMode::Ask, "ask", "ask"),
+        (CommandAuditMode::Ask, "safe", "ask"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteSessionStore::open(dir.path().into()).unwrap();
+        store.set_default_command_audit_mode(mode).await.unwrap();
+        let (cp, session, call) = pending_run(&store).await;
+        let reply = json!({"choices":[{"id":"shell-1","choice":choice,"description":"Deletes\nimportant.txt in /workspace.","description_ru":"Удаляет\nimportant.txt в /workspace."}]}).to_string();
+        prepare(
+            &SystemOne::new(Arc::new(Describer(reply))),
+            &session,
+            &[Message::ToolCall(call)],
+            Some(&cp),
+            false,
+            &[],
+        )
+        .await
+        .unwrap();
+        let approvals = store
+            .pending_command_approvals(session.id().as_str())
+            .await
+            .unwrap();
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].reason_code, expected_reason);
+        let payload = serde_json::to_value(&approvals[0]).unwrap();
+        if choice == "safe" {
+            assert!(payload.get("description").is_none());
+            assert!(payload.get("description_ru").is_none());
+        } else {
+            assert_eq!(
+                payload["description"],
+                "Deletes important.txt in /workspace."
+            );
+            assert_eq!(
+                payload["description_ru"],
+                "Удаляет important.txt в /workspace."
+            );
+        }
+        assert!(approvals[0].arguments_text().contains("rm important.txt"));
+    }
 }
 
 #[tokio::test]
@@ -1194,7 +1264,7 @@ async fn ask_to_review_rechecks_unreviewed_commands_without_losing_human_decisio
         prepare(&auditor, &session, &messages, Some(&cp), false, &[])
             .await
             .unwrap();
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         let pending = store
             .pending_command_approvals("audit-session")
             .await
@@ -1214,7 +1284,7 @@ async fn ask_to_review_rechecks_unreviewed_commands_without_losing_human_decisio
             .unwrap();
         assert_eq!(
             provider.calls.load(Ordering::SeqCst),
-            usize::from(human_decision.is_none())
+            1 + usize::from(human_decision.is_none())
         );
         // A review response already in flight must also preserve the human's decision.
         store

@@ -73,6 +73,8 @@ async fn terminal_recovery_fixture() {
             workdir: None,
             reason: "Destructive".into(),
             reason_code: "destructive".into(),
+            description: None,
+            description_ru: None,
         });
         app.approval_choice = Some(0);
         tui.draw(&mut app).unwrap();

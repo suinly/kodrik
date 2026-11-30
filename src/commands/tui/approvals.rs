@@ -108,10 +108,19 @@ pub(super) fn show(app: &mut App, session: &SessionId, approval: &CommandApprova
             literal_block(&arguments)
         )
     };
+    let description = approval
+        .description_text(language)
+        .map_or_else(String::new, |text| {
+            format!(
+                "\n{}: {}",
+                language.pick("AI description", "Описание от ИИ"),
+                literal_line(text)
+            )
+        });
     app.messages.push(AppMessage {
         role: AppMessageRole::Approval,
         content: format!(
-            "{} · {}\n\n{}\n\n{}: {}\n{}: {}\nID: {}",
+            "{} · {}\n\n{}\n\n{}: {}{description}\n{}: {}\nID: {}",
             language.pick("Tool approval required", "Требуется подтверждение действия"),
             literal_line(&approval.tool_name),
             invocation,
@@ -475,6 +484,8 @@ mod tests {
             workdir: None,
             reason: "Destructive".into(),
             reason_code: "destructive".into(),
+            description: None,
+            description_ru: None,
         };
         show(&mut app, &SessionId::new("owner"), &approval);
         let content = &app.messages.last().unwrap().content;
@@ -510,6 +521,8 @@ mod tests {
                 workdir: Some("/workspace".into()),
                 reason: "Destructive".into(),
                 reason_code: "destructive".into(),
+                description: None,
+                description_ru: None,
             }),
             shown_approvals: std::collections::HashMap::from([(
                 "request".into(),
@@ -688,6 +701,8 @@ mod tests {
                 workdir: Some("/workspace".into()),
                 reason: "Destructive".into(),
                 reason_code: "destructive".into(),
+                description: None,
+                description_ru: None,
             }),
             ..Default::default()
         };
