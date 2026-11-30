@@ -78,8 +78,9 @@ fn literal_block(text: &str) -> String {
 pub(super) fn show(app: &mut App, session: &SessionId, approval: &CommandApproval) {
     app.language_choice = None;
     let language = app.language;
-    let arguments = approval.arguments_text();
-    let invocation = if approval.tool_name == "exec_command"
+    let arguments = approval.raw_arguments_text();
+    let mut invocation = if approval.tool_name == "exec_command"
+        && approval.target.is_none()
         && let Ok(args) =
             serde_json::from_str::<crate::agent::tools::exec_command::ExecCommandArgs>(&arguments)
     {
@@ -108,24 +109,20 @@ pub(super) fn show(app: &mut App, session: &SessionId, approval: &CommandApprova
             literal_block(&arguments)
         )
     };
-    let description = approval
-        .description_text(language)
-        .map_or_else(String::new, |text| {
-            format!(
-                "\n{}: {}",
-                language.pick("AI description", "Описание от ИИ"),
-                literal_line(text)
-            )
-        });
+    if let Some(target) = approval.target_text() {
+        invocation.push_str(&format!("\n  {}", literal_line(&target)));
+    }
+    let summary = literal_line(&approval.summary_text(language));
     app.messages.push(AppMessage {
         role: AppMessageRole::Approval,
         content: format!(
-            "{} · {}\n\n{}\n\n{}: {}{description}\n{}: {}\nID: {}",
-            language.pick("Tool approval required", "Требуется подтверждение действия"),
+            "{}\n\n{summary}\n\n{}:\n{}: {}\n{}\n\n{}:\n{}: {} · ID: {}",
+            CommandApproval::heading(language),
+            CommandApproval::invocation_label(language),
+            language.pick("Tool", "Инструмент"),
             literal_line(&approval.tool_name),
             invocation,
-            language.pick("Reason", "Причина"),
-            literal_line(&approval.reason_text(language)),
+            language.pick("Context", "Контекст"),
             language.pick("Session", "Сеанс"),
             literal_line(session.as_str()),
             literal_line(&approval.id),
@@ -484,11 +481,12 @@ mod tests {
             workdir: None,
             reason: "Destructive".into(),
             reason_code: "destructive".into(),
-            description: None,
+            description: Some("Prints text.".into()),
             description_ru: None,
         };
         show(&mut app, &SessionId::new("owner"), &approval);
         let content = &app.messages.last().unwrap().content;
+        assert!(content.contains("\n\nPrints text. May delete data, overwrite work or change a live service\n\nExact invocation:"));
         assert!(
             content.contains("Command:\n  printf 'hello\\n'\n  echo \"world\"\\u{1b}[2J\\u{202e}")
         );

@@ -273,6 +273,14 @@ fn shell_tool_name() -> String {
 }
 
 impl CommandApproval {
+    pub(crate) fn heading(language: Language) -> &'static str {
+        language.pick("Approval required", "Требуется разрешение")
+    }
+
+    pub(crate) fn invocation_label(language: Language) -> &'static str {
+        language.pick("Exact invocation", "Точный вызов")
+    }
+
     pub(crate) fn description_text(&self, language: Language) -> Option<&str> {
         match language {
             Language::En => self.description.as_deref(),
@@ -280,20 +288,45 @@ impl CommandApproval {
         }
     }
 
-    pub(crate) fn arguments_text(&self) -> String {
-        let arguments = self
-            .arguments_json
+    pub(crate) fn summary_text(&self, language: Language) -> String {
+        let reason = self.reason_text(language);
+        match (self.description_text(language), reason.is_empty()) {
+            (Some(description), false) => {
+                let separator = if description.ends_with(['.', '!', '?', '…']) {
+                    " "
+                } else {
+                    ". "
+                };
+                format!("{description}{separator}{reason}")
+            }
+            (Some(description), true) => description.into(),
+            (None, _) => reason,
+        }
+    }
+
+    pub(crate) fn raw_arguments_text(&self) -> String {
+        self.arguments_json
             .clone()
-            .unwrap_or_else(|| json!({"cmd":self.cmd,"workdir":self.workdir}).to_string());
-        match &self.target {
-            Some(target) => format!(
-                "Device {} · {:?} · {} · {} / {}\n{arguments}",
+            .unwrap_or_else(|| json!({"cmd":self.cmd,"workdir":self.workdir}).to_string())
+    }
+
+    pub(crate) fn target_text(&self) -> Option<String> {
+        self.target.as_ref().map(|target| {
+            format!(
+                "Device {} · {:?} · {} · {} / {}",
                 target.label,
                 target.tool_kind,
                 target.project_root,
                 target.environment.connection_id,
                 target.environment.generation
-            ),
+            )
+        })
+    }
+
+    pub(crate) fn arguments_text(&self) -> String {
+        let arguments = self.raw_arguments_text();
+        match self.target_text() {
+            Some(target) => format!("{arguments}\n{target}"),
             None => arguments,
         }
     }

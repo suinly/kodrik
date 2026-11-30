@@ -1113,13 +1113,20 @@ pub fn message_text(message: &AppMessage) -> Text<'static> {
                 .collect::<Vec<_>>(),
         )
     } else if matches!(message.role, AppMessageRole::Approval) {
+        let mut context = false;
         Text::from(
             source
                 .lines()
                 .enumerate()
                 .map(|(index, line)| {
+                    context |= index > 2 && matches!(line, "Context:" | "Контекст:");
                     let style = if index == 0 {
                         Style::default().fg(Color::Yellow).bold()
+                    } else if context {
+                        Style::default().fg(Color::Gray).dim()
+                    } else if index == 2 || matches!(line, "Exact invocation:" | "Точный вызов:")
+                    {
+                        Style::default().fg(Color::White).bold()
                     } else if line.starts_with("  ") {
                         Style::default().fg(Color::White)
                     } else {

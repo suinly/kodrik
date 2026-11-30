@@ -15,36 +15,47 @@ fn approval_view(
     context: &str,
 ) -> (String, Vec<Vec<InlineButton>>) {
     // Literal menus and debug quoting keep command control characters visible.
-    let mut text = format!(
-        "{}\n{context}\n{}: {:?}\n{}: {:?}\n{}: {}",
-        language.pick("Tool approval required", "Требуется подтверждение действия"),
+    let heading = CommandApproval::heading(language);
+    let args = approval.raw_arguments_text();
+    let arguments = args
+        .split('\n')
+        .map(|line| format!("  {}", line.escape_debug()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut body = format!(
+        "{}:\n{}: {:?}\n{}:\n{arguments}",
+        CommandApproval::invocation_label(language),
         language.pick("Tool", "Инструмент"),
         approval.tool_name,
         language.pick("Arguments", "Аргументы"),
-        approval.arguments_text(),
-        language.pick("Reason", "Причина"),
-        approval.reason_text(language),
     );
-    if let Some(description) = approval.description_text(language) {
-        let line = format!(
-            "\n{}: {description}",
-            language.pick("AI description", "Описание от ИИ")
-        );
-        if text.encode_utf16().count() + line.encode_utf16().count() <= 4000 {
-            text.push_str(&line);
-        }
+    if let Some(target) = approval.target_text() {
+        body.push_str(&format!("\n  {}", target.escape_debug()));
     }
+    if !context.is_empty() {
+        body.push_str(&format!(
+            "\n\n{}:\n{context}",
+            language.pick("Context", "Контекст")
+        ));
+    }
+    let text = |summary: &str| format!("{heading}\n\n{summary}\n\n{body}");
+    let summary = text(&approval.summary_text(language));
+    let text = if summary.encode_utf16().count() <= 4000 {
+        summary
+    } else {
+        text(&approval.reason_text(language))
+    };
     // Never offer approval for a command that Telegram cannot display completely.
     if text.encode_utf16().count() > 4000 || approval.id.len() > 59 {
         let text = format!("{}\n{}\n{}: {session}\n/approvals {session}", language.pick(
             "A tool call needs approval, but is too long to review here. Open this session in Web or TUI using the same local store and review the complete tool call before allowing it. TUI command:",
-            "Вызов инструмента требует подтверждения, но слишком длинная для просмотра здесь. Откройте диалог в Web или TUI с тем же локальным хранилищем и просмотрите вызов целиком. Команда TUI:",
+            "Вызов инструмента слишком длинный для просмотра здесь. Откройте диалог в Web или TUI с тем же локальным хранилищем и просмотрите вызов целиком. Команда TUI:",
         ), context.chars().take(1500).collect::<String>(), language.pick("Session", "Сеанс"));
         return (
             if text.encode_utf16().count() <= 4000 {
                 text
             } else {
-                language.pick("A tool call needs approval but cannot be reviewed here. Open this session in Web.", "Вызов инструмента требует подтверждения, но её нельзя просмотреть здесь. Откройте диалог в Web.").into()
+                language.pick("A tool call needs approval but cannot be reviewed here. Open this session in Web.", "Вызов инструмента нельзя просмотреть здесь. Откройте диалог в Web.").into()
             },
             Vec::new(),
         );
@@ -66,7 +77,7 @@ fn approval_view(
                 text: language
                     .pick(
                         "Allow all for this session",
-                        "Разрешить всё для этого диалога",
+                        "Разрешить всё для этого сеанса",
                     )
                     .into(),
                 data: format!("ca:s:{}", approval.id),
@@ -538,13 +549,14 @@ mod tests {
         assert!(text.contains("rm -rf /tmp/test\\\\necho `done`"));
         assert!(text.contains("/tmp/a b"));
         assert!(text.contains("May delete data"));
-        assert!(text.contains("AI description: Deletes a test directory."));
+        assert!(text.contains("\n\nDeletes a test directory. May delete data, overwrite work or change a live service\n\nExact invocation:"));
         assert_eq!(buttons[0][0].data, "ca:a:request");
         assert_eq!(buttons[0][1].data, "ca:r:request");
         assert_eq!(buttons[1][0].data, "ca:s:request");
         let (russian, _) = approval_view(&approval, "session", Language::Ru, "");
         assert!(russian.contains("Возможны удаление данных"));
-        assert!(russian.contains("Описание от ИИ: Удаляет тестовый каталог."));
+        assert!(russian.contains("\n\nУдаляет тестовый каталог. Возможны удаление данных"));
+        assert!(!russian.contains("Почему нужно разрешение:"));
         assert!(!russian.contains("Deletes a test directory."));
         assert!(!russian.contains("Destructive action") && !russian.contains("May delete data"));
         approval.cmd = "🙂".repeat(2200);

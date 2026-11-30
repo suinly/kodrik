@@ -20,7 +20,11 @@ test('short approval renders description and exact invocation as text and permit
     assert.equal(rendered.target.label,'<img src=x onerror=alert(1)>');
     assert.equal(rendered.target.project_root,'/work/<script>alert(1)</script>');
     assert.equal(rendered.arguments.cmd,'pwd');
-    await expect(page.getByText('AI description: Prints the directory <script>literal</script>.')).toBeVisible();
+    await expect(page.getByText('Prints the directory <script>literal</script>. Review this invocation',{exact:true})).toBeVisible();
+    const text=await page.getByTestId('command-approval-one').innerText();
+    const sections=['Prints the directory', 'Review this invocation', 'Exact invocation', 'Allow once'];
+    const positions=sections.map(section=>text.indexOf(section));
+    assert.ok(positions.every((position,index)=>position>=0 && (!index || position>positions[index-1])),text);
     assert.equal(await page.getByTestId('command-approval-one').locator('img,script').count(),0);
     assert.equal(await details.locator('img,script').count(),0);
     assert.equal(await page.getByRole('checkbox').count(),0);
@@ -30,12 +34,14 @@ test('short approval renders description and exact invocation as text and permit
 });
 
 test('a saved Russian UI preference selects Russian descriptions, even with an English browser',async()=>{
-  const {page,browser}=await approvalPage({...approval,description:'Prints the current directory.',description_ru:'Выводит текущий каталог.'},'ru');
+  const {page,browser}=await approvalPage({...approval,reason_code:'ask',description:'Prints the current directory.',description_ru:'Выводит текущий каталог.'},'ru');
   try {
-    await expect(page.getByText('Описание от ИИ: Выводит текущий каталог.')).toBeVisible();
+    const reason='Режим «Спрашивать всегда» требует разрешения для каждого вызова инструмента';
+    await expect(page.getByText(`Выводит текущий каталог. ${reason}`,{exact:true})).toBeVisible();
     await expect(page.getByText('Prints the current directory.',{exact:false})).toHaveCount(0);
     await page.evaluate(()=>{delete props.approvals[0].description_ru});
-    await expect(page.getByText('Описание от ИИ:',{exact:true})).toHaveCount(0);
+    await expect(page.getByText('Выводит текущий каталог.',{exact:false})).toHaveCount(0);
+    await expect(page.getByText(reason,{exact:true})).toBeVisible();
     assert.equal(JSON.parse(await page.locator('pre').textContent()).arguments.cmd,'pwd');
   } finally {await browser.close()}
 });
