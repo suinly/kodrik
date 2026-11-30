@@ -19,6 +19,7 @@ mod transcript;
 mod ui;
 mod update;
 mod view;
+mod wrap;
 
 use std::{
     io::{self, IsTerminal, Write},

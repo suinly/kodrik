@@ -323,14 +323,19 @@ impl App {
         let mut cells = 0;
         self.input_cursor = range.start;
         for grapheme in line.styled_graphemes(Style::default()) {
-            cells += Span::raw(grapheme.symbol).width();
+            cells += super::wrap::cell_width(&grapheme);
             if cells > column || cells >= width {
                 break;
             }
-            self.input_cursor += self.input[self.input_cursor..range.end]
-                .find(grapheme.symbol)
-                .unwrap()
+            let end = self.input_cursor
+                + self.input[self.input_cursor..range.end]
+                    .find(grapheme.symbol)
+                    .unwrap()
                 + grapheme.symbol.len();
+            if end == range.end && rows.get(target + 1).is_some_and(|next| next.start == end) {
+                break;
+            }
+            self.input_cursor = end;
         }
     }
 
@@ -341,33 +346,36 @@ impl App {
         let mut cursor = (0, 0);
         for line in self.input.split('\n') {
             let end = offset + line.len();
-            let mut start = offset;
-            let mut column = 0;
             let span = Span::raw(line);
-            for grapheme in span.styled_graphemes(Style::default()) {
-                let previous_offset = offset;
+            let graphemes: Vec<_> = span.styled_graphemes(Style::default()).collect();
+            let mut offsets = vec![offset];
+            for grapheme in &graphemes {
                 // Control characters are omitted by ratatui's grapheme iterator.
-                offset += self.input[offset..].find(grapheme.symbol).unwrap();
-                let cells = Span::raw(grapheme.symbol).width();
-                if column > 0 && column + cells > width {
-                    rows.push(start..offset);
-                    start = offset;
-                    column = 0;
-                }
-                if (previous_offset..offset + grapheme.symbol.len()).contains(&self.input_cursor) {
-                    cursor = (column, rows.len());
-                }
-                column += cells;
-                offset += grapheme.symbol.len();
+                offset +=
+                    self.input[offset..end].find(grapheme.symbol).unwrap() + grapheme.symbol.len();
+                offsets.push(offset);
             }
-            rows.push(start..end);
-            if (offset..=end).contains(&self.input_cursor) {
-                if column >= width {
-                    rows.push(end..end);
-                    cursor = (0, rows.len() - 1);
-                } else {
-                    cursor = (column, rows.len() - 1);
+            *offsets.last_mut().unwrap() = end;
+            let mut wrapped = super::wrap::rows(&graphemes, width, width).peekable();
+            while let Some(range) = wrapped.next() {
+                let start = offsets[range.start];
+                let next = wrapped.peek().map_or(end + 1, |row| offsets[row.start]);
+                if (start..next).contains(&self.input_cursor) {
+                    let column = graphemes[range.clone()]
+                        .iter()
+                        .zip(&offsets[range.start + 1..=range.end])
+                        .take_while(|&(_, &end)| end <= self.input_cursor)
+                        .map(|(grapheme, _)| super::wrap::cell_width(grapheme))
+                        .sum::<usize>();
+                    if column >= width && wrapped.peek().is_none() {
+                        rows.push(start..offsets[range.end]);
+                        rows.push(end..end);
+                        cursor = (0, rows.len() - 1);
+                        break;
+                    }
+                    cursor = (column.min(width - 1), rows.len());
                 }
+                rows.push(start..offsets[range.end]);
             }
             offset = end + 1;
         }
@@ -1474,6 +1482,10 @@ mod tests {
             ("я界🙂!", 4, vec!["я界", "🙂!"], (3, 1)),
             ("a👩‍💻bc", 4, vec!["a👩‍💻b", "c"], (1, 1)),
             ("a  bc", 3, vec!["a  ", "bc"], (2, 1)),
+            ("да слово!", 8, vec!["да ", "слово!"], (6, 1)),
+            ("abcd efgh", 4, vec!["abcd", "efgh", ""], (0, 2)),
+            ("ok abcdefgh", 6, vec!["ok ", "abcdef", "gh"], (2, 2)),
+            ("да\u{a0}слово!", 8, vec!["да\u{a0}слово", "!"], (1, 1)),
         ] {
             let mut app = App::default();
             app.insert_input(text);
@@ -1501,6 +1513,19 @@ mod tests {
         app.input_cursor = 4;
         assert_eq!(app.input_layout(4).1, (0, 1));
         assert_eq!(app.input_layout(8).1, (4, 0));
+    }
+
+    #[test]
+    fn up_from_a_wrapped_word_moves_to_the_shorter_row() {
+        let mut app = App {
+            input_width: 8,
+            ..Default::default()
+        };
+        app.insert_input("да слово!");
+        key(&mut app, KeyCode::Up);
+        assert_eq!(app.input_layout(8).1, (2, 0));
+        key(&mut app, KeyCode::Down);
+        assert_eq!(app.input_layout(8).1, (2, 1));
     }
 
     #[test]

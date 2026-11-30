@@ -139,16 +139,20 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
             let command_line = command_lines.contains(&index);
             let gutter = 2.min(available.saturating_sub(1));
             let continuation = command_line && index > 1;
-            let mut start = 0;
-            let mut end = 0;
-            let mut cells = 0;
-            let mut display = Vec::new();
-            let mut emit = |start, end, display: Vec<Span<'static>>| {
-                let margin = if command_line && (continuation || start > 0) {
-                    gutter
-                } else {
-                    0
-                };
+            let first_margin = if continuation { gutter } else { 0 };
+            let next_margin = if command_line { gutter } else { 0 };
+            let styled = ui::tool_line(message, index, source.as_ref(), command_line);
+            let graphemes: Vec<_> = styled.styled_graphemes(Style::default()).collect();
+            let mut offset = 0;
+            let mut previous_end = 0;
+            for (row, range) in super::wrap::rows(
+                &graphemes,
+                available - first_margin,
+                available - next_margin,
+            )
+            .enumerate()
+            {
+                let margin = if row == 0 { first_margin } else { next_margin };
                 let row_x = x + margin as u16;
                 let prefix = if margin > 0 {
                     Span::styled(
@@ -167,49 +171,37 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                 } else {
                     Span::raw(" ".repeat(x as usize))
                 };
+                offset += graphemes[previous_end..range.start]
+                    .iter()
+                    .map(|g| g.symbol.len())
+                    .sum::<usize>();
+                let start = offset;
+                previous_end = range.end;
+                let mut display: Vec<Span<'static>> = Vec::new();
+                for grapheme in &graphemes[range] {
+                    offset += grapheme.symbol.len();
+                    let symbol = if super::wrap::cell_width(grapheme) > available - margin {
+                        "�"
+                    } else {
+                        grapheme.symbol
+                    };
+                    if let Some(last) = display
+                        .last_mut()
+                        .filter(|last| last.style == grapheme.style)
+                    {
+                        last.content.to_mut().push_str(symbol);
+                    } else {
+                        display.push(Span::styled(symbol.to_owned(), grapheme.style));
+                    }
+                }
                 rows.push(Row {
                     display: Line::from(std::iter::once(prefix).chain(display).collect::<Vec<_>>()),
                     source: source.clone(),
-                    range: start..end,
+                    range: start..offset,
                     x: row_x,
                     semantic: true,
                 });
-            };
-            let styled = ui::tool_line(message, index, source.as_ref(), command_line);
-            for grapheme in styled.styled_graphemes(Style::default()) {
-                let size = Span::raw(grapheme.symbol).width();
-                let margin = if command_line && (continuation || start > 0) {
-                    gutter
-                } else {
-                    0
-                };
-                if cells + size > available - margin && end > start {
-                    emit(start, end, std::mem::take(&mut display));
-                    start = end;
-                    cells = 0;
-                }
-                end += grapheme.symbol.len();
-                let margin = if command_line && (continuation || start > 0) {
-                    gutter
-                } else {
-                    0
-                };
-                let symbol = if size > available - margin {
-                    "�"
-                } else {
-                    grapheme.symbol
-                };
-                if let Some(last) = display
-                    .last_mut()
-                    .filter(|last| last.style == grapheme.style)
-                {
-                    last.content.to_mut().push_str(symbol);
-                } else {
-                    display.push(Span::styled(symbol.to_owned(), grapheme.style));
-                }
-                cells += if symbol == "�" { 1 } else { size };
             }
-            emit(start, end, display);
         }
     }
     Block {
@@ -832,6 +824,22 @@ mod tests {
     }
 
     #[test]
+    fn tool_wrap_keeps_words_whole_and_copies_the_original_line() {
+        let mut app = App::default();
+        app.push_tool_message("done\n$ echo привет конец".into());
+        let mut terminal = Terminal::new(TestBackend::new(15, 20)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let from = find(&terminal, "$ echo");
+        let (x, y) = find(&terminal, "привет");
+        assert_eq!((x, y), (5, from.1 + 1));
+        let (x, y) = find(&terminal, "конец");
+        assert_eq!(
+            select(&mut app, from, (x + 4, y)).as_deref(),
+            Some("$ echo привет конец")
+        );
+    }
+
+    #[test]
     fn expanded_command_rows_preserve_every_argument_character() {
         let commands = [
             "abcdef".repeat(20_000),
@@ -1061,11 +1069,12 @@ mod tests {
     #[test]
     fn input_selection_keeps_soft_wraps_and_explicit_newlines() {
         let mut app = App::default();
-        let input = "abcdefghijк界🙂klmn\nlast";
+        let input = "abcdefgh  слово\nijк界🙂klmn\nlast";
         app.insert_input(input);
         let mut terminal = Terminal::new(TestBackend::new(11, 30)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let from = find(&terminal, "abcdefgh");
+        assert_eq!(find(&terminal, "слово"), (3, from.1 + 1));
         let (x, y) = find(&terminal, "last");
         assert_eq!(select(&mut app, from, (x + 3, y)).as_deref(), Some(input));
         assert_eq!(app.input, input);
