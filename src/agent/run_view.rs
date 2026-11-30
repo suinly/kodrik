@@ -111,6 +111,13 @@ pub(crate) struct ConversationView {
 pub(crate) const LATEST_RUN_SQL: &str =
     "SELECT id FROM runs WHERE session_id=?1 ORDER BY terminal,rowid DESC LIMIT 1";
 
+// Sorting the small queue is cheaper than scanning all historical submissions in rowid order.
+const QUEUED_PAYLOADS_SQL: &str =
+    "SELECT s.payload FROM submissions s INDEXED BY web_sidebar_queued
+    LEFT JOIN active_sessions a ON a.conversation_id=s.conversation_id
+    WHERE s.status='Queued' AND coalesce(s.session_id,a.session_id,s.conversation_id)=?1
+    ORDER BY s.rowid";
+
 fn read_run_view(tx: &Connection, id: &str) -> anyhow::Result<RunView> {
     let (payload,history,live):(Vec<u8>,Vec<u8>,Option<Vec<u8>>)=tx.query_row("SELECT r.payload,s.payload,r.live FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).context("Run not found in selected store")?;
     let mut run: RunRecord = serde_json::from_slice(&payload)?;
@@ -144,7 +151,7 @@ fn read_run_view(tx: &Connection, id: &str) -> anyhow::Result<RunView> {
     }
     let plan = TaskPlan::from_history(session.messages());
     let mut queued = vec![];
-    let mut stmt=tx.prepare("SELECT s.payload FROM submissions s LEFT JOIN active_sessions a ON a.conversation_id=s.conversation_id WHERE s.status='Queued' AND coalesce(s.session_id,a.session_id,s.conversation_id)=?1 ORDER BY s.rowid")?;
+    let mut stmt = tx.prepare(QUEUED_PAYLOADS_SQL)?;
     for bytes in stmt.query_map([&run.session_id], |r| r.get::<_, Vec<u8>>(0))? {
         let value: serde_json::Value = serde_json::from_slice(&bytes?)?;
         queued.push(serde_json::json!({"id":value["id"],"browser_context":value["request"]["message"]["browser_context"],"sequence":value["sequence"],"text":value["request"]["message"]["text"],"mode":value["request"]["mode"],"webhook":value["request"]["message"]["source"]["interface"]=="webhook"}));
@@ -201,7 +208,7 @@ impl SqliteSessionStore {
             let run=run_id.map(|id|read_run_view(&tx,&id)).transpose()?;
             let busy=tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND terminal=0) OR EXISTS(SELECT 1 FROM submissions s LEFT JOIN active_sessions a ON a.conversation_id=s.conversation_id WHERE s.status='Queued' AND coalesce(s.session_id,a.session_id,s.conversation_id)=?1 AND NOT EXISTS(SELECT 1 FROM inbox_controls c WHERE c.conversation_id=s.conversation_id))",[&id],|r|r.get(0))?;
             let blocked_reason=tx.query_row("SELECT c.reason FROM inbox_controls c LEFT JOIN active_sessions a ON a.conversation_id=c.conversation_id WHERE coalesce(a.session_id,c.conversation_id)=?1 OR EXISTS(SELECT 1 FROM submissions s WHERE s.conversation_id=c.conversation_id AND s.status='Queued' AND s.session_id=?1) ORDER BY c.rowid DESC LIMIT 1",[&id],|r|r.get(0)).optional()?;
-            let mut stmt=tx.prepare("SELECT s.payload FROM submissions s LEFT JOIN active_sessions a ON a.conversation_id=s.conversation_id WHERE s.status='Queued' AND coalesce(s.session_id,a.session_id,s.conversation_id)=?1 ORDER BY s.rowid")?;
+            let mut stmt=tx.prepare(QUEUED_PAYLOADS_SQL)?;
             let mut queued=vec![];
             for bytes in stmt.query_map([&id],|r|r.get::<_,Vec<u8>>(0))? {
                 let value:serde_json::Value=serde_json::from_slice(&bytes?)?;
@@ -423,6 +430,32 @@ mod tests {
         run_state::{Checkpoint, RunPhase},
         session::{Session, SessionId, SqliteSessionStore},
     };
+
+    #[tokio::test]
+    async fn snapshots_read_only_queued_submissions_in_rowid_order() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteSessionStore::open_async(dir.path().into()).await?;
+        store.with_connection(|db| {
+            db.execute_batch(
+                "INSERT INTO active_sessions VALUES ('fallback','target');
+                 WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<4096)
+                 INSERT INTO submissions(id,conversation_id,request_id,payload_hash,sequence,payload,status)
+                     SELECT 'done-'||x,'historical',x,'',x,zeroblob(4096),'Done' FROM n;
+                 INSERT INTO submissions(id,conversation_id,request_id,payload_hash,sequence,payload,status,session_id) VALUES
+                     ('a','z','a','',1,'first','Queued','target'),
+                     ('b','fallback','b','',1,'second','Queued',NULL),
+                     ('c','target','c','',1,'third','Queued',NULL),
+                     ('d','target','d','',2,'other','Queued','other');",
+            )?;
+            let mut stmt = db.prepare(QUEUED_PAYLOADS_SQL)?;
+            let rows = stmt.query_map(["target"], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(rows, ["first", "second", "third"]);
+            let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 500, "queue looked through historical submissions: {steps} VM steps");
+            Ok(())
+        }).await
+    }
 
     #[tokio::test]
     async fn completed_plan_clears_on_new_user_message_and_stays_cleared_after_reopen() {

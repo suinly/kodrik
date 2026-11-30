@@ -302,6 +302,10 @@ impl SqliteSessionStore {
                  PRAGMA user_version=21;",
             )?;
         }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS web_sidebar_queued ON submissions(conversation_id)
+             WHERE status='Queued';",
+        )?;
         tx.commit()?;
         import_legacy(&mut db, &directory)?;
         // SQLite derives sidecar permissions from the already-private main database.

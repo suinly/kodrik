@@ -28,8 +28,6 @@ fn busy_rows(db: &Connection, running: Vec<String>) -> anyhow::Result<Vec<(Strin
 pub(crate) fn init_sidebar_revision(db: &Connection) -> anyhow::Result<()> {
     db.execute_batch(
         "INSERT OR IGNORE INTO schema_meta VALUES('web_sidebar_revision','0');
-         CREATE INDEX IF NOT EXISTS web_sidebar_queued ON submissions(conversation_id)
-             WHERE status='Queued';
          CREATE INDEX IF NOT EXISTS web_sidebar_pending_delivery ON deliveries(run_id)
              WHERE json_extract(payload,'$.status') IN ('Pending','Sending');",
     )?;

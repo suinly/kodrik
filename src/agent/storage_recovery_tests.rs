@@ -138,6 +138,7 @@ async fn v1_database_upgrades_without_losing_history() {
     drop(store);
     let db = rusqlite::Connection::open(root.path().join("state.sqlite3")).unwrap();
     // Reconstruct the v1 shape, retaining the original session payload.
+    db.execute_batch("DROP INDEX web_sidebar_queued;").unwrap();
     let drops=db.prepare("SELECT name,type FROM sqlite_master WHERE type IN ('trigger','table','index') AND (name LIKE 'view_%' OR name LIKE 'compaction%' OR name LIKE 'web_push_%' OR name LIKE 'command_audit%' OR name LIKE 'remote_%')").unwrap()
         .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
     for (name, kind) in drops {
