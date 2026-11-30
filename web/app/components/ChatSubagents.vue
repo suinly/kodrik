@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type {Subagent} from '../utils/api'
 import {locale,t} from '../utils/i18n'
-import {shortConversationTitle} from '../utils/chat-presentation'
 
 const props=defineProps<{agents:Subagent[];stopping:Set<string>;problems:Record<string,string>;disabled:boolean}>()
 const emit=defineEmits<{stop:[id:string];refresh:[]}>()
@@ -19,7 +18,7 @@ const states={
   failed:{label:'Ошибка',icon:'i-lucide-circle-alert',color:'text-error'},
   interrupted:{label:'Прервано',icon:'i-lucide-circle-pause',color:'text-warning'},
 }
-const title=(agent:Subagent)=>shortConversationTitle(agent.task?.split('\n').find(line=>line.trim())?.trim() || t('Дочерняя задача'))
+const title=(agent:Subagent)=>agent.task?.split('\n').find(line=>line.trim())?.trim() || t('Дочерняя задача')
 const state=(agent:Subagent)=>states[agent.status] ?? {label:'Нет данных',icon:'i-lucide-circle-help',color:'text-muted'}
 const stopping=(agent:Subagent)=>props.stopping.has(agent.id) || !!agent.cancel_requested
 const status=(agent:Subagent)=>t(stopping(agent) && agent.status==='running' ? 'Останавливаю…' : state(agent).label)
@@ -31,28 +30,41 @@ const cost=(value:NonNullable<Subagent['cost']>)=>value.total_usd>0 && value.tot
 </script>
 
 <template>
-  <section :aria-label="t('Дочерние задачи')" data-testid="subagents-panel" class="rounded-lg bg-elevated/50 px-3">
+  <section :aria-label="t('Дочерние задачи')" data-testid="subagents-panel" class="rounded-lg bg-elevated/50 px-2.5">
   <p role="status" aria-live="polite" class="sr-only">{{ announcement }}</p>
   <UAccordion v-model="open"
     :items="[{label:summary,icon:'i-lucide-git-branch',value:'subagents'}]"
-    :ui="{body:'max-h-64 overflow-y-auto overscroll-contain',trigger:'py-2.5'}">
+    :ui="{body:'max-h-64 overflow-y-auto overscroll-contain pb-2.5',trigger:'px-1 py-2.5 font-semibold'}">
     <template #body>
-      <ul class="divide-y divide-default">
-        <li v-for="agent in agents" :key="agent.id" :data-testid="`subagent-${agent.id}`" class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 py-1">
-          <UCollapsible class="min-w-0">
+      <ul class="space-y-1.5">
+        <li v-for="agent in agents" :key="agent.id" :data-testid="`subagent-${agent.id}`"
+          class="grid grid-cols-[minmax(0,1fr)_auto] rounded-lg bg-default ring-1 ring-inset transition-colors hover:bg-elevated/70 focus-within:ring-accented"
+          :class="agent.status==='running' ? 'ring-primary/35' : 'ring-default'">
+          <UCollapsible class="contents" :ui="{content:'col-span-full'}">
+            <template #default="{open:expanded}">
             <UButton :aria-label="t('Подробности задачи «{0}»',title(agent))" :aria-describedby="[`status-${agent.id}`,agent.model && `model-${agent.id}`,agent.token_usage && `usage-${agent.id}`].filter(Boolean).join(' ')"
-              :icon="state(agent).icon" color="neutral" variant="ghost" class="w-full justify-start px-0 text-left"
-              :ui="{label:'min-w-0 flex-1',leadingIcon:agent.status==='running' ? 'motion-safe:animate-spin text-primary' : state(agent).color}">
-              <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm text-highlighted">{{ title(agent) }}</span>
-                <span v-if="agent.model" :id="`model-${agent.id}`" class="block text-xs text-muted [overflow-wrap:anywhere]">{{ t('Модель: {0}',agent.model) }}</span>
-                <span v-if="agent.token_usage" :id="`usage-${agent.id}`" data-testid="child-token-usage" class="block text-xs text-muted tabular-nums">{{ t('Токены: {0} · Ответы модели: {1}',`${agent.token_usage.partial && agent.token_usage.total_tokens!==null?'≥':''}${tokens(agent.token_usage.total_tokens)}`,tokens(agent.token_usage.requests)) }}</span>
-                <span v-if="agent.cost || agent.token_usage?.requests" data-testid="child-cost" class="block text-xs text-muted tabular-nums">{{ t('Стоимость: {0}',agent.cost ? cost(agent.cost) : t('Нет данных')) }}</span>
+              color="neutral" variant="ghost"
+              class="col-start-1 row-start-1 w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left hover:bg-transparent active:bg-transparent focus-visible:-outline-offset-3"
+              :class="{'col-span-full':agent.status!=='running'}">
+              <span class="grid size-7 shrink-0 place-items-center rounded-md bg-elevated" :class="state(agent).color">
+                <UIcon :name="state(agent).icon" aria-hidden="true" class="size-4" :class="{'motion-safe:animate-spin':agent.status==='running'}" />
               </span>
-              <span :id="`status-${agent.id}`" class="shrink-0 whitespace-nowrap text-xs" :class="state(agent).color">{{ status(agent) }}</span>
+              <span class="min-w-0 flex-1">
+                <span class="line-clamp-2 text-sm font-semibold text-highlighted wrap-anywhere">{{ title(agent) }}</span>
+                <span class="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs font-normal text-muted">
+                  <span :id="`status-${agent.id}`" class="font-medium" :class="state(agent).color">{{ status(agent) }}</span>
+                  <span v-if="agent.model" :id="`model-${agent.id}`" class="min-w-0 wrap-anywhere">{{ t('Модель: {0}',agent.model) }}</span>
+                </span>
+                <span v-if="agent.token_usage || agent.cost" class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs font-normal text-muted tabular-nums">
+                  <span v-if="agent.token_usage" :id="`usage-${agent.id}`" data-testid="child-token-usage">{{ t('Токены: {0} · Ответы модели: {1}',`${agent.token_usage.partial && agent.token_usage.total_tokens!==null?'≥':''}${tokens(agent.token_usage.total_tokens)}`,tokens(agent.token_usage.requests)) }}</span>
+                  <span v-if="agent.cost || agent.token_usage?.requests" data-testid="child-cost">{{ t('Стоимость: {0}',agent.cost ? cost(agent.cost) : t('Нет данных')) }}</span>
+                </span>
+              </span>
+              <UIcon name="i-lucide-chevron-down" aria-hidden="true" class="size-4 shrink-0 text-muted motion-safe:transition-transform" :class="{'rotate-180':expanded}" />
             </UButton>
+            </template>
             <template #content>
-              <div class="space-y-2 py-2 text-sm [overflow-wrap:anywhere]">
+              <div class="mx-2.5 space-y-2 border-t border-default px-1 py-2.5 text-sm [overflow-wrap:anywhere]">
                 <p v-if="agent.task" class="whitespace-pre-wrap text-muted">{{ agent.task }}</p>
                 <ChatMarkdown v-if="agent.result" :text="agent.result" />
                 <p v-if="agent.status==='running'" class="text-muted">{{ t('Результат появится после завершения задачи.') }}</p>
@@ -63,16 +75,18 @@ const cost=(value:NonNullable<Subagent['cost']>)=>value.total_usd>0 && value.tot
               </div>
             </template>
           </UCollapsible>
-          <UButton v-if="agent.status==='running'" :label="t('Остановить')" :aria-label="t('Остановить задачу «{0}»',title(agent))"
+          <UButton v-if="agent.status==='running'" :label="t('Остановить')" :title="t('Остановить')" :aria-label="t('Остановить задачу «{0}»',title(agent))"
             :loading="stopping(agent)" :disabled="disabled || stopping(agent)" icon="i-lucide-square"
-            color="neutral" variant="ghost" size="sm" class="mt-1 self-start" @click="emit('stop',agent.id)" />
-          <div v-if="problems[agent.id]" class="col-span-2 space-y-1 pb-2 [overflow-wrap:anywhere]">
+            color="neutral" variant="outline" size="sm" :ui="{label:'hidden sm:inline'}"
+            class="col-start-2 row-start-1 me-2.5 min-h-9 min-w-9 self-center justify-center px-2"
+            @click="emit('stop',agent.id)" />
+          <div v-if="problems[agent.id]" class="col-span-full mx-2.5 space-y-1 border-t border-default px-1 py-2 [overflow-wrap:anywhere]">
             <p role="alert" class="text-sm text-error">{{ problems[agent.id] }}</p>
             <UButton :label="t('Обновить задачи')" color="neutral" variant="link" size="sm" class="px-0" @click="emit('refresh')" />
           </div>
         </li>
       </ul>
-      <p v-if="running" class="pt-2 text-xs text-muted">{{ t('Дочерние задачи остановятся, когда завершится основной ответ.') }}</p>
+      <p v-if="running" class="px-1 pt-2 text-xs text-muted">{{ t('Дочерние задачи остановятся, когда завершится основной ответ.') }}</p>
     </template>
   </UAccordion>
   </section>

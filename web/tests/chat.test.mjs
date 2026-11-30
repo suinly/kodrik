@@ -3615,6 +3615,36 @@ test('command approvals show exact arguments and require an explicit allow or re
   } finally {finishDecision?.();await browser.close();}
 });
 
+test('completed child task highlight has even space on both sides',{timeout:30000},async()=>{
+  const {id}=await(await request('sessions',{})).json();
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await signedPage(browser);
+    const snapshot={type:'snapshot',session_id:id,run_id:null,revision:1,busy:false,cancel_requested:false,phase:null,blocked_reason:null,
+      live:{current:null,interrupted:null},plan:null,queued:[],messages:[],
+      subagents:[{id:'done',task:'Проверить тесты',status:'completed',model:null,result:null,error:null}]};
+    await page.route('**/events',route=>route.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
+    await page.route('**/run',route=>route.fulfill({json:snapshot}));
+    await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
+    const panel=page.getByTestId('subagents-panel');
+    await panel.getByRole('button',{name:/Дочерние задачи · 1/}).click();
+    const details=panel.getByRole('button',{name:'Подробности задачи «Проверить тесты»'});
+    for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      await expect(details).toBeVisible();
+      const {left,right,paddingLeft,paddingRight}=await details.evaluate(button=>{
+        const panel=button.closest('section').getBoundingClientRect();
+        const rect=button.getBoundingClientRect();
+        const style=getComputedStyle(button);
+        return {left:rect.left-panel.left,right:panel.right-rect.right,
+          paddingLeft:parseFloat(style.paddingLeft),paddingRight:parseFloat(style.paddingRight)};
+      });
+      assert.ok(left>0 && Math.abs(left-right)<1,`uneven row inset: ${left}px left, ${right}px right`);
+      assert.ok(paddingLeft>0 && paddingLeft===paddingRight,`uneven or missing content padding: ${paddingLeft}px left, ${paddingRight}px right`);
+    }
+  } finally {await browser.close();}
+});
+
 test('child task panel shows live outcomes and handles cancellation without losing the draft',{timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
@@ -3655,15 +3685,28 @@ test('child task panel shows live outcomes and handles cancellation without losi
     await expect(panel.getByText('Ошибка',{exact:true})).toBeVisible();
     await expect(panel.getByText('Прервано',{exact:true})).toBeVisible();
     const activeDetails=active.getByRole('button',{name:'Подробности задачи «Проверить авторизацию»',exact:true});
+    const stop=active.getByRole('button',{name:'Остановить задачу «Проверить авторизацию»',exact:true});
+    for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
+      await page.setViewportSize(viewport);
+      const header=await activeDetails.boundingBox(), action=await stop.boundingBox();
+      assert.ok(Math.abs(header.y+header.height/2-action.y-action.height/2)<1,
+        `Stop must be vertically centered against the full task summary at ${viewport.width}px`);
+      assert.ok(action.x>=header.x+header.width-1,'Stop and the details control must not overlap');
+      await page.locator('html').evaluate(el=>el.classList.toggle('dark',innerWidth<640));
+      await stop.hover();
+      await page.screenshot({path:`/tmp/kodrik-subagents-active-${viewport.width}.png`,fullPage:true,animations:'disabled'});
+    }
     await activeDetails.press('Enter');
     await expect(active.locator('p').filter({hasText:'Проверить авторизацию'})).toBeVisible();
+    const header=await activeDetails.boundingBox(), action=await stop.boundingBox();
+    assert.ok(Math.abs(header.y+header.height/2-action.y-action.height/2)<1,'expanded details must not move Stop out of the header');
     await activeDetails.press('Enter');
+    await page.locator('html').evaluate(el=>el.classList.remove('dark'));
     await page.setViewportSize({width:390,height:844});
     await page.screenshot({path:'/tmp/kodrik-subagents-active-mobile.png',fullPage:true,animations:'disabled'});
     await page.setViewportSize({width:1280,height:900});
     const composer=page.getByRole('textbox',{name:'Сообщение',exact:true});
     await composer.fill('Черновик остаётся на месте');
-    const stop=active.getByRole('button',{name:'Остановить задачу «Проверить авторизацию»',exact:true});
     await stop.click();
     await expect(active.getByRole('alert')).toContainText('503');
     await expect(stop).toBeEnabled();
