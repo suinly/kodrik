@@ -1,6 +1,95 @@
 use super::{Session, SessionId, SessionStore, SqliteSessionStore};
 use serde_json::json;
 
+#[test]
+fn sqlite_conversation_lookups_on_v20_upgrade_and_reopen() {
+    use crate::{
+        agent::run_view::LATEST_RUN_SQL,
+        remote::store::{RECONCILIATION_SQL, REMOTE_HISTORY_ORIGINS_SQL},
+    };
+    use rusqlite::{OptionalExtension, StatementStatus};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_path_buf();
+    drop(SqliteSessionStore::open(path.clone()).unwrap());
+    let db = rusqlite::Connection::open(path.join(super::sqlite::DATABASE)).unwrap();
+    db.execute_batch(
+        "DROP INDEX IF EXISTS runs_session_terminal;
+         DROP INDEX IF EXISTS remote_operations_call;
+         PRAGMA user_version=20;
+         INSERT INTO sessions VALUES ('target','{}',0),('terminal','{}',0),('remote','{}',0),('other','{}',0);
+         INSERT INTO runs(id,conversation_id,session_id,revision,terminal,payload)
+             VALUES ('live','target','target',0,0,'{}'),('remote-run','remote','remote',0,1,'{}');
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000)
+         INSERT INTO runs(id,conversation_id,session_id,revision,terminal,payload)
+             SELECT 'target-'||i,'target','target',0,1,'{}' FROM n;
+         INSERT INTO runs(id,conversation_id,session_id,revision,terminal,payload)
+             SELECT 'terminal-'||id,'terminal','terminal',0,1,'{}' FROM runs WHERE session_id='target' AND terminal=1 ORDER BY rowid;
+         INSERT INTO remote_bindings VALUES ('connection','generation','device','remote','{}');
+         INSERT INTO remote_operations
+             SELECT id,id,'device','connection','generation','{}' FROM runs WHERE session_id='terminal';
+         INSERT INTO remote_operations VALUES ('remote-run','call','device','connection','generation','{}');",
+    )
+    .unwrap();
+    drop(db);
+
+    for _ in 0..2 {
+        let store = SqliteSessionStore::open(path.clone()).unwrap();
+        let db = store.connection.lock().unwrap();
+        let mut stmt = db.prepare(LATEST_RUN_SQL).unwrap();
+        for (session, expected) in [
+            ("target", "live"),
+            ("terminal", "terminal-target-2000"),
+            ("other", ""),
+        ] {
+            let id = stmt
+                .query_row([session], |r| r.get::<_, String>(0))
+                .optional()
+                .unwrap();
+            assert_eq!(id.as_deref().unwrap_or_default(), expected);
+            let steps = stmt.reset_status(StatementStatus::VmStep);
+            assert!(steps < 100, "latest run lookup used {steps} VM steps");
+        }
+        let mut stmt = db
+            .prepare(&format!("{RECONCILIATION_SQL} LIMIT 256"))
+            .unwrap();
+        let mut rows = stmt
+            .query(rusqlite::params!["remote", Option::<&str>::None])
+            .unwrap();
+        let receipt: String = rows.next().unwrap().unwrap().get(0).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&receipt).unwrap()["call_id"],
+            "call"
+        );
+        assert!(rows.next().unwrap().is_none());
+        drop(rows);
+        let steps = stmt.get_status(StatementStatus::VmStep);
+        assert!(steps < 500, "reconciliation used {steps} VM steps");
+
+        let mut stmt = db.prepare(REMOTE_HISTORY_ORIGINS_SQL).unwrap();
+        assert_eq!(
+            stmt.query_row(["remote", "call"], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "connection"
+        );
+        assert!(
+            stmt.query(["remote", "missing"])
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_none()
+        );
+        let steps = stmt.get_status(StatementStatus::VmStep);
+        assert!(steps < 200, "history origins used {steps} VM steps");
+
+        assert_eq!(
+            db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))
+                .unwrap(),
+            21
+        );
+    }
+}
+
 fn sample(id: &str) -> Session {
     serde_json::from_value(json!({
         "id": id, "system_prompt":"frozen", "memory_snapshot":"memory",

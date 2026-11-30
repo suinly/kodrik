@@ -419,12 +419,12 @@ mod tests {
                 db.execute("UPDATE model_calls SET created_at=123 WHERE id='20'", [])?;
             } else {
                 db.execute_batch("DROP INDEX IF EXISTS model_calls_date; ALTER TABLE model_calls DROP COLUMN created_at;")?;
-                db.pragma_update(None, "user_version", version)?;
                 if version == 18 {
                     db.execute_batch("DROP INDEX model_calls_child; ALTER TABLE model_calls DROP COLUMN child_id;
                         ALTER TABLE model_calls DROP COLUMN child_generation; ALTER TABLE model_calls DROP COLUMN child_run_id;")?;
                 }
             }
+            db.pragma_update(None, "user_version", version)?;
         }
         let directories = sources
             .iter()
@@ -475,7 +475,7 @@ mod tests {
         assert_eq!(date, None);
         assert_eq!(
             db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))?,
-            20
+            VERSION
         );
         Ok(())
     }

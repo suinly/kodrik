@@ -273,6 +273,13 @@ pub(crate) fn reconciliation(
     reconciliation_with_watchlist(db, session, None)
 }
 
+pub(crate) const RECONCILIATION_SQL: &str = "SELECT json_object('run_id',o.run_id,'call_id',o.call_id,'connection_id',o.connection_id,'generation',o.generation,'tool_id',json_extract(o.payload,'$.invocation.tool_id'),'state',json_extract(o.payload,'$.state'),'arguments_hash',json_extract(o.payload,'$.arguments_hash')) FROM remote_operations o JOIN runs r ON r.id=o.run_id WHERE r.session_id=?1 AND (
+        ?2 IS NULL
+        OR COALESCE(json_extract(o.payload,'$.state'),'unknown') NOT IN ('completed','rejected','not_sent')
+        OR (o.run_id,o.call_id) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2))
+        OR o.rowid IN (SELECT recent.rowid FROM remote_operations recent JOIN runs recent_run ON recent_run.id=recent.run_id WHERE recent_run.session_id=?1 AND json_extract(recent.payload,'$.state') IN ('completed','rejected','not_sent') ORDER BY recent.rowid DESC LIMIT 256)
+    ) ORDER BY o.rowid DESC";
+
 fn reconciliation_with_watchlist(
     db: &Connection,
     session: &str,
@@ -283,16 +290,13 @@ fn reconciliation_with_watchlist(
     } else {
         ""
     };
-    let mut stmt = db.prepare(&format!("SELECT json_object('run_id',o.run_id,'call_id',o.call_id,'connection_id',o.connection_id,'generation',o.generation,'tool_id',json_extract(o.payload,'$.invocation.tool_id'),'state',json_extract(o.payload,'$.state'),'arguments_hash',json_extract(o.payload,'$.arguments_hash')) FROM remote_operations o JOIN runs r ON r.id=o.run_id WHERE r.session_id=?1 AND (
-        ?2 IS NULL
-        OR COALESCE(json_extract(o.payload,'$.state'),'unknown') NOT IN ('completed','rejected','not_sent')
-        OR (o.run_id,o.call_id) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2))
-        OR o.rowid IN (SELECT recent.rowid FROM remote_operations recent JOIN runs recent_run ON recent_run.id=recent.run_id WHERE recent_run.session_id=?1 AND json_extract(recent.payload,'$.state') IN ('completed','rejected','not_sent') ORDER BY recent.rowid DESC LIMIT 256)
-    ) ORDER BY o.rowid DESC{limit}"))?;
+    let mut stmt = db.prepare(&format!("{RECONCILIATION_SQL}{limit}"))?;
     stmt.query_map(params![session, watchlist], |row| row.get::<_, String>(0))?
         .map(|row| Ok(serde_json::from_str(&row?)?))
         .collect()
 }
+
+pub(crate) const REMOTE_HISTORY_ORIGINS_SQL: &str = "SELECT o.connection_id,o.generation,o.payload,b.manifest FROM remote_operations o JOIN runs r ON r.id=o.run_id JOIN remote_bindings b ON b.connection_id=o.connection_id AND b.generation=o.generation WHERE r.session_id=?1 AND o.call_id=?2 ORDER BY o.rowid DESC";
 
 impl SqliteSessionStore {
     pub(crate) async fn remote_saved_file(
@@ -326,7 +330,7 @@ impl SqliteSessionStore {
         let session = session.as_str().to_owned();
         self.with_connection(move |db| {
             let mut origins = std::collections::HashMap::new();
-            let mut query = db.prepare("SELECT o.connection_id,o.generation,o.payload,b.manifest FROM remote_operations o JOIN runs r ON r.id=o.run_id JOIN remote_bindings b ON b.connection_id=o.connection_id AND b.generation=o.generation WHERE r.session_id=?1 AND o.call_id=?2 ORDER BY o.rowid DESC")?;
+            let mut query = db.prepare(REMOTE_HISTORY_ORIGINS_SQL)?;
             // Bound the query to displayed call IDs, not the latest run or receipt window.
             for (call, name) in calls {
                 for row in query.query_map(params![session,call], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)))? {

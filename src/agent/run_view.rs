@@ -107,6 +107,10 @@ pub(crate) struct ConversationView {
     pub blocked_reason: Option<String>,
     pub queued: Vec<serde_json::Value>,
 }
+
+pub(crate) const LATEST_RUN_SQL: &str =
+    "SELECT id FROM runs WHERE session_id=?1 ORDER BY terminal,rowid DESC LIMIT 1";
+
 fn read_run_view(tx: &Connection, id: &str) -> anyhow::Result<RunView> {
     let (payload,history,live):(Vec<u8>,Vec<u8>,Option<Vec<u8>>)=tx.query_row("SELECT r.payload,s.payload,r.live FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).context("Run not found in selected store")?;
     let mut run: RunRecord = serde_json::from_slice(&payload)?;
@@ -193,7 +197,7 @@ impl SqliteSessionStore {
                 ensure!(draft,"Conversation not found");
                 Session::new(super::session::SessionId::new(&id))
             };
-            let run_id:Option<String>=tx.query_row("SELECT id FROM runs WHERE session_id=?1 ORDER BY terminal,rowid DESC LIMIT 1",[&id],|r|r.get(0)).optional()?;
+            let run_id:Option<String>=tx.query_row(LATEST_RUN_SQL,[&id],|r|r.get(0)).optional()?;
             let run=run_id.map(|id|read_run_view(&tx,&id)).transpose()?;
             let busy=tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND terminal=0) OR EXISTS(SELECT 1 FROM submissions s LEFT JOIN active_sessions a ON a.conversation_id=s.conversation_id WHERE s.status='Queued' AND coalesce(s.session_id,a.session_id,s.conversation_id)=?1 AND NOT EXISTS(SELECT 1 FROM inbox_controls c WHERE c.conversation_id=s.conversation_id))",[&id],|r|r.get(0))?;
             let blocked_reason=tx.query_row("SELECT c.reason FROM inbox_controls c LEFT JOIN active_sessions a ON a.conversation_id=c.conversation_id WHERE coalesce(a.session_id,c.conversation_id)=?1 OR EXISTS(SELECT 1 FROM submissions s WHERE s.conversation_id=c.conversation_id AND s.status='Queued' AND s.session_id=?1) ORDER BY c.rowid DESC LIMIT 1",[&id],|r|r.get(0)).optional()?;

@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{Session, SessionId, SessionStore};
 
-pub(crate) const VERSION: i64 = 20;
+pub(crate) const VERSION: i64 = 21;
 pub(crate) const DATABASE: &str = "state.sqlite3";
 
 #[derive(Clone)]
@@ -292,6 +292,15 @@ impl SqliteSessionStore {
         }
         if version < 20 {
             crate::billing::migrate_call_dates(&tx)?;
+        }
+        if version < 21 {
+            super::activity::migrate_picker_listing(&tx)?;
+            // Reverse scan gives terminal ASC and implicit rowid DESC for the latest run.
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS runs_session_terminal ON runs(session_id, terminal DESC);
+                 CREATE INDEX IF NOT EXISTS remote_operations_call ON remote_operations(call_id);
+                 PRAGMA user_version=21;",
+            )?;
         }
         tx.commit()?;
         import_legacy(&mut db, &directory)?;

@@ -95,21 +95,22 @@ fn capture_activity(db: &Connection, session: &Session) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn picker_fallback_title(content: &str) -> Option<String> {
+    let title: String = content
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    (!title.is_empty()).then_some(title)
+}
+
 // A Session-shaped projection lets the sidebar reuse selection/branch semantics without history.
 fn listing_payload(session: &Session) -> anyhow::Result<String> {
-    let title = session.messages().iter().find_map(|message| {
-        let Message::User(user) = message else {
-            return None;
-        };
-        let title: String = user
-            .content
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(80)
-            .collect();
-        (!title.is_empty()).then_some(title)
+    let title = session.messages().iter().find_map(|message| match message {
+        Message::User(user) => picker_fallback_title(&user.content),
+        _ => None,
     });
     let messages: Vec<Message> = title
         .into_iter()
@@ -135,7 +136,8 @@ fn listing_payload(session: &Session) -> anyhow::Result<String> {
         });
     Ok(serde_json::to_string(&serde_json::json!({
         "id":session.id(), "messages":messages, "last_message_at":session.last_message_at(),
-        "webhook_instruction":webhook
+        "webhook_instruction":webhook, "tui_directory":session.tui_directory,
+        "picker_eligible":session.telegram_group().is_none() && session.webhook_instruction.is_none()
     }))?)
 }
 
@@ -175,6 +177,41 @@ pub(super) fn migrate_listing(db: &Connection) -> anyhow::Result<()> {
         capture(db, &session)?;
     }
     db.execute_batch("PRAGMA user_version=16;")?;
+    Ok(())
+}
+
+pub(crate) fn migrate_picker_listing(db: &Connection) -> anyhow::Result<()> {
+    db.create_scalar_function(
+        "picker_fallback_title",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(picker_fallback_title(ctx.get_raw(0).as_str()?)),
+    )?;
+    // Reuse the old projection wherever it exists; only recover titles from history for missing projections.
+    // Preserve unread tokens and keep damaged histories out of the picker without blocking startup.
+    db.execute_batch(
+        "INSERT INTO web_chat_activity(session_id,revision,listed,webhook_event,listing_payload)
+         SELECT s.id,'',0,json_extract(CAST(s.payload AS TEXT),'$.webhook_instruction') IS NOT NULL,
+            json_set(
+                CASE WHEN json_type(a.listing_payload,'$.id')='text' THEN a.listing_payload
+                     ELSE json_object('id',s.id,'messages',json(coalesce((
+                         SELECT json_array(json_object('User',json_object('content',title)))
+                         FROM (
+                             SELECT picker_fallback_title(json_extract(m.value,'$.User.content')) AS title
+                             FROM json_each(CAST(s.payload AS TEXT),'$.messages') m
+                             WHERE json_type(m.value,'$.User.content')='text'
+                             ORDER BY CAST(m.key AS INTEGER)
+                         ) WHERE title IS NOT NULL LIMIT 1
+                     ),json_array()))) END,
+                '$.tui_directory',json_extract(CAST(s.payload AS TEXT),'$.tui_directory'),
+                '$.last_message_at',json_extract(CAST(s.payload AS TEXT),'$.last_message_at'),
+                '$.picker_eligible',json_extract(CAST(s.payload AS TEXT),'$.telegram_group') IS NULL
+                                AND json_extract(CAST(s.payload AS TEXT),'$.webhook_instruction') IS NULL)
+         FROM sessions s LEFT JOIN web_chat_activity a ON a.session_id=s.id
+         WHERE json_type(a.listing_payload,'$.picker_eligible') IS NULL
+           AND json_valid(CAST(s.payload AS TEXT))
+         ON CONFLICT(session_id) DO UPDATE SET listing_payload=excluded.listing_payload;",
+    )?;
     Ok(())
 }
 
@@ -301,6 +338,66 @@ mod tests {
         AssistantMessage,
         session::{SessionId, SessionStore},
     };
+
+    #[tokio::test]
+    async fn picker_backfill_preserves_read_tokens_and_excludes_private_sessions() {
+        use super::super::picker::Scope;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteSessionStore::open(dir.path().into()).unwrap();
+        store.with_connection(|db| {
+            for (id, fields) in [
+                ("old", serde_json::json!({"telegram_group":null,"webhook_instruction":null})),
+                ("missing-projection", serde_json::json!({"messages":[
+                    {"ToolResult":{"invalid":"history"}}, {"User":{"content":"\u{2003}"}},
+                    {"User":{"content":"  Legacy\n🌍 ","images":"invalid attachment"}}
+                ]})),
+                ("metadata-group", serde_json::json!({"telegram_group":{}})),
+                ("telegram:owner:-42", serde_json::json!({})),
+                ("webhook", serde_json::json!({"webhook_instruction":""})),
+                ("owner:guest", serde_json::json!({})),
+                ("companion:subagent:private", serde_json::json!({})),
+            ] {
+                let mut payload = serde_json::json!({"id":id,"tui_directory":"/p","last_message_at":"2026-01-01T00:00:00Z"});
+                payload.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+                db.execute("INSERT INTO sessions VALUES(?1,?2,1)", params![id,serde_json::to_vec(&payload)?])?;
+                if id != "missing-projection" {
+                    let projection = serde_json::json!({"id":id,"messages":[{"User":{"content":"Old title"}}],"last_message_at":"2026-01-01T00:00:00Z"});
+                    db.execute("INSERT INTO web_chat_activity VALUES(?1,'new','seen',1,?2,?3)", params![id,id=="webhook",projection.to_string()])?;
+                }
+            }
+            db.execute("INSERT INTO sessions VALUES('invalid-json',x'00',1)", [])?;
+            migrate_picker_listing(db)?;
+            migrate_picker_listing(db)?;
+            let intact: bool = db.query_row("SELECT payload=x'00' FROM sessions WHERE id='invalid-json'", [], |row| row.get(0))?;
+            assert!(intact);
+            let tokens: (String, String, bool) = db.query_row(
+                "SELECT revision,read_revision,listed FROM web_chat_activity WHERE session_id='old'",
+                [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+            assert_eq!(tokens, ("new".into(),"seen".into(),true));
+            Ok(())
+        }).await.unwrap();
+
+        for scope in [Scope::Unfiltered, Scope::Local("/p".into())] {
+            let rows = store
+                .picker_page(scope, String::new(), 100, 0)
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| (row.id.as_str(), row.title.as_deref()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("missing-projection", Some("Legacy 🌍")),
+                    ("old", Some("Old title"))
+                ]
+            );
+            assert!(
+                rows.iter()
+                    .all(|row| row.updated_at.as_deref() == Some("2026-01-01T00:00:00Z"))
+            );
+        }
+    }
 
     #[tokio::test]
     async fn listing_migration_backfills_version15_and_preserves_unread() {

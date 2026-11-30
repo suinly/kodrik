@@ -202,20 +202,15 @@ async fn native_sessions_pages_validate_bounds_and_default_to_thirty() {
     };
     use tower::ServiceExt;
     let (dir, chat, state, _) = fixture().await;
-    chat.sessions
-        .with_connection(|db| {
-            for index in 0..35 {
-                let id = format!("page-{index:02}");
-                let payload = json!({"id":id,"messages":[]});
-                db.execute(
-                    "INSERT INTO sessions VALUES(?1,?2,?3)",
-                    rusqlite::params![id, serde_json::to_vec(&payload)?, index],
-                )?;
-            }
-            Ok(())
-        })
-        .await
-        .unwrap();
+    for index in 0..35 {
+        let mut session = Session::new(SessionId::new(format!("page-{index:02}")));
+        if index == 32 {
+            session.push(Message::Assistant(AssistantMessage {
+                content: "Привет из истории".into(),
+            }));
+        }
+        chat.sessions.save(&session).await.unwrap();
+    }
     let now = chrono::Utc::now().timestamp();
     let pairing = state.auth.start_device_pairing("Laptop", now).unwrap();
     state
@@ -232,6 +227,10 @@ async fn native_sessions_pages_validate_bounds_and_default_to_thirty() {
     let device = state.auth.device_identity(&token, now).unwrap().unwrap();
     chat.sessions
         .with_connection(move |db| {
+            db.execute(
+                "UPDATE sessions SET updated_at=CAST(substr(id,6) AS INTEGER) WHERE id GLOB 'page-[0-9][0-9]'",
+                [],
+            )?;
             for (id, owner, root) in [
                 ("page-33", device.device_id, "/project"),
                 ("page-32", device.device_id, "/project"),
@@ -249,12 +248,6 @@ async fn native_sessions_pages_validate_bounds_and_default_to_thirty() {
                     ],
                 )?;
             }
-            let payload =
-                json!({"id":"page-32","messages":[{"Assistant":{"content":"Привет из истории"}}]});
-            db.execute(
-                "UPDATE sessions SET payload=?1 WHERE id='page-32'",
-                [serde_json::to_vec(&payload)?],
-            )?;
             Ok(())
         })
         .await
@@ -349,6 +342,8 @@ async fn native_sessions_group_order_and_titles_do_not_deserialize_histories() {
             payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             db.execute("INSERT INTO sessions VALUES(?1,?2,?3)", rusqlite::params![id,serde_json::to_vec(&payload)?,updated])?;
         }
+        // The legacy histories are deliberately not deserializable as Sessions.
+        crate::agent::session::activity::migrate_picker_listing(db)?;
         for (id, root) in [("selected", "root"), ("active", "root"), ("fallback-child", "fallback"), ("tie-b-child", "tie-b")] {
             db.execute("INSERT INTO web_chat_branches VALUES(?1,?2,?2,0)", [id,root])?;
         }
