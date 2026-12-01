@@ -1416,7 +1416,7 @@ async fn temporary_role_has_no_execution_deadline() {
         tools: vec![],
     };
     let child = manager
-        .spawn_configured(&parent, "one task".into(), None, Some(settings), false)
+        .spawn_configured(&parent, "one task".into(), None, Some(settings))
         .await
         .unwrap();
     let (prompt, messages) = observed(&mut seen).await;

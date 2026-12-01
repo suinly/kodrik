@@ -1,10 +1,10 @@
-use std::{borrow::Cow, collections::BTreeMap, fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 use anyhow::Context;
 use yaml_rust::YamlLoader;
 
 mod builtin;
-pub(super) use builtin::install_sandbox as install_sandbox_builtins;
+pub(super) use builtin::install as install_builtins;
 
 pub(super) fn is_builtin_name(name: &str) -> bool {
     builtin::BUNDLED
@@ -14,34 +14,6 @@ pub(super) fn is_builtin_name(name: &str) -> bool {
 
 pub(super) fn load_catalog(root: &Path, shared: Option<&Path>) -> anyhow::Result<String> {
     render_catalog(catalog(root, shared)?, &root.canonicalize()?)
-}
-
-pub(super) fn route_review(catalog: &str) -> Cow<'_, str> {
-    fn review_row(line: &str) -> bool {
-        line.starts_with("- ponytail-review (.system/ponytail-review/SKILL.md): ")
-            || line.starts_with("- ponytail-audit (.system/ponytail-audit/SKILL.md): ")
-    }
-
-    if !catalog.lines().any(review_row) {
-        return Cow::Borrowed(catalog);
-    }
-    // Project the existing snapshot without changing saved metadata or profile choices.
-    let mut routed = String::with_capacity(catalog.len());
-    for line in catalog.split_inclusive('\n') {
-        if review_row(line)
-            && let Some((reference, _)) = line.rsplit_once("): \"")
-        {
-            routed.push_str(reference);
-            routed.push(')');
-            if line.ends_with('\n') {
-                routed.push('\n');
-            }
-        } else {
-            routed.push_str(line);
-        }
-    }
-    routed.push_str("\nFor the bundled review workflows above, prefer spawn_agent with builtin-reviewer on substantial work. Pass scope and accessible evidence; review inline if needed. Use matching custom skills as usual.");
-    Cow::Owned(routed)
 }
 
 pub(super) fn catalog(
@@ -66,12 +38,6 @@ pub(super) fn catalog(
     }
     add(load_skills(root)?);
     Ok(skills)
-}
-
-pub(super) fn bundled_skill(root: &Path, name: &str) -> Option<(std::path::PathBuf, &'static str)> {
-    let path = format!("{name}/SKILL.md");
-    let content = builtin::BUNDLED.get_file(&path)?.contents_utf8()?;
-    Some((root.join(".system").join(path), content))
 }
 
 fn render_catalog(
@@ -328,50 +294,47 @@ mod tests {
     }
 
     #[test]
-    fn extracts_development_bundles_with_valid_skill_metadata_and_resources() {
+    fn installs_only_core_skills_and_removes_old_bundled_copies() {
         let root = tempfile::tempdir().unwrap();
-        let catalog = catalog(root.path(), None).unwrap();
-        for name in [
-            "ponytail",
-            "ponytail-audit",
-            "ponytail-debt",
-            "ponytail-gain",
-            "ponytail-help",
-            "ponytail-review",
-            "brainstorming",
-            "design-taste-frontend",
-            "diagnosing-superpowers",
-            "dispatching-parallel-agents",
-            "executing-plans",
-            "finishing-a-development-branch",
-            "receiving-code-review",
-            "requesting-code-review",
-            "subagent-driven-development",
-            "systematic-debugging",
-            "test-driven-development",
-            "using-git-worktrees",
-            "using-superpowers",
-            "verification-before-completion",
-            "writing-plans",
-            "writing-skills",
-        ] {
-            let expected = root.path().join(format!(".system/{name}/SKILL.md"));
-            assert_eq!(
-                catalog[name]["path"].as_str().unwrap(),
-                expected.canonicalize().unwrap().to_str().unwrap()
-            );
+        let system = root.path().join(".system");
+        for name in ["ponytail", "using-superpowers", "design-taste-frontend"] {
+            let old = system.join(name);
+            let user = root.path().join(name);
+            for directory in [&old, &user] {
+                fs::create_dir_all(directory).unwrap();
+                fs::write(
+                    directory.join("SKILL.md"),
+                    format!("---\nname: {name}\ndescription: Fixture skill\n---\n"),
+                )
+                .unwrap();
+            }
         }
-        for path in [
-            "KODRIK.md",
-            "LICENSE-taste-skill",
-            "design-taste-frontend/assets/starter.html",
-            "design-taste-frontend/library/palettes.json",
-            "design-taste-frontend/references/layout-v4.md",
-            "design-taste-frontend/scripts/gate.mjs",
-            "requesting-code-review/code-reviewer.md",
-            "systematic-debugging/root-cause-tracing.md",
-        ] {
-            assert!(root.path().join(".system").join(path).is_file(), "{path}");
+        fs::write(
+            system.join(".kodrik-builtin-skills.marker"),
+            "previous release",
+        )
+        .unwrap();
+
+        let catalog = catalog(root.path(), None).unwrap();
+        let mut installed = fs::read_dir(&system)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_dir())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        installed.sort();
+        // Empty source directories may still exist in a developer checkout.
+        installed.retain(|name| system.join(name).join("SKILL.md").is_file());
+        assert_eq!(installed, ["self-update", "skill-creator", "web-pages"]);
+        for name in ["ponytail", "using-superpowers", "design-taste-frontend"] {
+            assert!(!system.join(name).exists());
+            let user = root
+                .path()
+                .join(name)
+                .join("SKILL.md")
+                .canonicalize()
+                .unwrap();
+            assert_eq!(catalog[name]["path"], user.to_str().unwrap());
         }
     }
 

@@ -73,7 +73,7 @@ impl Sandbox {
         let skills = self.directory.join("skills");
         let files =
             tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(PathBuf, Vec<u8>)>> {
-                let _lock = super::skills::install_sandbox_builtins(&skills)?;
+                let _lock = super::skills::install_builtins(&skills)?;
                 let mut files = Vec::new();
                 collect_skills(&skills, &skills, &mut files, &mut 0)?;
                 Ok(files)
