@@ -3699,7 +3699,7 @@ test('child task panel shows live outcomes and handles cancellation without losi
   try {
     const page=await signedPage(browser),errors=[];page.on('pageerror',error=>errors.push(error.message));
     const agents=[
-      {id:'companion:subagent:active',task:'Проверить авторизацию',status:'running',model:'openai:gpt-test-fast',result:null,error:null,token_usage:{input_tokens:3,output_tokens:null,cached_tokens:null,total_tokens:null,requests:1,partial:true}},
+      {id:'companion:subagent:active',task:'Проверить авторизацию',status:'running',model:'openai:gpt-test-fast',profile_name:'Ревьюер',result:null,error:null,token_usage:{input_tokens:3,output_tokens:null,cached_tokens:null,total_tokens:null,requests:1,partial:true}},
       {id:'companion:subagent:done',task:'Проверить тесты\nСверить граничные случаи',status:'completed',model:'openai:gpt-test-deep',result:'Найдены две проверки',error:null,token_usage:{input_tokens:100,output_tokens:23,cached_tokens:10,total_tokens:123,requests:2,partial:true}},
       {id:'companion:subagent:failed',task:'Проверить провайдера',status:'failed',result:null,error:'Provider rejected the request'},
       {id:'companion:subagent:interrupted',task:'Проверить миграцию',status:'interrupted',result:null,error:'Execution outcome unknown'},
@@ -3721,12 +3721,19 @@ test('child task panel shows live outcomes and handles cancellation without losi
     await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     const panel=page.getByRole('region',{name:'Дочерние задачи',exact:true});
     await expect(panel).toBeVisible();
+    const summary=panel.getByRole('button',{name:/^Дочерние задачи/});
+    await summary.click();
+    await expect(summary).toHaveAttribute('aria-expanded','false');
+    await expect(summary).toContainText('В работе: 1');
+    await expect(summary).toContainText('Готово: 1');
+    await expect(summary).toContainText('Требуют внимания: 2');
+    await summary.click();
     const active=panel.getByTestId('subagent-companion:subagent:active');
     await expect(active.getByText('В работе',{exact:true})).toBeVisible();
-    await expect(active.getByText('Модель: openai:gpt-test-fast',{exact:true})).toBeVisible();
-    await expect(active.getByTestId('child-token-usage')).toHaveText('Токены: — · Ответы модели: 1');
-    await expect(panel.getByTestId('subagent-companion:subagent:done').getByText('Модель: openai:gpt-test-deep',{exact:true})).toBeVisible();
-    await expect(panel.getByTestId('subagent-companion:subagent:done').getByTestId('child-token-usage')).toHaveText('Токены: ≥123 · Ответы модели: 2');
+    await expect(active.getByText('Модель: openai:gpt-test-fast',{exact:true})).toBeHidden();
+    await expect(active.getByText('Профиль: Ревьюер',{exact:true})).toBeHidden();
+    await expect(active.getByTestId('child-token-usage')).toBeHidden();
+    await expect(panel.getByTestId('subagent-companion:subagent:done').getByTestId('child-token-usage')).toBeHidden();
     await expect(panel.getByTestId('subagent-companion:subagent:failed').getByTestId('child-token-usage')).toHaveCount(0);
     await expect(panel.getByTestId('subagent-companion:subagent:failed').getByText(/^Модель:/)).toHaveCount(0);
     await expect(panel.getByText('Готово',{exact:true})).toBeVisible();
@@ -3746,6 +3753,9 @@ test('child task panel shows live outcomes and handles cancellation without losi
     }
     await activeDetails.press('Enter');
     await expect(active.locator('p').filter({hasText:'Проверить авторизацию'})).toBeVisible();
+    await expect(active.getByText('Модель: openai:gpt-test-fast',{exact:true})).toBeVisible();
+    await expect(active.getByText('Профиль: Ревьюер',{exact:true})).toBeVisible();
+    await expect(active.getByTestId('child-token-usage')).toHaveText('Токены: — · Ответы модели: 1');
     const header=await activeDetails.boundingBox(), action=await stop.boundingBox();
     assert.ok(Math.abs(header.y+header.height/2-action.y-action.height/2)<1,'expanded details must not move Stop out of the header');
     await activeDetails.press('Enter');
@@ -3769,6 +3779,8 @@ test('child task panel shows live outcomes and handles cancellation without losi
     await expect(composer).toHaveText('Черновик остаётся на месте');
     const done=panel.getByTestId('subagent-companion:subagent:done');
     await done.getByRole('button',{name:'Подробности задачи «Проверить тесты»',exact:true}).press('Enter');
+    await expect(done.getByText(/^Профиль:/)).toHaveCount(0);
+    await expect(done.getByTestId('child-token-usage')).toHaveText('Токены: ≥123 · Ответы модели: 2');
     await expect(done.getByText('Найдены две проверки',{exact:true})).toBeVisible();
     await expect(done.getByText(/Сверить граничные случаи/)).toBeVisible();
     await panel.getByTestId('subagent-companion:subagent:failed').getByRole('button',{name:'Подробности задачи «Проверить провайдера»',exact:true}).click();

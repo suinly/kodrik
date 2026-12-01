@@ -420,6 +420,7 @@ async fn interrupted_children_are_not_replayed_and_accept_explicit_followups() {
     manager
         .save(&Child {
             task: String::new(),
+            profile_name: None,
             id: id.clone(),
             status: Status::Running,
             result: None,
@@ -961,6 +962,7 @@ async fn failed_metadata_does_not_hide_an_unfinished_durable_run() {
     manager
         .save(&Child {
             task: String::new(),
+            profile_name: None,
             id: id.clone(),
             parent: parent.session.id().as_str().into(),
             generation: parent.session.generation().into(),
@@ -1008,6 +1010,7 @@ async fn lifecycle_ownership_protects_admitted_children_before_the_runner_starts
     manager
         .save(&Child {
             task: String::new(),
+            profile_name: None,
             id: id.clone(),
             parent: parent.session.id().as_str().into(),
             generation: parent.session.generation().into(),
@@ -1053,6 +1056,7 @@ async fn concurrent_managers_cannot_exceed_the_per_parent_session_limit() {
         manager
             .save(&Child {
                 task: String::new(),
+                profile_name: None,
                 id,
                 parent: parent.session.id().as_str().into(),
                 generation: parent.session.generation().into(),
@@ -1416,7 +1420,7 @@ async fn temporary_role_has_no_execution_deadline() {
         tools: vec![],
     };
     let child = manager
-        .spawn_configured(&parent, "one task".into(), None, Some(settings))
+        .spawn_configured(&parent, "one task".into(), None, Some(settings), None)
         .await
         .unwrap();
     let (prompt, messages) = observed(&mut seen).await;
@@ -1432,6 +1436,7 @@ async fn temporary_role_has_no_execution_deadline() {
         .await
         .unwrap();
     assert_eq!(child.status, Status::Completed, "{child:?}");
+    assert!(child.view().get("profile_name").is_none());
 }
 
 #[tokio::test]
@@ -1448,6 +1453,56 @@ async fn explicit_role_removes_unlisted_tools_from_dispatch_and_discovery() {
             .to_string()
             .contains("Unknown tool")
     );
+}
+
+#[tokio::test]
+async fn child_keeps_profile_name_after_profile_rename_and_deletion() {
+    let (_dir, manager, parent, _finished, _seen, gates) = setup().await;
+    let catalog = manager.profile_catalog(&parent).unwrap();
+    let mut settings = ProfileSettings {
+        name: "Original reviewer".into(),
+        instructions: "Review the task".into(),
+        model: None,
+        skills: vec![],
+        tools: vec![],
+    };
+    let profile_id = uuid::Uuid::new_v4().to_string();
+    manager
+        .store
+        .save_agent_profile(&profile_id, settings.clone(), &catalog)
+        .await
+        .unwrap();
+    let registry =
+        crate::agent::tools::subagents::register(ToolRegistry::default(), manager.clone());
+    let output = CURRENT_PARENT
+        .scope(
+            Some(parent.clone()),
+            registry.execute(
+                "spawn_agent",
+                serde_json::json!({
+                    "task":"review", "model":null, "profile_id":profile_id, "role":null
+                }),
+            ),
+        )
+        .await
+        .unwrap()
+        .output;
+    let id = output["id"].as_str().unwrap();
+    settings.name = "Renamed reviewer".into();
+    manager
+        .store
+        .save_agent_profile(&profile_id, settings, &catalog)
+        .await
+        .unwrap();
+    manager
+        .store
+        .delete_agent_profile(&profile_id)
+        .await
+        .unwrap();
+    gates.add_permits(1);
+    let child = manager.wait(&parent.session, id, 3000).await.unwrap();
+    assert_eq!(child.status, Status::Completed);
+    assert_eq!(child.view()["profile_name"], "Original reviewer");
 }
 
 #[tokio::test]

@@ -100,6 +100,8 @@ pub(crate) struct Child {
     pub error: Option<String>,
     #[serde(default)]
     pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_name: Option<String>,
     parent: String,
     generation: String,
     submission: String,
@@ -107,7 +109,11 @@ pub(crate) struct Child {
 
 impl Child {
     pub(crate) fn view(&self) -> serde_json::Value {
-        serde_json::json!({"id":self.id,"status":self.status,"result":self.result,"error":self.error})
+        let mut view = serde_json::json!({"id":self.id,"status":self.status,"result":self.result,"error":self.error});
+        if let Some(name) = &self.profile_name {
+            view["profile_name"] = serde_json::json!(name);
+        }
+        view
     }
 }
 
@@ -289,7 +295,7 @@ impl Subagents {
         task: String,
         model: Option<super::tools::model_selection::ModelTier>,
     ) -> anyhow::Result<Child> {
-        self.spawn_configured(parent, task, model, None).await
+        self.spawn_configured(parent, task, model, None, None).await
     }
 
     pub(crate) fn profile_choices(
@@ -323,6 +329,7 @@ impl Subagents {
         task: String,
         model: Option<super::tools::model_selection::ModelTier>,
         settings: Option<ProfileSettings>,
+        profile_name: Option<String>,
     ) -> anyhow::Result<Child> {
         parent.active()?;
         validate_message(&task)?;
@@ -371,6 +378,7 @@ impl Subagents {
             result: None,
             error: None,
             task: task.clone(),
+            profile_name,
         };
         let (child, _) = self.admit(child, Some(session), task).await?;
         self.start(&mut active, parent, child.clone(), ownership);

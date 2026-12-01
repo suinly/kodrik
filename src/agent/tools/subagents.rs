@@ -172,6 +172,7 @@ impl Tool for SubagentTool {
                     args.role.is_none() || args.profile_id.is_none(),
                     "Choose a profile or a temporary role, not both"
                 );
+                let saved_profile = args.profile_id.is_some();
                 let settings = if let Some(id) = args.profile_id {
                     anyhow::ensure!(
                         personal(&parent.session) || id.starts_with("builtin-"),
@@ -189,6 +190,10 @@ impl Tool for SubagentTool {
                 } else {
                     args.role
                 };
+                let profile_name = settings
+                    .as_ref()
+                    .filter(|_| saved_profile)
+                    .map(|p| p.name.clone());
                 let settings = settings.unwrap_or_else(|| ProfileSettings {
                     name: "Task executor".into(),
                     instructions: String::new(),
@@ -197,7 +202,7 @@ impl Tool for SubagentTool {
                     tools: Vec::new(),
                 });
                 self.manager
-                    .spawn_configured(&parent, args.task, args.model, Some(settings))
+                    .spawn_configured(&parent, args.task, args.model, Some(settings), profile_name)
                     .await?
                     .view()
             }
