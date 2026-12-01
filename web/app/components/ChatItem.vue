@@ -39,7 +39,7 @@ function beginEdit() {
     :side="message.role === 'user' ? 'right' : 'left'"
     :variant="message.role === 'user' ? 'soft' : 'naked'"
     :ui="{actions:'gap-1 group-focus-within/message:opacity-100',container:hasActions?'[@media(pointer:coarse)]:pb-12':undefined,
-      root:message.role==='user'?undefined:searchRing,content:message.role==='user'?searchRing:undefined}"
+      root:message.role==='user'?undefined:searchRing,content:message.role==='user'?['reading-user-message',searchRing]:undefined}"
     class="message min-w-0" :class="{'search-match':searchSelected}">
     <template #content>
       <div class="min-w-0 space-y-3">

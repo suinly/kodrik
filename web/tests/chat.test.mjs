@@ -2780,8 +2780,8 @@ test('mobile safe areas and browser theme follow the screen and manual appearanc
         if(color!=='rgba(0, 0, 0, 0)') return color;
         element=element.parentElement;
       }
-    })).toBe('rgb(30, 30, 46)');
-    await expect(page.locator('[id$="-panel-chat"]')).toHaveCSS('background-color','rgb(35, 39, 58)');
+    })).toBe('rgb(25, 28, 43)');
+    await expect(page.locator('[id$="-panel-chat"]')).toHaveCSS('background-color','rgb(34, 38, 56)');
     await page.setViewportSize({width:390,height:844});
     await check('#23273a','rgb(35, 39, 58)');
     await page.goto(base);
@@ -4601,6 +4601,30 @@ test('English document chrome switches language without changing document titles
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('lang','ru');
     await expect(page.getByRole('button',{name:'Далее',exact:true})).toBeVisible();
+  } finally {await browser.close();}
+});
+
+test('mobile conversation shows its title without crowding navigation or composer',{timeout:30000},async()=>{
+  const {id}=await(await request('sessions',{})).json();
+  const title='A long conversation title that must not crowd the mobile controls';
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await signedPage(browser,{locale:'en-US',viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    await page.route(url=>url.pathname.endsWith(`/api/chat/sessions/${id}`),async route=>{
+      const response=await route.fetch();
+      await route.fulfill({response,json:{...await response.json(),title,title_default:false}});
+    });
+    await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
+    const heading=page.getByRole('heading',{name:title,exact:true});
+    const toggle=page.getByRole('button',{name:'Show conversations',exact:true});
+    await expect(heading).toBeVisible();
+    await expect(toggle).toBeInViewport();
+    await expect(page.getByTestId('chat-composer')).toBeInViewport();
+    const titleBox=await heading.boundingBox();
+    const toggleBox=await toggle.boundingBox();
+    assert.ok(titleBox.width>0 && titleBox.x>=toggleBox.x+toggleBox.width);
+    await toggle.click();
+    await expect(page.getByRole('navigation',{name:'Conversation history'})).toBeVisible();
   } finally {await browser.close();}
 });
 

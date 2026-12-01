@@ -670,7 +670,7 @@ onBeforeUnmount(()=>clearInterval(compactionTimer))
 
 <template>
   <section :aria-label="t('Разговор с Кодриком')" class="flex min-h-0 flex-1 flex-col" :class="{'sidebar-conversation':browserSidebar}">
-    <div v-if="searchOpen || search.trim()" class="mx-auto flex w-full max-w-3xl shrink-0 items-center gap-1 px-4 py-2 sm:px-6">
+    <div v-if="searchOpen || search.trim()" class="reading-column mx-auto flex w-full max-w-3xl shrink-0 items-center gap-1 px-4 py-2 sm:px-6">
       <UInput ref="searchInput" v-model="search" :aria-label="t('Поиск в диалоге')" :placeholder="t('Найти в диалоге…')" icon="i-lucide-search" size="sm" class="min-w-0 flex-1" @keydown.enter.prevent="showMatch(matchIndex+1)" @keydown.esc="closeSearch" />
       <template v-if="search.trim()">
         <span role="status" class="whitespace-nowrap text-xs text-muted tabular-nums">{{ matches.length ? `${matchIndex+1} / ${matches.length}` : t("Нет совпадений") }}</span>
@@ -682,10 +682,10 @@ onBeforeUnmount(()=>clearInterval(compactionTimer))
     <div class="conversation-layout" :class="{'conversation-layout-home':homeView,'conversation-layout-centered':home && !submitting}">
     <div class="relative flex min-h-0 flex-1 flex-col">
       <div ref="transcript" data-testid="chat-transcript" class="min-h-0 flex-1 overflow-y-auto overscroll-contain" :class="{'flex flex-col justify-end':home}" @scroll="trackScroll">
-        <div ref="transcriptContent" class="conversation-messages mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-6">
+        <div ref="transcriptContent" class="reading-column conversation-messages mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-6">
           <p v-if="loading" role="status" class="text-muted text-sm"> {{ t("Загружаю историю…") }} </p>
           <div v-if="!loading && !submitting && !snapshot?.messages.length && !queuedMessages.length && !snapshot?.command_approvals?.length" class="conversation-empty text-center space-y-3" :class="home ? 'pb-4' : 'py-12'">
-            <KodrikLogo v-if="home && !browserSidebar" class="mx-auto mb-5 h-10" />
+            <KodrikLogo v-if="home && !browserSidebar" class="reading-wordmark mx-auto mb-5 h-10" />
             <h1 class="text-2xl font-semibold text-highlighted">{{ home ? t('С чего начнём?') : t('Есть мысль?') }}</h1>
             <p class="text-muted">{{ home ? t('Задайте вопрос, поделитесь идеей или отправьте файл и фото — разберёмся вместе.') : t('Начните с вопроса, задачи, файла или фотографии.') }}</p>
           </div>
@@ -711,7 +711,7 @@ onBeforeUnmount(()=>clearInterval(compactionTimer))
         <UButton :label="t('К последнему сообщению')" icon="i-lucide-arrow-down" color="neutral" variant="outline" class="pointer-events-auto" @click="scrollToLatest" />
       </div>
     </div>
-    <div data-testid="chat-composer" class="mx-auto flex max-h-[75%] w-full max-w-3xl shrink-0 flex-col gap-2 px-3 py-2 sm:px-6" @dragover.prevent @drop.prevent.capture="drop" @paste.capture="paste">
+    <div data-testid="chat-composer" class="reading-column mx-auto flex max-h-[75%] w-full max-w-3xl shrink-0 flex-col gap-2 px-3 py-2 sm:px-6" @dragover.prevent @drop.prevent.capture="drop" @paste.capture="paste">
       <div v-if="problem || draftState.missingFiles.length || snapshot?.blocked_reason && snapshot.queued.length || attachmentsOpen || files.length || snapshot?.plan || snapshot?.subagents?.length || snapshot?.command_approvals?.length" class="min-h-0 space-y-3 overflow-y-auto overscroll-contain">
         <div v-if="problem" class="space-y-1">
           <p role="alert" class="text-sm text-error break-words">{{ t(problem) }}</p>
@@ -823,12 +823,9 @@ onBeforeUnmount(()=>clearInterval(compactionTimer))
 .chat-editor :deep(li[data-type='taskItem']) { display: flex; align-items: baseline; gap: 0.5rem; padding: 0; }
 .chat-editor :deep(li[data-type='taskItem'] > div) { flex: 1; }
 .conversation-layout { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.conversation-layout-home { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto minmax(0, 0fr); transition: grid-template-rows 280ms ease; }
+.conversation-layout-home { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto minmax(0, 0fr); }
 .conversation-layout-home > [data-testid='chat-composer'] { max-height: calc(var(--chat-viewport-height, 100dvh) * 0.75); }
 @media (min-width: 1024px) {
   .conversation-layout-centered { grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .conversation-layout-home { transition: none; }
 }
 </style>

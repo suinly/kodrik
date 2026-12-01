@@ -195,6 +195,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);listRevision++;navi
 const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))
 const chatUrl = new URL('app/chat', base).pathname
 const browserSidebar = new URLSearchParams(window.location.search).get('browser_sidebar')==='1'
+const readingRoom = computed(() => section.value === 'chat' && !browserSidebar)
 
 function notifySidebarLocation(url:URL) {
   if(browserSidebar && window.parent!==window && section.value==='chat') {
@@ -688,16 +689,16 @@ onMounted(() => {
   </DefineRail>
   <div aria-hidden="true" class="chat-screen-edge top-0 lg:hidden" :style="{backgroundColor}" />
   <div aria-hidden="true" class="chat-screen-edge bottom-0 lg:hidden" :style="{backgroundColor}" />
-  <UDashboardGroup unit="rem" class="chat-viewport bg-default" :class="{'browser-sidebar':browserSidebar}" :style="{backgroundColor:desktop?undefined:backgroundColor}"
+  <UDashboardGroup unit="rem" class="chat-viewport bg-default" :class="{'browser-sidebar':browserSidebar,'chat-reading-room':readingRoom}" :style="{backgroundColor:desktop?undefined:backgroundColor}"
     @touchstart.passive="startMenuSwipe" @touchmove="moveMenuSwipe" @touchend="endMenuSwipe" @touchcancel="endMenuSwipe">
-    <aside class="hidden h-full w-14 shrink-0 flex-col items-center border-r border-default bg-muted/40 py-3 lg:flex">
+    <aside class="reading-rail hidden h-full w-14 shrink-0 flex-col items-center border-r border-default bg-muted/40 py-3 lg:flex">
       <ReuseRail />
     </aside>
-    <UDashboardSidebar v-model:open="menu" :default-size="18" toggle-side="right" class="chat-sidebar"
+    <UDashboardSidebar v-model:open="menu" :default-size="18" toggle-side="right" class="chat-sidebar" :class="{'reading-sidebar':readingRoom}"
       :menu="{content:{onCloseAutoFocus:sidebarCloseFocus}}"
-      :toggle="{size:'sm',class:'sidebar-action'}" :ui="{root:'min-h-0',header:'h-auto min-h-(--ui-header-height) gap-0.5 py-2 sm:px-4',toggle:'ms-0',body:'gap-3 overflow-hidden py-4 sm:px-4',content:'chat-sidebar chat-viewport w-[calc(100%-48px)] max-w-96 sm:max-w-96 ps-14! bg-default',overlay:'bg-black/40'}">
+      :toggle="{size:'sm',class:'sidebar-action'}" :ui="{root:'min-h-0',header:'h-auto min-h-(--ui-header-height) gap-0.5 py-2 sm:px-4',toggle:'ms-0',body:'gap-3 overflow-hidden py-4 sm:px-4',content:['chat-sidebar chat-viewport w-[calc(100%-48px)] max-w-96 sm:max-w-96 ps-14! bg-default',readingRoom?'chat-reading-room reading-sidebar':undefined],overlay:'bg-black/40'}">
       <template #header>
-        <aside class="absolute top-[max(12px,env(safe-area-inset-top))] bottom-[max(12px,env(safe-area-inset-bottom))] left-0 flex w-14 flex-col items-center border-r border-default bg-muted/40 py-3 lg:hidden"><ReuseRail /></aside>
+        <aside class="reading-rail absolute top-[max(12px,env(safe-area-inset-top))] bottom-[max(12px,env(safe-area-inset-bottom))] left-0 flex w-14 flex-col items-center border-r border-default bg-muted/40 py-3 lg:hidden"><ReuseRail /></aside>
         <UButton :to="chatUrl" external target="_self" aria-label="kodrik" variant="link" size="xl" class="sidebar-logo min-w-0 flex-1 justify-start px-0"><KodrikLogo class="w-[calc(1.5rem*26/7)] max-w-full" /></UButton>
         <div class="sidebar-header-actions ml-auto flex shrink-0 items-center gap-1" />
       </template>
@@ -712,7 +713,7 @@ onMounted(() => {
             <UTabs v-model="webhookTab" :items="webhookViews" :content="false" color="neutral" size="sm"
               :ui="{list:'p-0.5',trigger:'h-7 flex-1 px-2 py-0',indicator:'inset-y-0.5'}" class="w-full" />
           </template>
-          <UButton v-if="!showEvents" :label="t('Новый диалог')" icon="i-lucide-plus" color="neutral" variant="soft" size="lg" block :loading="creating" @click="newDraft()" />
+          <UButton v-if="!showEvents" :label="t('Новый диалог')" icon="i-lucide-plus" :color="readingRoom?'primary':'neutral'" :variant="readingRoom?'solid':'soft'" size="lg" block class="reading-new" :loading="creating" @click="newDraft()" />
       </SidebarSearch>
       <SidebarSearch v-else-if="section==='wakeups'" v-model="wakeupSearch" :title="sectionTitle" :label="t('Поиск пробуждений')" :placeholder="t('Поиск пробуждений…')" />
       <SidebarSearch v-else-if="section==='webhooks' && webhooks.allowed" v-model="webhookSearch" :title="sectionTitle" :label="t('Поиск вебхуков')" :placeholder="t('Поиск вебхуков…')">
@@ -724,7 +725,7 @@ onMounted(() => {
       </SidebarSearch>
       <template v-if="section==='chat' || showEvents">
       <p v-if="markReadError" role="alert" class="text-sm text-error">{{ markReadError }}</p>
-      <nav :aria-label="t(showEvents?'История событий':'История диалогов')" class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" @scroll.passive="scrollSessions">
+      <nav :aria-label="t(showEvents?'История событий':'История диалогов')" class="reading-history flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" @scroll.passive="scrollSessions">
         <div v-for="session in visibleSessions" :key="session.root_id ?? session.id" :class="{'sidebar-child':session.nested}" :data-parent-id="session.parent_id ?? undefined" class="sidebar-row relative flex shrink-0 items-center">
         <UButton
           :aria-label="conversationTitle(session)" :title="conversationTitle(session)" :data-conversation-id="session.id" color="neutral"
@@ -810,22 +811,22 @@ onMounted(() => {
       </div>
     </UDashboardSidebar>
 
-    <UDashboardPanel id="chat" class="bg-default dark:[--ui-bg:#23273a]" :ui="{root:'min-h-0',body:'min-h-0 p-0 sm:p-0 overflow-hidden'}">
+    <UDashboardPanel id="chat" class="reading-panel bg-default dark:[--ui-bg:#23273a]" :ui="{root:'min-h-0',body:'min-h-0 p-0 sm:p-0 overflow-hidden'}">
       <template #header>
-        <UDashboardNavbar as="header" :title="browserSidebar && viewingConversation ? undefined : mainTitle" :class="{'browser-sidebar-navbar':browserSidebar}"
+        <UDashboardNavbar as="header" :title="browserSidebar && viewingConversation ? undefined : mainTitle" :class="{'browser-sidebar-navbar':browserSidebar,'reading-navbar':section==='chat' && !browserSidebar}"
           :ui="browserSidebar ? {root:'h-12 min-h-12 flex-nowrap gap-1 px-3',left:'min-w-0 flex-none',right:'min-w-0 flex-1 justify-end gap-1'} : undefined">
           <template #left>
             <div v-if="section==='pages' && selectedPage" class="flex min-w-0 items-center gap-1.5">
               <UButton icon="i-lucide-arrow-left" :aria-label="t('Вернуться в диалог')" :title="t('Вернуться в диалог')" color="neutral" variant="ghost" @click="closePage" />
               <h1 class="min-w-0 truncate font-semibold text-highlighted">{{ selectedPage.title }}</h1>
             </div>
-            <div v-else-if="viewingConversation && !browserSidebar" class="conversation-heading min-w-0 items-center gap-1.5" :class="browserSidebar ? 'flex flex-1' : 'hidden sm:flex'">
+            <div v-else-if="viewingConversation && !browserSidebar" class="conversation-heading min-w-0 items-center gap-1.5" :class="section==='chat' && selected ? 'flex flex-1' : 'hidden sm:flex'">
               <div class="min-w-0 flex-1 sm:flex sm:items-center sm:gap-1.5">
               <h1 class="min-w-0 truncate font-semibold text-highlighted">
                 <UChatShimmer v-if="selected?.title_pending" :text="selected.title" data-testid="navbar-title-shimmer" :aria-label="t('Создаю название диалога')" class="truncate motion-reduce:animate-none" />
                 <span v-else>{{ selected ? conversationTitle(selected) : t("Кодрик") }}</span>
               </h1>
-              <UBadge v-if="selected?.webhook" icon="i-lucide-webhook" color="neutral" variant="subtle" :title="t('Вебхук: {0}', selected.webhook.name)" class="mt-0.5 max-w-full sm:mt-0 sm:max-w-64 sm:shrink-0">
+              <UBadge v-if="selected?.webhook" icon="i-lucide-webhook" color="neutral" variant="subtle" :title="t('Вебхук: {0}', selected.webhook.name)" class="conversation-origin mt-0.5 max-w-full sm:mt-0 sm:max-w-64 sm:shrink-0">
                 <span class="truncate">{{ t('Вебхук: {0}', selected.webhook.name) }}</span>
               </UBadge>
               </div>

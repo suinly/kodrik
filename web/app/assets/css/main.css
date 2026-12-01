@@ -1,3 +1,5 @@
+/* Hallmark · v2.0.0 · redesign: full · shape: app screen · brand: Kodrik/Medeo · signature: one reading column */
+/* Critique: the sidebar, transcript and input used nearly the same surface; separate them without boxing in the answers. */
 @import "tailwindcss";
 @import "@nuxt/ui";
 
@@ -101,6 +103,85 @@
 }
 
 .dark:has(.home-page) { --ui-bg: #23273a; }
+
+:root {
+  --chat-paper: #fafbfe;
+  --chat-navigation: #e9edf4;
+  --chat-field: #ffffff;
+  --chat-user: #e9effb;
+  --chat-line: #d6deeb;
+  --chat-selection: #dce5f4;
+  --chat-action: #174fc1;
+  --chat-action-text: #ffffff;
+  --chat-paper-dark: #222638;
+  --chat-navigation-dark: #191c2b;
+  --chat-field-dark: #292e42;
+  --chat-user-dark: #313a52;
+  --chat-line-dark: #424b63;
+  --chat-selection-dark: #303951;
+  --chat-action-dark: #89b4fa;
+  --chat-measure: 48rem;
+  --chat-gutter: clamp(0.875rem, 3vw, 2rem);
+}
+:root.dark {
+  --chat-paper: var(--chat-paper-dark);
+  --chat-navigation: var(--chat-navigation-dark);
+  --chat-field: var(--chat-field-dark);
+  --chat-user: var(--chat-user-dark);
+  --chat-line: var(--chat-line-dark);
+  --chat-selection: var(--chat-selection-dark);
+  --chat-action: var(--chat-action-dark);
+  --chat-action-text: var(--chat-navigation-dark);
+}
+.chat-reading-room :is(.reading-rail, .reading-sidebar) { background: var(--chat-navigation); }
+.reading-sidebar[data-slot='content'] > [data-slot='body'] { background: var(--chat-navigation); }
+.reading-sidebar .reading-new {
+  justify-content: flex-start;
+  --ui-primary: var(--chat-action);
+  --ui-bg: var(--chat-action-text);
+}
+.reading-sidebar .reading-new:focus-visible { outline: 2px solid var(--chat-action); outline-offset: 2px; }
+.reading-sidebar .reading-history [aria-current='page'] {
+  background: var(--chat-selection);
+  box-shadow: inset 0.1875rem 0 var(--ui-primary);
+  font-weight: 650;
+}
+.reading-sidebar .reading-history .sidebar-row:not(:hover, :focus-within) .sidebar-item-with-actions {
+  padding-inline-end: 0.75rem;
+}
+@media (pointer: coarse) {
+  .reading-sidebar .reading-history .sidebar-row:not(:hover, :focus-within) .sidebar-item-with-actions { padding-inline-end: 3.25rem; }
+}
+.chat-reading-room > .reading-panel { background: var(--chat-paper); }
+.reading-navbar [data-slot='left'] { min-width: 0; flex: 1 1 0%; }
+.reading-navbar [data-slot='right'] { flex-shrink: 0; }
+.reading-navbar .conversation-heading h1 { min-width: 0; overflow-wrap: break-word; font-size: 1.125rem; line-height: 1.5; }
+@media (max-width: 639px) {
+  .reading-navbar .conversation-heading h1 { font-size: 0.9375rem; }
+  .reading-navbar [data-testid='token-usage'] > span:not(:first-child) { display: none; }
+  .reading-navbar .conversation-rename,
+  .reading-navbar .conversation-heading .conversation-origin { display: none; }
+}
+.chat-reading-room .reading-column {
+  max-inline-size: var(--chat-measure);
+  padding-inline: var(--chat-gutter);
+}
+.chat-reading-room .conversation-empty { text-align: start; }
+.chat-reading-room .conversation-empty .reading-wordmark { margin-inline: 0; }
+.chat-reading-room .conversation-empty h1 { font-size: clamp(1.5rem, 3vw, 1.875rem); }
+.chat-reading-room .chat-prompt {
+  background: var(--chat-field);
+  border: 1px solid var(--chat-line);
+  border-radius: 0.875rem;
+  padding: 0.625rem 0.75rem;
+  --tw-ring-shadow: 0 0 transparent;
+}
+.chat-reading-room .chat-editor [contenteditable]:focus-visible { outline: none; }
+.chat-reading-room .chat-prompt:has(.chat-editor [contenteditable]:focus-visible) {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+}
+.chat-reading-room .reading-user-message { background: var(--chat-user); }
 
 html, body, #__nuxt { height: 100%; }
 html:has(.chat-viewport) { overflow: hidden; overscroll-behavior-y: none; }
