@@ -22,34 +22,68 @@ impl std::fmt::Display for WebhookError {
 }
 impl std::error::Error for WebhookError {}
 
+const WEBHOOKS: &str = "CREATE TABLE IF NOT EXISTS webhooks (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL,
+    token_hash TEXT NOT NULL, enabled INTEGER NOT NULL, created_at TEXT NOT NULL,
+    command_audit_mode TEXT NOT NULL DEFAULT 'review' CHECK(command_audit_mode IN ('trusted','review','ask','read_only')));";
+const RECEIPTS: &str = "CREATE TABLE IF NOT EXISTS webhook_receipts (
+    webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+    request_key TEXT NOT NULL, body_hash TEXT NOT NULL,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    accepted_at TEXT NOT NULL,
+    PRIMARY KEY(webhook_id,request_key));";
+const RECEIPT_INDEXES: &str = "CREATE INDEX IF NOT EXISTS webhook_receipts_time ON webhook_receipts(webhook_id,accepted_at);
+    CREATE INDEX IF NOT EXISTS webhook_receipts_session ON webhook_receipts(webhook_id,session_id,accepted_at);";
+
 pub(crate) async fn init(store: &SqliteSessionStore) -> anyhow::Result<()> {
-    store.with_connection(|db| {
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS webhooks (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL,
-            token_hash TEXT NOT NULL, enabled INTEGER NOT NULL, created_at TEXT NOT NULL,
-            command_audit_mode TEXT NOT NULL DEFAULT 'review' CHECK(command_audit_mode IN ('trusted','review','ask')));
-            CREATE TABLE IF NOT EXISTS webhook_receipts (
-            webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
-            request_key TEXT NOT NULL, body_hash TEXT NOT NULL,
-            session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-            accepted_at TEXT NOT NULL,
-            PRIMARY KEY(webhook_id,request_key));
-            CREATE INDEX IF NOT EXISTS webhook_receipts_time ON webhook_receipts(webhook_id,accepted_at);
-            CREATE INDEX IF NOT EXISTS webhook_receipts_session ON webhook_receipts(webhook_id,session_id,accepted_at);")?;
-        upgrade_audit_mode(&tx)?;
-        tx.commit()?;
-        Ok(())
-    }).await
+    store
+        .with_connection(|db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(WEBHOOKS)?;
+            upgrade_audit_mode(&tx)?;
+            tx.execute_batch(RECEIPTS)?;
+            tx.execute_batch(RECEIPT_INDEXES)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
 }
 
 pub(crate) fn upgrade_audit_mode(db: &rusqlite::Connection) -> anyhow::Result<()> {
+    let schema: String = db.query_row(
+        "SELECT sql FROM sqlite_master WHERE name='webhooks' AND type='table'",
+        [],
+        |row| row.get(0),
+    )?;
+    if schema.contains("'read_only'") {
+        return Ok(());
+    }
     let has_mode: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('webhooks') WHERE name='command_audit_mode')",
         [], |row| row.get(0),
     )?;
     if !has_mode {
-        db.execute_batch("ALTER TABLE webhooks ADD COLUMN command_audit_mode TEXT NOT NULL DEFAULT 'review' CHECK(command_audit_mode IN ('trusted','review','ask'))")?;
+        db.execute_batch("ALTER TABLE webhooks ADD COLUMN command_audit_mode TEXT NOT NULL DEFAULT 'review' CHECK(command_audit_mode IN ('trusted','review','ask','read_only'))")?;
+    } else {
+        let has_receipts: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='webhook_receipts' AND type='table')",
+            [], |row| row.get(0),
+        )?;
+        // Renaming the parent updates the existing FK. Copy and drop the child before
+        // dropping that parent so SQLite's cascading delete cannot erase receipts.
+        db.execute_batch("ALTER TABLE webhooks RENAME TO old_webhooks;")?;
+        db.execute_batch(WEBHOOKS)?;
+        db.execute_batch("INSERT INTO webhooks SELECT * FROM old_webhooks;")?;
+        if has_receipts {
+            db.execute_batch("ALTER TABLE webhook_receipts RENAME TO old_webhook_receipts;")?;
+            db.execute_batch(RECEIPTS)?;
+            db.execute_batch(
+                "INSERT INTO webhook_receipts SELECT * FROM old_webhook_receipts;
+                DROP TABLE old_webhook_receipts;",
+            )?;
+            db.execute_batch(RECEIPT_INDEXES)?;
+        }
+        db.execute_batch("DROP TABLE old_webhooks;")?;
     }
     Ok(())
 }

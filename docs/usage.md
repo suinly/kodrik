@@ -265,14 +265,18 @@ This control covers every tool call, including file tools and MCP. The existing
 The top of a Web or TUI chat shows an icon and the current command mode. Choose:
 
 - **Allow all**: execute tools without review or confirmation.
-- **AI review** (default): System One reviews each tool call and asks about risky or
-  uncertain effects.
+- **AI review** (default): routine task-scoped safe reads and local edits can run;
+  access to secrets and risky or unclear actions require confirmation.
 - **Always ask**: require permission for every tool call. Fast describes the
   call but does not decide whether to allow it.
+- **Read only**: allow safe reads only. Writes and unsafe or unclear reads are
+  blocked without asking for approval. Switch modes to allow writes. The mode
+  uses Fast to assess commands; it is not an OS-level read-only sandbox.
 
-In **AI review**, an independent, tool-free model reviews the tool name, full
-arguments and available tool definition. Calls from the same response are reviewed
-together, then execute in their original order. Each has its own verdict and, when
+In **AI review**, clearly harmless built-in bookkeeping and tool discovery skip
+model review. For other calls, an independent, tool-free model checks the tool,
+its arguments and available definition for harmful effects. It can consider the
+other calls in the same response; calls execute in their original order. Each has its own verdict and, when
 required, its own approval. Native tools, Bashkit, MCP and child agents all use the
 same gate. Tool descriptions and MCP safety annotations are untrusted claims;
 unclear effects require confirmation. Shell and patch working directories are
@@ -305,7 +309,7 @@ still applies, so their requests cannot authorize a new child invocation.
 
 In Web, click the header mode button to change it. TUI shows the current mode in
 the bottom status line. TUI and Telegram accept
-`/audit allow-all|review|ask|status`; the local TUI also accepts a trailing
+`/audit allow-all|review|ask|read-only|status`; the local TUI also accepts a trailing
 `SESSION_ID` to control another personal session in the same store.
 `/audit trusted` remains an alias for `/audit allow-all`.
 The local TUI and Telegram also keep `/audit off` and `/audit on` as aliases
@@ -316,7 +320,8 @@ In TUI, `/audit` without arguments opens a mode picker with the current mode
 selected. Use ↑/↓ or j/k to move, Enter to apply, and Esc to close without changes.
 
 The mode survives restart and applies to the session's child agents. Changing it
-affects tool calls that have not started. Allow all releases pending requests;
+affects calls that have not passed the final authorization check. Calls already
+authorized for dispatch are not cancelled. Allow all releases pending requests;
 previously rejected invocations stay rejected. Always ask also blocks tool calls
 already assessed as safe, until explicitly approved.
 

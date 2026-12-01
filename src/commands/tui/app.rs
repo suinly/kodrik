@@ -184,8 +184,8 @@ impl App {
             (
                 "/audit",
                 self.language.pick(
-                    "Choose tool mode: /audit [allow-all|review|ask|status] [SESSION_ID]",
-                    "Выбор режима: /audit [allow-all|review|ask|status] [SESSION_ID]",
+                    "Choose tool mode: /audit [allow-all|review|ask|read-only|status] [SESSION_ID]",
+                    "Выбор режима: /audit [allow-all|review|ask|read-only|status] [SESSION_ID]",
                 ),
             ),
         ];

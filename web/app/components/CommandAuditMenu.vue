@@ -6,8 +6,9 @@ const props=defineProps<{mode:CommandAuditMode;disabled?:boolean;loading?:boolea
 const emit=defineEmits<{select:[mode:CommandAuditMode]}>()
 const commandAuditModes = [
   {value:'trusted',label:'Разрешать всё',icon:'i-lucide-shield-off',description:'Инструменты выполняются без проверки и подтверждения.'},
-  {value:'review',label:'Проверка ИИ',icon:'i-lucide-shield-check',description:'ИИ проверяет все инструменты, включая MCP, и запрашивает разрешение для рискованных или неясных действий.'},
+  {value:'review',label:'Проверка ИИ',icon:'i-lucide-shield-check',description:'Разрешено безопасное чтение и обычные локальные правки в рамках задачи. Доступ к секретам и рискованные или неясные действия требуют подтверждения.'},
   {value:'ask',label:'Спрашивать всегда',icon:'i-lucide-hand',description:'Каждый вызов инструмента требует вашего разрешения. ИИ только описывает действие.'},
+  {value:'read_only',label:'Только чтение',icon:'i-lucide-lock',description:'Разрешено только безопасное чтение. Запись и рискованные или неясные чтения блокируются без запроса подтверждения. Для записи смените режим.'},
 ] as const
 const current=computed(()=>commandAuditModes.find(item=>item.value===props.mode) ?? commandAuditModes[1])
 const items=computed(()=>commandAuditModes.map(item=>({

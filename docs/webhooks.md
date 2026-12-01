@@ -40,9 +40,11 @@ its endpoint. Already accepted tasks and their conversations are preserved.
 Each webhook has its own **Webhook tool audit** setting:
 
 - `trusted` — **Allow all**: tools run without audit or confirmation.
-- `review` — **AI review**: tools, including MCP calls, are reviewed; risky or
-  unclear actions require approval.
+- `review` — **AI review**: routine task-scoped safe reads and local edits can run;
+  access to secrets and risky or unclear actions require approval.
 - `ask` — **Always ask**: every tool call requires approval, without AI review.
+- `read_only` — **Read only**: only safe reads can run. Writes and unsafe or unclear
+  reads are blocked without approval prompts. Choose another mode to allow writes.
 
 New webhooks default to `review`, independently of the profile's new-conversation
 setting. Existing webhook records are upgraded to `review`. The selected mode is
@@ -103,7 +105,7 @@ intended sender. The webhook record still stores only its SHA-256 hash.
 
 The owner HTTP management API exposes `command_audit_mode` in creation and list
 responses and accepts it on `POST /api/webhooks` and `PATCH /api/webhooks/ID`.
-Only `trusted`, `review` and `ask` are valid. HTTP updates still supply the name
+Only `trusted`, `review`, `ask` and `read_only` are valid. HTTP updates still supply the name
 and instruction; omitted or null mode preserves the saved setting. Omitted/null
 mode at creation defaults to `review`.
 

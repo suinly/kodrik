@@ -167,10 +167,11 @@ pub(super) fn audit_mode(
 ) -> anyhow::Result<crate::agent::command_audit::CommandAuditMode> {
     let parts = input.split_whitespace().collect::<Vec<_>>();
     let ["/audit", mode] = parts.as_slice() else {
-        anyhow::bail!("Use /audit allow-all|review|ask for the current server session");
+        anyhow::bail!("Use /audit allow-all|review|ask|read-only for the current server session");
     };
     match *mode {
         "allow-all" => Ok(crate::agent::command_audit::CommandAuditMode::Trusted),
+        "read-only" => Ok(crate::agent::command_audit::CommandAuditMode::ReadOnly),
         _ => mode.parse(),
     }
 }
@@ -728,17 +729,14 @@ impl Remote {
                 app.sessions = None;
                 app.view.clear_selection();
             }
-            "/audit status" => app.push_kodrik_message(
-                app.language
-                    .pick(
-                        &format!("Current server tool mode: {}", app.audit_mode.code()),
-                        &format!(
-                            "Текущий режим инструментов на сервере: {}",
-                            app.audit_mode.code()
-                        ),
-                    )
-                    .to_owned(),
-            ),
+            "/audit status" => app.push_kodrik_message(format!(
+                "{}: {}",
+                app.language.pick(
+                    "Current server tool mode",
+                    "Текущий режим инструментов на сервере"
+                ),
+                app.audit_mode.label(app.language),
+            )),
             "/sessions" => {
                 app.start_session_picker();
             }
@@ -882,8 +880,8 @@ impl Remote {
                 }
                 let mode = audit_mode(input).map_err(|_| {
                     anyhow::anyhow!(app.language.pick(
-                        "Use /audit allow-all|review|ask for the current server session",
-                        "Используйте /audit allow-all|review|ask для текущего диалога на сервере"
+                        "Use /audit allow-all|review|ask|read-only for the current server session",
+                        "Используйте /audit allow-all|review|ask|read-only для текущего диалога на сервере"
                     ))
                 })?;
                 self.chat

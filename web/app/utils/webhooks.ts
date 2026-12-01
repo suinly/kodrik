@@ -16,6 +16,7 @@ export function useWebhooks(active:Ref<boolean>) {
     {value:'trusted',label:t('Разрешать всё')},
     {value:'review',label:t('Проверка ИИ')},
     {value:'ask',label:t('Спрашивать всегда')},
+    {value:'read_only',label:t('Только чтение')},
   ])
   const current=computed(()=>hooks.value.find(hook=>hook.id===selected.value))
   const dateFormat=computed(()=>new Intl.DateTimeFormat(locale.value,{dateStyle:'short',timeStyle:'short'}))

@@ -822,6 +822,15 @@ impl Agent {
                     cp.save(session, RunPhase::NeedModel, None).await?;
                 }
                 let mut context = self.context.build(session);
+                if self.command_auditor.is_some() {
+                    let mode = super::command_audit::effective_mode(session, checkpoint.as_deref())
+                        .await?;
+                    context
+                        .instructions
+                        .to_mut()
+                        .push_str("\n\n## Current tool audit mode\n");
+                    context.instructions.to_mut().push_str(mode.guidance());
+                }
                 if browser_client_id.is_some() && !self.isolated() {
                     context
                         .instructions
@@ -1235,6 +1244,9 @@ impl Agent {
                                 None
                             };
                         let result = match permission {
+                            Permission::ReadOnlyBlocked => Err(anyhow::anyhow!(
+                                "Tool call blocked by Read only mode: it was not verified as a safe read. Do not retry or work around this restriction. If a change is needed, ask the user to switch modes."
+                            )),
                             Permission::Denied => Err(anyhow::anyhow!(
                                 "Tool call was not approved. Do not retry or work around the user's decision using another tool."
                             )),

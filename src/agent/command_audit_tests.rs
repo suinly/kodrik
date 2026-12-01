@@ -2243,3 +2243,309 @@ async fn real_children_use_the_parents_approval_channel() {
         assert_eq!(auditor.calls.load(Ordering::SeqCst), usize::from(!disabled));
     }
 }
+
+#[tokio::test]
+async fn read_only_mode_persists_for_profile_and_session() {
+    use crate::agent::session::SessionStore;
+    let mode: CommandAuditMode = "read_only".parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::open(dir.path().to_path_buf()).unwrap();
+    store.set_default_command_audit_mode(mode).await.unwrap();
+    let session = Session::new(SessionId::new("read-only"));
+    store.save(&session).await.unwrap();
+    assert_eq!(store.command_audit_mode("read-only").await.unwrap(), mode);
+    store
+        .set_command_audit_mode("read-only", CommandAuditMode::Review)
+        .await
+        .unwrap();
+    store
+        .set_command_audit_mode("read-only", mode)
+        .await
+        .unwrap();
+    assert_eq!(store.command_audit_mode("read-only").await.unwrap(), mode);
+}
+
+#[test]
+fn read_only_does_not_reuse_prior_permissions() {
+    let mode = CommandAuditMode::ReadOnly;
+    for previous in [
+        Decision::Safe,
+        Decision::Approved,
+        Decision::Pending,
+        Decision::Ask,
+    ] {
+        assert!(!mode.permits(Some(previous)));
+        assert!(mode.requires_audit(Some(previous)));
+    }
+    assert!(!mode.requires_audit(Some(Decision::Denied)));
+    assert!(!mode.permits(Some(Decision::Denied)));
+    assert!(mode.permits(Some(Decision::ReadOnlySafe)));
+    assert!(!mode.permits(Some(Decision::ReadOnlyBlocked)));
+    assert!(!CommandAuditMode::Ask.permits(Some(Decision::ReadOnlySafe)));
+}
+
+struct ReadOnlyAgentModel(String);
+
+#[async_trait::async_trait]
+impl LlmProvider for ReadOnlyAgentModel {
+    async fn generate(
+        &self,
+        context: &LlmContext<'_>,
+        _: &[&dyn Tool],
+        _: Option<&tokio::sync::mpsc::Sender<crate::agent::AgentEvent>>,
+    ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+        assert!(context.instructions.contains("Read only (read_only)"));
+        let output = if context
+            .messages
+            .iter()
+            .any(|m| matches!(m, Message::ToolResult(_)))
+        {
+            vec![Message::Assistant(AssistantMessage {
+                content: "done".into(),
+            })]
+        } else {
+            [
+                ("read", "cat SKILL.md"),
+                ("write", "echo change > modified"),
+                ("secret", "cat .env"),
+            ]
+            .into_iter()
+            .map(|(id, cmd)| {
+                Message::ToolCall(ToolCall {
+                    call_id: id.into(),
+                    name: "exec_command".into(),
+                    arguments: json!({"cmd":cmd,"workdir":self.0}),
+                })
+            })
+            .collect()
+        };
+        Ok((output, None))
+    }
+}
+
+struct ReadOnlyAuditor(bool);
+
+#[async_trait::async_trait]
+impl LlmProvider for ReadOnlyAuditor {
+    async fn generate(
+        &self,
+        context: &LlmContext<'_>,
+        _: &[&dyn Tool],
+        _: Option<&tokio::sync::mpsc::Sender<crate::agent::AgentEvent>>,
+    ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+        let [Message::User(user)] = &*context.messages else {
+            panic!("expected review input")
+        };
+        let input: Value = serde_json::from_str(&user.content).unwrap();
+        assert_eq!(input["ids"], json!(["read", "write"]));
+        assert!(input["criteria"].get("blocked").is_some());
+        assert!(
+            input["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("non-sensitive reads")
+        );
+        Ok((
+            vec![Message::Assistant(AssistantMessage {
+                content: if self.0 {
+                    "malformed".into()
+                } else {
+                    r#"{"choices":[{"id":"read","choice":"safe"},{"id":"write","choice":"blocked"}]}"#.into()
+                },
+            })],
+            None,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn read_only_runs_verified_reads_and_blocks_writes_without_asking() {
+    for malformed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "sample-skill-contents").unwrap();
+        std::fs::write(dir.path().join(".env"), "sample-secret-contents").unwrap();
+        let store = SqliteSessionStore::open(dir.path().join("sessions")).unwrap();
+        store
+            .set_default_command_audit_mode(CommandAuditMode::ReadOnly)
+            .await
+            .unwrap();
+        let agent = Agent::new(
+            Arc::new(ReadOnlyAgentModel(dir.path().display().to_string())),
+            ToolRegistry::default().register(Arc::new(ExecCommandTool)),
+            ContextBuilder::new("test"),
+        )
+        .with_command_auditor(SystemOne::new(Arc::new(ReadOnlyAuditor(malformed))));
+        let mut session = Session::new(SessionId::new("read-only-test"));
+        let mut cp = Checkpoint::new(&store, session.id(), &session);
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            agent.run_durable(
+                &mut session,
+                UserMessage {
+                    browser_client_id: None,
+                    browser_context: None,
+                    content: "Inspect the skill".into(),
+                    files: vec![],
+                    images: vec![],
+                },
+                None,
+                None,
+                Some(&mut cp),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(answer.content, "done");
+        let results = serde_json::to_string(
+            &session
+                .messages()
+                .iter()
+                .filter(|m| matches!(m, Message::ToolResult(_)))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(results.contains("sample-skill-contents"), !malformed);
+        assert!(!results.contains("sample-secret-contents"));
+        assert!(results.contains("blocked by Read only mode"));
+        assert!(!dir.path().join("modified").exists());
+        assert!(
+            store
+                .pending_command_approvals(session.id().as_str())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn ai_review_requires_approval_to_read_dotenv_even_without_the_model() {
+    let calls = [ToolCall {
+        call_id: "secret".into(),
+        name: "exec_command".into(),
+        arguments: json!({"cmd":"cat '.env.local'"}),
+    }];
+    let (result, _) = review(
+        &SystemOne::new(Arc::new(Unavailable(false))),
+        &Session::new(SessionId::new("test")),
+        &calls,
+        false,
+        &[],
+        CommandAuditMode::Review,
+    )
+    .await;
+    assert_eq!(result[0].1, "disclosure");
+}
+
+#[tokio::test]
+async fn entering_and_leaving_read_only_preserves_pending_and_approved_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::open(dir.path().join("sessions")).unwrap();
+    let mut session = Session::new(SessionId::new("read-only-transition"));
+    let calls: Vec<_> = ["pending", "approved"]
+        .into_iter()
+        .map(|id| ToolCall {
+            call_id: id.into(),
+            name: "exec_command".into(),
+            arguments: json!({"cmd":"example"}),
+        })
+        .collect();
+    for call in &calls {
+        session.push(Message::ToolCall(call.clone()));
+    }
+    let mut cp = Checkpoint::new(&store, session.id(), &session);
+    cp.record.pending_calls = calls.clone();
+    cp.save(
+        &session,
+        RunPhase::NeedTool {
+            call_id: "pending".into(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let id = session.id().as_str();
+    let verdicts: Vec<_> = calls
+        .iter()
+        .cloned()
+        .map(|call| (call, "destructive".into()))
+        .collect();
+    store
+        .record_command_audits(&cp.record, &verdicts)
+        .await
+        .unwrap();
+    let original = store.pending_command_approvals(id).await.unwrap();
+    let approved = original
+        .iter()
+        .find(|approval| approval.call_id == "approved")
+        .unwrap();
+    store
+        .decide_command_approval(id, &approved.id, true)
+        .await
+        .unwrap();
+    store
+        .set_command_audit_mode(id, CommandAuditMode::ReadOnly)
+        .await
+        .unwrap();
+    let readonly: Vec<_> = calls
+        .iter()
+        .cloned()
+        .map(|call| (call, "read_only_blocked".into()))
+        .collect();
+    store
+        .record_command_audits(&cp.record, &readonly)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .pending_command_approvals(id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for call in &calls {
+        assert_eq!(
+            store
+                .command_decision_for_mode(&cp.record.id, call, CommandAuditMode::ReadOnly)
+                .await
+                .unwrap(),
+            Some(Decision::ReadOnlyBlocked)
+        );
+    }
+    store
+        .set_command_audit_mode(id, CommandAuditMode::Review)
+        .await
+        .unwrap();
+    let stale: Vec<_> = calls
+        .iter()
+        .cloned()
+        .map(|call| (call, "read_only_safe".into()))
+        .collect();
+    store
+        .record_described_command_audits(
+            &cp.record,
+            &stale,
+            HashMap::new(),
+            CommandAuditMode::ReadOnly,
+        )
+        .await
+        .unwrap();
+    let pending = store.pending_command_approvals(id).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].id,
+        original
+            .iter()
+            .find(|approval| approval.call_id == "pending")
+            .unwrap()
+            .id
+    );
+    assert_eq!(
+        store
+            .command_decision(&cp.record.id, &calls[1])
+            .await
+            .unwrap(),
+        Some(Decision::Approved)
+    );
+}

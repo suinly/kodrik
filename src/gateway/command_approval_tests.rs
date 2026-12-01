@@ -773,6 +773,24 @@ async fn telegram_audit_commands_toggle_only_the_private_active_session_without_
         );
         assert!(!sent.last().unwrap().1.contains("Command checks"));
     }
+    assert!(
+        gateway
+            .handle_session_command(&command("/audit read-only"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .command_audit_mode(session.as_str())
+            .await
+            .unwrap()
+            .code(),
+        "read_only"
+    );
+    let sent = sent.lock().unwrap();
+    let reply = &sent.last().unwrap().1;
+    assert!(reply.starts_with("◈ Режим инструментов диалога: Только чтение."));
+    assert!(reply.contains("/audit read-only — Только чтение"));
 }
 
 #[tokio::test]

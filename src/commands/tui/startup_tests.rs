@@ -123,6 +123,9 @@ async fn terminal_recovery_fixture() {
         return;
     }
     let mut session = Session::new(id.clone());
+    if case == "audit-during-recovery" {
+        session = Session::new(SessionId::new("recovering-session"));
+    }
     session.initialize_system_prompt("test");
     for index in 0..30 {
         session.push(Message::Assistant(crate::agent::AssistantMessage {
@@ -147,6 +150,10 @@ async fn terminal_recovery_fixture() {
     ) {
         store.save(&session).await.unwrap();
     } else {
+        if case == "audit-during-recovery" {
+            store.save(&session).await.unwrap();
+            store.select(&id, session.id()).await.unwrap();
+        }
         let mut checkpoint = Checkpoint::new(&store, &id, &session);
         checkpoint.record.isolated = Some(false);
         checkpoint
@@ -174,6 +181,9 @@ async fn terminal_recovery_fixture() {
     };
     let agent = Agent::new(model, ToolRegistry::default(), ContextBuilder::new("test"));
     let runner = Arc::new(AgentRunner::new(Arc::new(agent), Arc::new(store.clone())));
+    if case == "audit-during-recovery" {
+        runner.prepare_session(&id).await.unwrap();
+    }
     if case == "queued-before-scan" {
         let scan = store.execution_lock("recovery", "scan").await.unwrap();
         let release = directory.join("release-scan");
@@ -210,7 +220,7 @@ async fn terminal_recovery_fixture() {
             "stopped recovery must not leave runnable queued input"
         );
     }
-    let session = store.load(&id).await.unwrap().unwrap();
+    let session = store.load(session.id()).await.unwrap().unwrap();
     if case == "herdr" {
         let active = store.active_id(&id).await.unwrap();
         assert_ne!(active, id);
@@ -823,6 +833,27 @@ fn recovery_remains_interactive() {
     terminal.wait_for(b"test result: ok", 0);
     assert!(directory.path().join("model-started").exists());
     assert!(directory.path().join("clean-exit").exists());
+}
+
+#[test]
+fn audit_picker_does_not_block_cancelling_recovery_with_an_active_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut terminal = PrivateTerminal::start_case(directory.path(), "audit-during-recovery");
+    terminal.wait_for(b"Recovering session", 0);
+    wait_for_model(directory.path());
+    terminal.send(b"/audit\r");
+    terminal.wait_for(b"Command review mode", 0);
+    terminal.send(b"jj\r");
+    terminal.wait_for(b"Wait for the current run to finish", 0);
+    terminal.send(b"\x1b[27u");
+    terminal.wait_for(b"Stopped", 0);
+    let since = terminal.output.len();
+    terminal.send(b"/audit\r");
+    terminal.wait_for(b"Command review mode", since);
+    terminal.send(b"jj\r");
+    terminal.wait_for("▪ Read only".as_bytes(), 0);
+    terminal.send(b"\x03");
+    terminal.wait_for(b"test result: ok", 0);
 }
 
 fn wait_for_model(directory: &Path) {

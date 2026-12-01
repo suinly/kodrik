@@ -228,7 +228,7 @@ async fn webhook_audit_mode_defaults_validates_and_persists_across_api_and_tool(
     let hook = f.create().await;
     assert_eq!(hook["command_audit_mode"], "review");
     let id = hook["id"].as_str().unwrap();
-    for mode in ["trusted", "ask", "review"] {
+    for mode in ["trusted", "ask", "read_only", "review"] {
         let changed = f
             .tool()
             .execute(json!({"action":"update","id":id,"command_audit_mode":mode}))
@@ -1725,4 +1725,30 @@ async fn webhook_receipt_prevents_reexecution_after_owner_deletes_conversation()
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_ne!(fresh["conversation_id"], first["conversation_id"]);
     f.idle(fresh["conversation_id"].as_str().unwrap()).await;
+}
+
+#[tokio::test]
+async fn webhook_read_only_migration_preserves_receipts_and_settings() {
+    let f = Fixture::new().await;
+    f.chat.sessions.with_connection(|db| {
+        db.execute_batch("DROP TABLE webhook_receipts; DROP TABLE webhooks;
+            CREATE TABLE webhooks (id TEXT PRIMARY KEY,name TEXT NOT NULL,instruction TEXT NOT NULL,token_hash TEXT NOT NULL,enabled INTEGER NOT NULL,created_at TEXT NOT NULL,
+                command_audit_mode TEXT NOT NULL DEFAULT 'review' CHECK(command_audit_mode IN ('trusted','review','ask')));
+            CREATE TABLE webhook_receipts (webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+                request_key TEXT NOT NULL, body_hash TEXT NOT NULL, session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                accepted_at TEXT NOT NULL, PRIMARY KEY(webhook_id,request_key));
+            INSERT INTO webhooks VALUES('legacy','Legacy','Investigate','hash',1,'2026-01-01','ask');
+            INSERT INTO webhook_receipts VALUES('legacy','request','body',NULL,'2026-01-02');")?;
+        Ok(())
+    }).await.unwrap();
+    crate::web::webhook_store::init(&f.chat.sessions)
+        .await
+        .unwrap();
+    f.chat.sessions.with_connection(|db| {
+        let saved: (String, String, String) = db.query_row("SELECT command_audit_mode, token_hash, body_hash FROM webhooks JOIN webhook_receipts ON webhook_id=id WHERE request_key='request'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+        assert_eq!(saved, ("ask".into(), "hash".into(), "body".into()));
+        db.execute("UPDATE webhooks SET command_audit_mode='read_only' WHERE id='legacy'", [])?;
+        assert_eq!(db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0))?, 0);
+        Ok(())
+    }).await.unwrap();
 }

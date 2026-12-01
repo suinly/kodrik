@@ -1243,6 +1243,10 @@ fn remote_audit_rejects_ignored_session_or_approval_arguments() {
         assert_eq!(remote::audit_mode(input).unwrap().code(), "trusted");
     }
     assert_eq!(remote::audit_mode("/audit ask").unwrap().code(), "ask");
+    assert_eq!(
+        remote::audit_mode("/audit read-only").unwrap().code(),
+        "read_only"
+    );
 }
 
 #[test]

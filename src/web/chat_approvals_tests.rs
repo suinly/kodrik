@@ -194,10 +194,11 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
             .status(),
         404
     );
-    for mode in [
-        CommandAuditMode::Trusted,
-        CommandAuditMode::Ask,
-        CommandAuditMode::Review,
+    for (mode, code) in [
+        (CommandAuditMode::Trusted, "trusted"),
+        (CommandAuditMode::Ask, "ask"),
+        (CommandAuditMode::Review, "review"),
+        (CommandAuditMode::ReadOnly, "read_only"),
     ] {
         assert_eq!(
             fixture
@@ -205,7 +206,7 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
                     reqwest::Method::POST,
                     &format!("sessions/{id}/command-audit")
                 )
-                .json(&json!({"mode":mode}))
+                .json(&json!({"mode":code}))
                 .send()
                 .await
                 .unwrap()
@@ -213,7 +214,7 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
             204
         );
         let after = snapshot(&fixture, &id).await;
-        assert_eq!(after["command_audit_mode"], json!(mode));
+        assert_eq!(after["command_audit_mode"], code);
         assert!(after["revision"].as_i64().unwrap() > before["revision"].as_i64().unwrap());
         if mode == CommandAuditMode::Trusted {
             assert_eq!(after["command_approvals"], json!([]));

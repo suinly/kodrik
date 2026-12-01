@@ -6,10 +6,11 @@ use crate::agent::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-pub(super) const AUDIT_MODES: [CommandAuditMode; 3] = [
+pub(super) const AUDIT_MODES: [CommandAuditMode; 4] = [
     CommandAuditMode::Trusted,
     CommandAuditMode::Review,
     CommandAuditMode::Ask,
+    CommandAuditMode::ReadOnly,
 ];
 
 pub(super) struct AuditPicker {
@@ -248,7 +249,7 @@ pub(super) async fn handle_command(
         app.push_kodrik_message(if error.is::<crate::agent::command_audit::CommandApprovalUnavailable>() {
             app.language.pick("This tool call is no longer pending. Refresh with /approvals.", "Это действие больше не ожидает решения. Обновите список через /approvals.")
         } else {
-            app.language.pick("Could not apply the command control. Check the session ID and use /audit allow-all|review|ask|status [SESSION_ID] or /approvals.", "Не удалось применить управление командой. Проверьте ID сеанса и используйте /audit allow-all|review|ask|status [SESSION_ID] или /approvals.")
+            app.language.pick("Could not apply the command control. Check the session ID and use /audit allow-all|review|ask|read-only|status [SESSION_ID] or /approvals.", "Не удалось применить управление командой. Проверьте ID сеанса и используйте /audit allow-all|review|ask|read-only|status [SESSION_ID] или /approvals.")
         }.into());
         if let Err(error) = refresh(app, runner, conversation).await {
             log::warn!("Could not refresh command approvals: {error:#}");
@@ -349,17 +350,31 @@ async fn audit_command(
     anyhow::ensure!(
         matches!(
             args,
-            [] | ["allow-all" | "trusted" | "review" | "ask" | "on" | "off" | "status"]
+            [] | ["allow-all"
+                | "trusted"
+                | "review"
+                | "ask"
+                | "read-only"
+                | "on"
+                | "off"
+                | "status"]
                 | [
-                    "allow-all" | "trusted" | "review" | "ask" | "on" | "off" | "status",
+                    "allow-all"
+                        | "trusted"
+                        | "review"
+                        | "ask"
+                        | "read-only"
+                        | "on"
+                        | "off"
+                        | "status",
                     _
                 ]
                 | ["allow-all" | "trusted" | "off", _, _]
         ),
         "{}",
         app.language.pick(
-            "Use /audit allow-all|review|ask|status [SESSION_ID].",
-            "Используйте /audit allow-all|review|ask|status [SESSION_ID]."
+            "Use /audit allow-all|review|ask|read-only|status [SESSION_ID].",
+            "Используйте /audit allow-all|review|ask|read-only|status [SESSION_ID]."
         )
     );
     let store = runner
@@ -370,11 +385,10 @@ async fn audit_command(
         let mode = store.command_audit_mode(active.as_str()).await?;
         app.audit_picker = Some(AuditPicker {
             session: store.load(&active).await?.map(|_| active),
-            choice: match mode {
-                CommandAuditMode::Trusted => 0,
-                CommandAuditMode::Review => 1,
-                CommandAuditMode::Ask => 2,
-            },
+            choice: AUDIT_MODES
+                .iter()
+                .position(|item| *item == mode)
+                .unwrap_or(1),
         });
         app.sessions = None;
         app.view.clear_selection();
@@ -386,6 +400,14 @@ async fn audit_command(
     if store.load(&session).await?.is_none() {
         anyhow::ensure!(args.len() == 1, "Session unavailable in this local store");
         if args[0] != "status" {
+            // Recovery holds this lock and is polled by the same TUI loop.
+            if runner.conversation_busy(conversation).await {
+                app.push_kodrik_message(app.language.pick(
+                    "Wait for the current run to finish or press Esc to stop it, then change the audit mode.",
+                    "Дождитесь завершения текущего запуска или остановите его клавишей Esc, затем смените режим проверки.",
+                ).into());
+                return Ok(());
+            }
             session = runner.new_session(conversation).await?.id().clone();
         }
     }
@@ -406,6 +428,7 @@ async fn audit_command(
             "allow-all" | "trusted" | "off" => CommandAuditMode::Trusted,
             "review" | "on" => CommandAuditMode::Review,
             "ask" => CommandAuditMode::Ask,
+            "read-only" => CommandAuditMode::ReadOnly,
             _ => unreachable!(),
         };
         store.set_command_audit_mode(session.as_str(), mode).await?;
@@ -415,7 +438,7 @@ async fn audit_command(
         app.approval_session = Some(session.clone());
     }
     app.push_kodrik_message(format!(
-        "{}: {}. {}: {}.{}\n/audit allow-all|review|ask {}",
+        "{}: {}. {}: {}.{}\n/audit allow-all|review|ask|read-only {}",
         app.language.pick("Session", "Сеанс"),
         session.as_str(),
         app.language.pick("Tool mode", "Режим инструментов"),
@@ -585,6 +608,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("> AI review"));
+        assert!(text.contains("Read only"));
         let buffer = terminal.backend().buffer();
         let rows: Vec<String> = (0..24)
             .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
@@ -598,9 +622,9 @@ mod tests {
         let (description_y, row) = rows
             .iter()
             .enumerate()
-            .find(|(_, row)| row.contains("Ask before risky or unclear actions"))
+            .find(|(_, row)| row.contains("Safe task reads/edits"))
             .unwrap();
-        let description_x = row.find("Ask before risky or unclear actions").unwrap();
+        let description_x = row.find("Safe task reads/edits").unwrap();
         let description = &buffer[(description_x as u16, description_y as u16)];
         assert_eq!(description.fg, ratatui::style::Color::Gray);
         assert!(description.modifier.contains(ratatui::style::Modifier::DIM));
@@ -683,6 +707,39 @@ mod tests {
             store.command_audit_mode(active.as_str()).await.unwrap(),
             CommandAuditMode::Trusted
         );
+        decide(&mut app, &runner, &conversation, "/audit")
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            app.update(key(KeyCode::Down));
+        }
+        let command = app.update(key(KeyCode::Enter)).unwrap();
+        assert_eq!(command, format!("/audit read-only {}", active.as_str()));
+        decide(&mut app, &runner, &conversation, &command)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .command_audit_mode(active.as_str())
+                .await
+                .unwrap()
+                .code(),
+            "read_only"
+        );
+        decide(&mut app, &runner, &conversation, "/audit")
+            .await
+            .unwrap();
+        terminal
+            .draw(|frame| super::super::ui::render(&mut app, frame))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("> Только чтение"));
     }
 
     #[test]
@@ -774,7 +831,7 @@ mod tests {
                 .last()
                 .unwrap()
                 .content
-                .contains("/audit allow-all|review|ask")
+                .contains("/audit allow-all|review|ask|read-only")
         );
         for input in ["/audit maybe", "/audit on missing", "/audit on extra extra"] {
             assert!(

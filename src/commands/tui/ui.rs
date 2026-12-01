@@ -216,7 +216,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let input_lines = if let Some(picker) = &app.model_picker {
         (picker.filtered(language).len().min(6) + 2) as u16
     } else if app.audit_picker.is_some() {
-        5
+        super::approvals::AUDIT_MODES.len() as u16 + 2
     } else if app.language_choice.is_some() {
         2
     } else if has_picker {
@@ -654,12 +654,16 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                             "Выполнять действия без проверок",
                         ),
                         CommandAuditMode::Review => language.pick(
-                            "Ask before risky or unclear actions",
-                            "Подтверждать рискованные или неясные действия",
+                            "Safe task reads/edits; ask for secrets or risks",
+                            "Чтение и правки по задаче; секреты и риски — с запросом",
                         ),
                         CommandAuditMode::Ask => {
                             language.pick("Approve every tool call", "Подтверждать каждое действие")
                         }
+                        CommandAuditMode::ReadOnly => language.pick(
+                            "Safe reads only; switch modes to write",
+                            "Только безопасное чтение; для записи смените режим",
+                        ),
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(
@@ -879,6 +883,7 @@ fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
         CommandAuditMode::Trusted => ("◈", Color::Yellow),
         CommandAuditMode::Review => ("◇", Color::Cyan),
         CommandAuditMode::Ask => ("◆", Color::Green),
+        CommandAuditMode::ReadOnly => ("▪", Color::Blue),
     };
     let mut audit = format!("{mode_icon} {}", app.audit_mode.label(language));
     let connection = match app.remote_connection {

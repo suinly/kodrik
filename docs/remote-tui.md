@@ -156,7 +156,7 @@ the first message saves the conversation; attaching alone does not save it.
 | `/detach` | Revoke this environment binding and clean up local work; keep server chat available |
 | `/retry` | Check an unconfirmed message/edit using its original request ID; not a tool retry |
 | `/older` | Load another server history page; PageUp also requests older history |
-| `/audit`, `/audit allow-all`, `/audit review`, `/audit ask`, `/audit status` | Inspect/change the current server session's command audit mode (`/audit trusted` still works) |
+| `/audit`, `/audit allow-all`, `/audit review`, `/audit ask`, `/audit read-only`, `/audit status` | Inspect/change the current server session's command audit mode (`/audit trusted` still works) |
 | `/approvals`, `/approve <id>`, `/deny <id>` | Refresh pending approvals or decide one for this session |
 | Ctrl+T | Expand/collapse complete received tool arguments and results inline; keep the normal editor and scrolling |
 | Esc while working, with no menu/editor open | Stop the current server request |

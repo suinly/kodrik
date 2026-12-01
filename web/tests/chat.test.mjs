@@ -3434,7 +3434,7 @@ test('remote environment stays beside tool audit and updates without a run revis
   } finally {finishStream?.();await browser.close()}
 });
 
-test('session command audit header offers three modes with durable state and errors',{timeout:60000},async()=>{
+test('session command audit header offers four modes with durable state and errors',{timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
   let finishSave;
@@ -3477,6 +3477,10 @@ test('session command audit header offers three modes with durable state and err
     await expect(button.locator('[class*="shield-check"]')).toHaveCount(1);
     await expect(composer).toHaveText('Keep the draft');
     await page.reload();await expect(button).toHaveAccessibleName('Tool audit: AI review');
+    await choose('Read only');
+    await expect.poll(()=>typeof finishSave).toBe('function');finishSave();finishSave=undefined;
+    await expect(button).toHaveAccessibleName('Tool audit: Read only');
+    await page.reload();await expect(button).toHaveAccessibleName('Tool audit: Read only');
     await choose('Always ask');
     await expect.poll(()=>typeof finishSave).toBe('function');finishSave();finishSave=undefined;
     await expect(button).toHaveAccessibleName('Tool audit: Always ask');
@@ -3494,7 +3498,7 @@ test('session command audit header offers three modes with durable state and err
     await choose('Allow all');
     await expect.poll(()=>typeof finishSave).toBe('function');finishSave();finishSave=undefined;
     await expect(page.getByRole('region',{name:'Action approvals',exact:true})).toHaveCount(0);
-    assert.deepEqual(changes,[{mode:'review'},{mode:'review'},{mode:'ask'},{mode:'trusted'}]);
+    assert.deepEqual(changes,[{mode:'review'},{mode:'review'},{mode:'read_only'},{mode:'ask'},{mode:'trusted'}]);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.evaluate(()=>localStorage.setItem('kodrik.language','ru'));await page.reload();
     const russian=page.getByRole('button',{name:'Проверка инструментов: Разрешать всё',exact:true});
@@ -3526,20 +3530,20 @@ test('profile command audit default affects new conversations and keeps existing
     await expect(section.getByRole('alert')).toContainText('503');
     await expect(button).toHaveAccessibleName('New conversation mode: AI review');
     await page.unroute('**/api/profile/command-audit');
-    await button.click();await page.getByRole('menuitemcheckbox',{name:/^Always ask/}).click();
+    await button.click();await page.getByRole('menuitemcheckbox',{name:/^Read only/}).click();
     await expect(section.getByRole('status')).toHaveText('New conversation mode saved.');
-    await page.reload();await expect(button).toHaveAccessibleName('New conversation mode: Always ask');
+    await page.reload();await expect(button).toHaveAccessibleName('New conversation mode: Read only');
     assert.equal((await(await request(`sessions/${id}/run`)).json()).command_audit_mode,'review');
     const fresh=await(await request('sessions',{})).json();
-    assert.equal((await(await request(`sessions/${fresh.id}/run`)).json()).command_audit_mode,'ask');
+    assert.equal((await(await request(`sessions/${fresh.id}/run`)).json()).command_audit_mode,'read_only');
     await page.goto(new URL(`app/chat/${fresh.id}`,base).href);
-    await expect(page.getByRole('button',{name:'Tool audit: Always ask',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Tool audit: Read only',exact:true})).toBeVisible();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.evaluate(()=>localStorage.setItem('kodrik.language','ru'));
     await page.goto(new URL('app/profile',base).href);
     const russian=page.getByRole('region',{name:'Проверка инструментов в новых диалогах',exact:true});
-    await expect(russian.getByRole('button',{name:'Режим новых диалогов: Спрашивать всегда',exact:true})).toBeVisible();
-    await russian.getByRole('button',{name:'Режим новых диалогов: Спрашивать всегда',exact:true}).click();
+    await expect(russian.getByRole('button',{name:'Режим новых диалогов: Только чтение',exact:true})).toBeVisible();
+    await russian.getByRole('button',{name:'Режим новых диалогов: Только чтение',exact:true}).click();
     await page.getByRole('menuitemcheckbox',{name:/^Разрешать всё/}).click();
     await expect(russian.getByRole('status')).toHaveText('Режим новых диалогов сохранён.');
   } finally {
@@ -4376,11 +4380,11 @@ test('owner manages webhooks, rotates one-time tokens and opens arbitrary event 
     await page.getByLabel('Название вебхука',{exact:true}).fill('Ошибки оплаты');
     await page.getByLabel('Инструкция агенту',{exact:true}).fill('Проверь новую инструкцию.');
     await page.getByRole('combobox',{name:'Проверка инструментов вебхука',exact:true}).click();
-    await page.getByRole('option',{name:'Спрашивать всегда',exact:true}).click();
+    await page.getByRole('option',{name:'Только чтение',exact:true}).click();
     await page.getByRole('button',{name:'Сохранить вебхук',exact:true}).click();
     await expect(page.getByRole('navigation',{name:'Список вебхуков'})).toContainText('Ошибки оплаты');
     await page.reload();
-    await expect(page.getByRole('combobox',{name:'Проверка инструментов вебхука',exact:true})).toContainText('Спрашивать всегда');
+    await expect(page.getByRole('combobox',{name:'Проверка инструментов вебхука',exact:true})).toContainText('Только чтение');
     await page.getByRole('button',{name:'Перевыпустить токен',exact:true}).click();
     await page.getByRole('button',{name:'Подтвердить перевыпуск',exact:true}).click();
     const rotated=await page.getByLabel('Bearer-токен',{exact:true}).inputValue();

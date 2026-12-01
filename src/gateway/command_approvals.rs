@@ -205,12 +205,19 @@ impl GatewayRunner {
         let language = self.message_language(message);
         if !matches!(
             args,
-            [] | ["allow-all" | "trusted" | "review" | "ask" | "on" | "off" | "status"]
+            [] | ["allow-all"
+                | "trusted"
+                | "review"
+                | "ask"
+                | "read-only"
+                | "on"
+                | "off"
+                | "status"]
         ) {
             return Ok(language
                 .pick(
-                    "Use /audit allow-all|review|ask|status.",
-                    "Используйте /audit allow-all|review|ask|status.",
+                    "Use /audit allow-all|review|ask|read-only|status.",
+                    "Используйте /audit allow-all|review|ask|read-only|status.",
                 )
                 .into());
         }
@@ -228,26 +235,31 @@ impl GatewayRunner {
                 "allow-all" | "trusted" | "off" => CommandAuditMode::Trusted,
                 "review" | "on" => CommandAuditMode::Review,
                 "ask" => CommandAuditMode::Ask,
+                "read-only" => CommandAuditMode::ReadOnly,
                 _ => unreachable!(),
             };
             store.set_command_audit_mode(session.as_str(), mode).await?;
         }
         let mode = store.command_audit_mode(session.as_str()).await?;
         Ok(format!(
-            "◈ {}: {}.{}\n/audit allow-all — {}\n/audit review — {}\n/audit ask — {}",
+            "◈ {}: {}.{}\n/audit allow-all — {}\n/audit review — {}\n/audit ask — {}\n/audit read-only — {}",
             language.pick("Session command mode", "Режим инструментов диалога"),
             mode.label(language),
-            if mode == CommandAuditMode::Trusted {
-                language.pick(
+            match mode {
+                CommandAuditMode::Trusted => language.pick(
                     " Pending tool calls may proceed.",
                     " Ожидающие действия могут выполняться.",
-                )
-            } else {
-                ""
+                ),
+                CommandAuditMode::ReadOnly => language.pick(
+                    " Writes and unsafe or unclear reads are blocked without approval prompts. Switch modes to allow writes.",
+                    " Запись и рискованные или неясные чтения блокируются без запроса подтверждения. Для записи смените режим.",
+                ),
+                _ => "",
             },
             CommandAuditMode::Trusted.label(language),
             CommandAuditMode::Review.label(language),
-            CommandAuditMode::Ask.label(language)
+            CommandAuditMode::Ask.label(language),
+            CommandAuditMode::ReadOnly.label(language),
         ))
     }
 
@@ -511,7 +523,7 @@ impl GatewayRunner {
             store
                 .disable_command_audit_for_approval(session.id().as_str(), id)
                 .await?;
-            return Ok(language.pick("Allow all is enabled for this session. Pending tool calls may proceed. /audit review enables AI review; /audit ask always asks.", "Для этого диалога включён режим «Разрешать всё». Ожидающие действия могут выполняться. /audit review включает проверку ИИ; /audit ask спрашивает всегда."));
+            return Ok(language.pick("Allow all is enabled for this session. Pending tool calls may proceed. Use /audit to see other modes.", "Для этого диалога включён режим «Разрешать всё». Ожидающие действия могут выполняться. Другие режимы доступны по команде /audit."));
         }
         let approve = *action == "a";
         store

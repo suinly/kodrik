@@ -190,7 +190,7 @@ first run checkpoint. Schema v4 adds `deliveries` with JSON receipts for final a
 Telegram replies. Schema v5 adds a separate `runs.live` partial payload and a transactional view
 revision in schema_meta, advanced by triggers on run/history/inbox/control/delivery/compaction
 changes. Partial flushes do not rewrite Session JSON or checkpoint revisions.
-The current schema ceiling is **v17**. Opening v1–v16 upgrades transactionally;
+The current schema ceiling is **v22**. Opening an older supported schema upgrades transactionally;
 run payload version remains 1 with backwards-compatible optional fields. Older
 binaries reject a newer schema. Schema v6 introduced compaction jobs; v7–v8
 added web-push state/presence; v9–v11 added command audit records/settings/modes;
@@ -202,7 +202,9 @@ the cache, preserving read markers and full session payloads. Normal sidebar
 refreshes no longer read those histories; text search still scans saved history.
 Schema v17 stores model selections for unsent drafts in `draft_models`, without
 adding empty conversations to history. The first saved message moves the choice
-into the session payload.
+into the session payload. Schema v22 extends the audit mode constraints to include
+`read_only` while preserving session and profile settings. Webhook settings
+are upgraded on initialization, preserving delivery receipts.
 Historical v6 rollout measurements
 in [Durable recovery](durable-recovery.md) describe that earlier binary, not the
 current compatibility ceiling.

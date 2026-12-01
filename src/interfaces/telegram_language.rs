@@ -230,7 +230,7 @@ pub(super) fn commands(language: Language) -> Value {
         {"command":"sessions","description":language.pick("Choose a session", "Выбрать диалог")},
         {"command":"chatid","description":language.pick("Show this chat's ID", "Показать ID чата")},
         {"command":"language","description":language.pick("Choose language: en or ru", "Выбрать язык: en или ru")},
-        {"command":"audit","description":language.pick("Command mode: trusted, review or ask", "Режим команд: trusted, review или ask")}
+        {"command":"audit","description":language.pick("Tool mode: allow-all, review, ask or read-only", "Режим инструментов: allow-all, review, ask или read-only")}
     ])
 }
 
