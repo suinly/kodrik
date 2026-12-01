@@ -4347,6 +4347,19 @@ test('webhook events live beside webhook settings and preserve processing histor
     await expect(dialogs.locator(`[data-conversation-id="${id}"]`)).toHaveCount(0);
     await expect(dialogs.locator(`[data-conversation-id="${normal.id}"]`)).toBeVisible();
     await expect(page.getByRole('tab',{name:'События',exact:true})).toHaveCount(0);
+    const selectionStyle=row=>row.evaluate(async el=>{
+      await Promise.allSettled(el.getAnimations().map(animation=>animation.finished));
+      const {backgroundColor,boxShadow,fontWeight}=getComputedStyle(el);
+      return {backgroundColor,boxShadow,fontWeight};
+    });
+    const dialogRow=dialogs.locator(`[data-conversation-id="${normal.id}"]`);
+    const inactiveStyle=await selectionStyle(dialogRow);
+    await dialogRow.click();
+    await expect(dialogRow).toHaveAttribute('aria-current','page');
+    await page.mouse.move(0,0);
+    const selectedStyle=await selectionStyle(dialogRow);
+    assert.notDeepEqual(selectedStyle,inactiveStyle);
+    assert.equal(selectedStyle.boxShadow,'none');
     await page.getByRole('button',{name:/^Вебхуки(?: · Непрочитанных: \d+)?$/}).click();
     const hooks=page.getByRole('tab',{name:/^Вебхуки(?: · Непрочитанных: \d+)?$/});
     const events=page.getByRole('tab',{name:'События',exact:true});
@@ -4359,7 +4372,11 @@ test('webhook events live beside webhook settings and preserve processing histor
     await expect(navigation.locator(`[data-conversation-id="${normal.id}"]`)).toHaveCount(0);
     await expect(navigation.getByText('События KOD-2',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'Новый диалог',exact:true})).toHaveCount(0);
-    await navigation.locator(`[data-conversation-id="${id}"]`).click();
+    const eventRow=navigation.locator(`[data-conversation-id="${id}"]`);
+    await eventRow.click();
+    await expect(eventRow).toHaveAttribute('aria-current','page');
+    await page.mouse.move(0,0);
+    await expect.poll(()=>selectionStyle(eventRow)).toEqual(selectedStyle);
     await expect(page.getByRole('button',{name:/^Вебхуки(?: · Непрочитанных: \d+)?$/})).toHaveAttribute('aria-current','page');
     await expect(page.getByText('Вебхук: События KOD-2',{exact:true})).toBeVisible();
     const event=page.locator('.message[data-role="user"]').first();
@@ -4395,6 +4412,9 @@ test('webhook events live beside webhook settings and preserve processing histor
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.screenshot({path:'/tmp/kodrik-webhook-conversation-mobile.png',fullPage:true});
     await page.getByRole('button',{name:'Показать вебхуки',exact:true}).click();
+    const mobileEvent=page.getByRole('dialog').locator(`[data-conversation-id="${id}"]`);
+    await expect(mobileEvent).toHaveAttribute('aria-current','page');
+    await expect.poll(()=>selectionStyle(mobileEvent)).toEqual(selectedStyle);
     await page.getByRole('button',{name:/^Чат(?: · Непрочитанных: \d+)?$/}).click();
     await expect(page.getByRole('dialog').locator(`[data-conversation-id="${id}"]`)).toHaveCount(0);
     await page.getByRole('button',{name:/^Вебхуки(?: · Непрочитанных: \d+)?$/}).click();

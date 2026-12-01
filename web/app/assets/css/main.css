@@ -143,7 +143,6 @@
 .reading-sidebar .reading-new:focus-visible { outline: 2px solid var(--chat-action); outline-offset: 2px; }
 .reading-sidebar .reading-history [aria-current='page'] {
   background: var(--chat-selection);
-  box-shadow: inset 0.1875rem 0 var(--ui-primary);
   font-weight: 650;
 }
 .reading-sidebar .reading-history .sidebar-row:not(:hover, :focus-within) .sidebar-item-with-actions {
@@ -159,7 +158,6 @@
 .reading-workspace .chat-sidebar, .workspace-drawer { --ui-border: var(--chat-line); }
 :is(.reading-workspace .chat-sidebar, .workspace-drawer) .sidebar-item[aria-current='page'] {
   background: var(--chat-selection);
-  box-shadow: inset 0.1875rem 0 var(--chat-action);
 }
 .workspace-action {
   --ui-primary: var(--chat-action);

@@ -203,6 +203,7 @@ const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value,{day:'num
 const chatUrl = new URL('app/chat', base).pathname
 const browserSidebar = new URLSearchParams(window.location.search).get('browser_sidebar')==='1'
 const readingRoom = computed(() => section.value === 'chat' && !browserSidebar)
+const readingHistory = computed(() => !browserSidebar && (section.value === 'chat' || showEvents.value))
 const readingWorkspace = computed(() => !browserSidebar && ['pages','wakeups','webhooks','profile','users'].includes(section.value) && !viewingConversation.value)
 
 function notifySidebarLocation(url:URL) {
@@ -702,9 +703,9 @@ onMounted(() => {
     <aside class="reading-rail hidden h-full w-14 shrink-0 flex-col items-center border-r border-default bg-muted/40 py-3 lg:flex">
       <ReuseRail />
     </aside>
-    <UDashboardSidebar v-model:open="menu" :default-size="18" toggle-side="right" class="chat-sidebar" :class="{'reading-sidebar':readingRoom}"
+    <UDashboardSidebar v-model:open="menu" :default-size="18" toggle-side="right" class="chat-sidebar" :class="{'reading-sidebar':readingHistory}"
       :menu="{content:{onCloseAutoFocus:sidebarCloseFocus}}"
-      :toggle="{size:'sm',class:'sidebar-action'}" :ui="{root:'min-h-0',header:'h-auto min-h-(--ui-header-height) gap-0.5 py-2 sm:px-4',toggle:'ms-0',body:'gap-3 overflow-hidden py-4 sm:px-4',content:['chat-sidebar chat-viewport w-[calc(100%-48px)] max-w-96 sm:max-w-96 ps-14! bg-default',readingRoom?'chat-reading-room reading-sidebar':readingWorkspace?'workspace-drawer':undefined],overlay:'bg-black/40'}">
+      :toggle="{size:'sm',class:'sidebar-action'}" :ui="{root:'min-h-0',header:'h-auto min-h-(--ui-header-height) gap-0.5 py-2 sm:px-4',toggle:'ms-0',body:'gap-3 overflow-hidden py-4 sm:px-4',content:['chat-sidebar chat-viewport w-[calc(100%-48px)] max-w-96 sm:max-w-96 ps-14! bg-default',readingHistory?'chat-reading-room reading-sidebar':readingWorkspace?'workspace-drawer':undefined],overlay:'bg-black/40'}">
       <template #header>
         <aside class="reading-rail absolute top-[max(12px,env(safe-area-inset-top))] bottom-[max(12px,env(safe-area-inset-bottom))] left-0 flex w-14 flex-col items-center border-r border-default bg-muted/40 py-3 lg:hidden"><ReuseRail /></aside>
         <UButton :to="chatUrl" external target="_self" aria-label="kodrik" variant="link" size="xl" class="sidebar-logo min-w-0 flex-1 justify-start px-0"><KodrikLogo class="w-[calc(1.5rem*26/7)] max-w-full" /></UButton>
