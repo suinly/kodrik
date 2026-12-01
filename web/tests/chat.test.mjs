@@ -46,6 +46,49 @@ async function pasteText(input,text) {
   },text);
 }
 
+test('settings use the app sidebar on desktop and in the mobile drawer',{timeout:30000},async()=>{
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await signedPage(browser);
+    await page.route('**/api/gateway',route=>route.fulfill({json:{instance_id:'preview',pid:42,restart_available:true}}));
+    await page.setViewportSize({width:1440,height:900});
+    await page.goto(new URL('app/settings',base).href);
+    const sidebar=page.getByRole('navigation',{name:'Раздел настроек',exact:true});
+    const region=page.getByRole('region',{name:'Настройки',exact:true});
+    await expect(region.getByRole('combobox',{name:'Раздел настроек'})).toBeHidden();
+    await sidebar.getByRole('button',{name:'Шлюз',exact:true}).click();
+    await expect(sidebar.getByRole('button',{name:'Шлюз',exact:true})).toHaveAttribute('aria-current','page');
+    await expect(region.getByRole('button',{name:'Перезапустить шлюз',exact:true})).toBeEnabled();
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole('button',{name:'Настройки',exact:true}).click();
+    await sidebar.getByRole('button',{name:'Конфигурация',exact:true}).click();
+    await expect(sidebar).toBeHidden();
+    await expect(region.getByRole('combobox',{name:'Раздел настроек'})).toHaveValue('config');
+    await expect(region.getByRole('button',{name:'Показать полную конфигурацию'})).toBeVisible();
+  } finally {await browser.close()}
+});
+
+test('reading workspace keeps all five section views usable in both themes',{timeout:30000},async()=>{
+  const browser=await chromium.launch({headless:true});
+  try {
+    for (const [width,colorScheme] of [[1440,'light'],[390,'dark']]) {
+      const page=await signedPage(browser,{viewport:{width,height:900},colorScheme});
+      const views=[['pages','Страницы'],['wakeups','Пробуждения'],['webhooks','Вебхуки'],['profile','Личные данные'],['users','Статистика по аккаунтам']];
+      for (const [route,heading] of views) {
+        await page.goto(new URL(`app/${route}`,base).href);
+        const panel=page.locator('.reading-workspace > .reading-panel');
+        await expect(panel.getByRole('heading',{name:heading,level:2,exact:true})).toBeVisible();
+        assert.ok(await panel.evaluate(panel=>{
+          const sidebar=panel.parentElement.querySelector('.chat-sidebar');
+          return panel.scrollWidth<=panel.clientWidth+1 && (!sidebar || getComputedStyle(sidebar).display==='none' || getComputedStyle(panel).backgroundColor!==getComputedStyle(sidebar).backgroundColor);
+        }),`${route} at ${width}px`);
+        if(process.env.KODRIK_WORKSPACE_PREVIEW) await page.screenshot({path:join(process.env.KODRIK_WORKSPACE_PREVIEW,`${route}-${width}.png`)});
+      }
+      await page.close();
+    }
+  } finally {await browser.close()}
+});
+
 test('owner opens the users report from the profile menu and can reload it',{timeout:30000},async()=>{
   const browser=await chromium.launch({headless:true});
   try {
@@ -1074,8 +1117,9 @@ test('section rail switches context menus and main content without losing chat d
     const mobileSections=menu.getByRole('navigation',{name:'Разделы',exact:true});
     await expect(mobileSections).toBeVisible();
     const buttons=mobileSections.getByRole('button');
-    await expect(buttons).toHaveCount(4);
-    for(let index=0;index<4;index++) {
+    await expect(buttons).toHaveCount(5);
+    await expect(mobileSections.getByRole('button',{name:'Пробуждения',exact:true})).toBeVisible();
+    for(let index=0;index<5;index++) {
       await expect(buttons.nth(index).locator('[data-slot="leadingIcon"]')).toBeVisible();
       if(index) assert.ok((await buttons.nth(index).boundingBox()).y>=(await buttons.nth(index-1).boundingBox()).y+(await buttons.nth(index-1).boundingBox()).height);
     }

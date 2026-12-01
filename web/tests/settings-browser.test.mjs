@@ -5,6 +5,37 @@ import {componentPage} from './devices.test.mjs'
 
 const values={web:{enabled:true,listen:'0.0.0.0:8080',trusted_proxies:[],base_url:null,max_event_streams_per_user:4},companion:{learning_enabled:true,proactive_enabled:true,interface:null,chat_id:null,timezone:'Europe/Moscow',proactive_hour:12,quiet_start:22,quiet_end:9},sessions:{restart_limit:5,compact_threshold_tokens:250000,compact_background_margin_tokens:50000},research:{searxng_url:null,degoog_url:null,obscura_path:'obscura'},provider:{main:{type:'openai',api_key:'secret-key',model:'test',api_base:null,future:'keep'}},gateway:{main:{type:'telegram',token:'secret-token',stream:true}},mcp:{},future:{keep:true}}
 
+test('mobile settings separates gateway actions and keeps configuration edits across areas',async()=>{
+ const {page,browser,mount}=await componentPage('SettingsPage',{owner:true})
+ try {
+  let reads=0
+  await page.route('**/api/gateway',r=>r.fulfill({json:{instance_id:'old',pid:1,restart_available:true}}))
+  await page.route('**/api/config/form',r=>{reads++;return r.fulfill({json:{values,revision:'r1'}})})
+  await page.setViewportSize({width:390,height:844})
+  await mount()
+  const area=page.getByLabel('Settings area',{exact:true})
+  const reveal=page.getByRole('button',{name:'Reveal full configuration'})
+  const restart=page.getByRole('button',{name:'Restart gateway',exact:true})
+  await expect(reveal).toBeVisible()
+  await expect(restart).toBeHidden()
+  await area.selectOption('gateway')
+  await expect(restart).toBeEnabled()
+  await expect(reveal).toBeHidden()
+  assert.equal(reads,0)
+  await area.selectOption('config')
+  await reveal.click()
+  await page.locator('summary').filter({hasText:'main'}).click()
+  const model=page.getByLabel('provider.main.model',{exact:true})
+  await model.fill('pending-model')
+  await area.selectOption('gateway')
+  await expect(restart).toBeDisabled()
+  await area.selectOption('config')
+  await expect(model).toHaveValue('pending-model')
+  await expect(page.getByRole('button',{name:'Save configuration',exact:true})).toBeEnabled()
+  assert.equal(reads,1)
+ } finally {await browser.close()}
+})
+
 test('settings saves a model profile separately from legacy provider settings',async()=>{
  const {page,browser,mount}=await componentPage('SettingsPage',{owner:true})
  try {
@@ -60,15 +91,20 @@ test('sections keep edits and unknown values, keys are optional, and saving incl
   await page.getByRole('button',{name:'Models',exact:true}).click()
   await page.locator('summary').filter({hasText:'main'}).click()
   await expect(page.getByLabel('provider.main.model',{exact:true})).toHaveValue('new-model')
+  const area=page.getByLabel('Settings area',{exact:true})
+  await area.selectOption('gateway')
   await expect(page.getByRole('button',{name:'Restart gateway',exact:true})).toBeDisabled()
+  await area.selectOption('config')
   await page.getByRole('button',{name:'Save configuration',exact:true}).click()
+  await area.selectOption('gateway')
   await expect(page.getByRole('button',{name:'Restart gateway',exact:true})).toBeEnabled()
   assert.equal(saved.revision,'r1');assert.equal(saved.values.web.max_event_streams_per_user,12)
   assert.equal(saved.values.web.listen,'127.0.0.1:9999')
   assert.equal(saved.values.provider.main.model,'new-model')
   assert.equal(saved.values.provider.main.future,'keep');assert.deepEqual(saved.values.future,{keep:true})
   await page.setViewportSize({width:390,height:844})
-  await page.locator('select').selectOption('research')
+  await area.selectOption('config')
+  await page.getByRole('combobox',{name:'Settings sections',exact:true}).selectOption('research')
   await expect(page.getByLabel('research.degoog_url',{exact:true})).toBeVisible()
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
  } finally {await browser.close()}
@@ -101,6 +137,7 @@ test('conflict retains edits, reload requires discard, and validation is plain t
   await page.getByRole('button',{name:'Reload from server',exact:true}).click()
   await page.locator('summary').filter({hasText:'main'}).click()
   await expect(model).toHaveValue('test')
+  await page.getByLabel('Settings area',{exact:true}).selectOption('gateway')
   await expect(page.getByRole('button',{name:'Restart gateway',exact:true})).toBeEnabled()
  } finally {await browser.close()}
 })

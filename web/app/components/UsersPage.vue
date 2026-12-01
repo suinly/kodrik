@@ -61,8 +61,11 @@ onMounted(load)
 
 <template>
   <div class="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
-    <a v-if="account" :href="usersPath()" class="text-sm text-primary underline" @click="open($event,null)">{{ t('Все аккаунты') }}</a>
-    <p class="max-w-prose text-sm text-muted">{{ t('Учтены только сохранённые записи вызовов в личных пространствах. Общие, отозванные и удалённые данные не учитываются. Это не счёт от поставщика.') }}</p>
+    <header class="workspace-surface space-y-2">
+      <a v-if="account" :href="usersPath()" class="inline-flex items-center gap-2 text-sm text-primary underline" @click="open($event,null)"><UIcon name="i-lucide-arrow-left" />{{ t('Все аккаунты') }}</a>
+      <h2 v-else class="workspace-title">{{ t('Статистика по аккаунтам') }}</h2>
+      <p class="max-w-prose text-sm leading-relaxed text-muted">{{ t('Учтены только сохранённые записи вызовов в личных пространствах. Общие, отозванные и удалённые данные не учитываются. Это не счёт от поставщика.') }}</p>
+    </header>
     <p v-if="loading" role="status" class="text-sm text-muted">{{ t('Загрузка статистики…') }}</p>
     <div v-else-if="error" class="space-y-2">
       <p role="alert" class="text-sm text-error">{{ t(error) }}</p>
@@ -73,7 +76,7 @@ onMounted(load)
     <p v-else-if="!users.length" class="text-sm text-muted">{{ t('Нет аккаунтов для отображения.') }}</p>
     <template v-else>
       <p class="text-sm text-muted">{{ t('Кэш входит во входящие токены, а не прибавляется к ним.') }}</p>
-      <div class="overflow-x-auto rounded-lg border border-default" tabindex="0" role="region" :aria-label="t('Статистика по аккаунтам')">
+      <div class="workspace-table overflow-x-auto rounded-xl border" tabindex="0" role="region" :aria-label="t('Статистика по аккаунтам')">
         <table class="w-full text-sm tabular-nums" :aria-label="t('Статистика по аккаунтам')">
           <thead class="bg-muted text-highlighted">
             <tr>
@@ -84,7 +87,7 @@ onMounted(load)
           </thead>
           <tbody>
             <tr v-for="row in rows" :key="row.key ?? 'total'" class="border-t border-default align-top" :class="{'bg-elevated/50':row.total}">
-              <th scope="row" class="min-w-36 px-3 py-2 text-start">
+              <th scope="row" class="min-w-36 px-3 py-3 text-start">
                 <div class="break-words [overflow-wrap:anywhere]">
                   <a v-if="row.key!==null" :href="usersPath(row.key)" class="text-primary underline" @click="open($event,row.key)">{{ row.name }}</a>
                   <span v-else>{{ row.name }}</span>

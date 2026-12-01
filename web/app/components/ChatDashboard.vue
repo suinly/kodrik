@@ -9,6 +9,7 @@ import {initializePush, pushEnabled, updatePushPresence, refreshPushPermission} 
 import icon from '../../public/chat/icon.svg?raw'
 import {faviconHref, type ChatActivity} from '../utils/favicon'
 import {accountKey,accountLabel,usersPath,type User} from '../utils/users'
+import {settingsAreas,type SettingsArea} from '../utils/settings'
 
 const sessions = ref<Conversation[]>([])
 const selected = ref<Conversation | null>(null)
@@ -55,6 +56,12 @@ const checkingOwner=ref(true)
 const usersAccount=ref<string|null>(null)
 const users=ref<User[]>([])
 const settingsDirty=ref(false)
+const settingsArea=ref<SettingsArea>('config')
+watch(section,value=>{if(value!=='settings') settingsArea.value='config'})
+function chooseSettingsArea(area:SettingsArea) {
+  settingsArea.value=area
+  menu.value=false
+}
 function canLeaveSettings() {
   return section.value!=='settings' || !settingsDirty.value || window.confirm(t('Отбросить несохранённые изменения настроек?'))
 }
@@ -196,6 +203,7 @@ const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value,{day:'num
 const chatUrl = new URL('app/chat', base).pathname
 const browserSidebar = new URLSearchParams(window.location.search).get('browser_sidebar')==='1'
 const readingRoom = computed(() => section.value === 'chat' && !browserSidebar)
+const readingWorkspace = computed(() => !browserSidebar && ['pages','wakeups','webhooks','profile','users'].includes(section.value) && !viewingConversation.value)
 
 function notifySidebarLocation(url:URL) {
   if(browserSidebar && window.parent!==window && section.value==='chat') {
@@ -689,14 +697,14 @@ onMounted(() => {
   </DefineRail>
   <div aria-hidden="true" class="chat-screen-edge top-0 lg:hidden" :style="{backgroundColor}" />
   <div aria-hidden="true" class="chat-screen-edge bottom-0 lg:hidden" :style="{backgroundColor}" />
-  <UDashboardGroup unit="rem" class="chat-viewport bg-default" :class="{'browser-sidebar':browserSidebar,'chat-reading-room':readingRoom}" :style="{backgroundColor:desktop?undefined:backgroundColor}"
+  <UDashboardGroup unit="rem" class="chat-viewport bg-default" :class="{'browser-sidebar':browserSidebar,'chat-reading-room':readingRoom,'reading-workspace':readingWorkspace}" :style="{backgroundColor:desktop?undefined:backgroundColor}"
     @touchstart.passive="startMenuSwipe" @touchmove="moveMenuSwipe" @touchend="endMenuSwipe" @touchcancel="endMenuSwipe">
     <aside class="reading-rail hidden h-full w-14 shrink-0 flex-col items-center border-r border-default bg-muted/40 py-3 lg:flex">
       <ReuseRail />
     </aside>
     <UDashboardSidebar v-model:open="menu" :default-size="18" toggle-side="right" class="chat-sidebar" :class="{'reading-sidebar':readingRoom}"
       :menu="{content:{onCloseAutoFocus:sidebarCloseFocus}}"
-      :toggle="{size:'sm',class:'sidebar-action'}" :ui="{root:'min-h-0',header:'h-auto min-h-(--ui-header-height) gap-0.5 py-2 sm:px-4',toggle:'ms-0',body:'gap-3 overflow-hidden py-4 sm:px-4',content:['chat-sidebar chat-viewport w-[calc(100%-48px)] max-w-96 sm:max-w-96 ps-14! bg-default',readingRoom?'chat-reading-room reading-sidebar':undefined],overlay:'bg-black/40'}">
+      :toggle="{size:'sm',class:'sidebar-action'}" :ui="{root:'min-h-0',header:'h-auto min-h-(--ui-header-height) gap-0.5 py-2 sm:px-4',toggle:'ms-0',body:'gap-3 overflow-hidden py-4 sm:px-4',content:['chat-sidebar chat-viewport w-[calc(100%-48px)] max-w-96 sm:max-w-96 ps-14! bg-default',readingRoom?'chat-reading-room reading-sidebar':readingWorkspace?'workspace-drawer':undefined],overlay:'bg-black/40'}">
       <template #header>
         <aside class="reading-rail absolute top-[max(12px,env(safe-area-inset-top))] bottom-[max(12px,env(safe-area-inset-bottom))] left-0 flex w-14 flex-col items-center border-r border-default bg-muted/40 py-3 lg:hidden"><ReuseRail /></aside>
         <UButton :to="chatUrl" external target="_self" aria-label="kodrik" variant="link" size="xl" class="sidebar-logo min-w-0 flex-1 justify-start px-0"><KodrikLogo class="w-[calc(1.5rem*26/7)] max-w-full" /></UButton>
@@ -721,7 +729,7 @@ onMounted(() => {
             <UTabs v-model="webhookTab" :items="webhookViews" :content="false" color="neutral" size="sm"
               :ui="{list:'p-0.5',trigger:'h-7 flex-1 px-2 py-0',indicator:'inset-y-0.5'}" class="w-full" />
           </template>
-          <UButton :label="t('Создать вебхук')" icon="i-lucide-plus" color="neutral" variant="soft" size="lg" block :disabled="webhooks.saving" @click="chooseWebhook()" />
+          <UButton :label="t('Создать вебхук')" icon="i-lucide-plus" color="primary" size="lg" block class="workspace-action justify-start" :disabled="webhooks.saving" @click="chooseWebhook()" />
       </SidebarSearch>
       <template v-if="section==='chat' || showEvents">
       <p v-if="markReadError" role="alert" class="text-sm text-error">{{ markReadError }}</p>
@@ -774,9 +782,12 @@ onMounted(() => {
           </span>
         </a>
       </nav>
-      <div v-else-if="section==='settings'" class="space-y-2 text-sm">
+      <div v-else-if="section==='settings'" class="flex min-h-0 flex-col gap-3 text-sm">
         <h2 class="font-semibold text-highlighted">{{ t('Настройки') }}</h2>
-        <p class="leading-relaxed text-muted">{{ t('Полная конфигурация и перезапуск шлюза.') }}</p>
+        <nav v-if="owner" :aria-label="t('Раздел настроек')" class="flex min-h-0 flex-col gap-1 overflow-y-auto overscroll-contain">
+          <UButton v-for="item in settingsAreas" :key="item.id" :label="t(item.label)" :icon="item.icon" color="neutral" :variant="settingsArea===item.id?'soft':'ghost'"
+            :aria-current="settingsArea===item.id?'page':undefined" class="sidebar-item" @click="chooseSettingsArea(item.id)" />
+        </nav>
       </div>
       <div v-else-if="section==='profile'" class="space-y-2 text-sm">
         <h2 class="font-semibold text-highlighted">{{ t('Профиль') }}</h2>
@@ -873,7 +884,11 @@ onMounted(() => {
             <DocumentPage v-if="selectedPage.document" :key="`${selectedPage.slug}:${pageRevision}`" :url="pageDocumentUrl" :chat-url="chatUrl" :login-url="login()" embedded />
             <iframe v-else :key="`${selectedPage.slug}:${pageRevision}`" :src="selectedPage.url" :title="selectedPage.title" class="min-h-0 w-full flex-1 border-0 bg-default" @load="bindPageMenuSwipe" />
           </template>
-          <p v-else-if="!restoring" class="p-6 text-sm text-muted">{{ t('Выберите страницу в боковом меню.') }}</p>
+          <div v-else-if="!restoring" class="workspace-empty">
+            <UIcon name="i-lucide-panels-top-left" class="workspace-empty-icon" />
+            <h2 class="workspace-title">{{ t('Страницы') }}</h2>
+            <p>{{ t('Выберите страницу в боковом меню.') }}</p>
+          </div>
         </section>
         <div v-if="section==='wakeups' && !restoring" class="min-h-0 flex-1 overflow-y-auto">
           <WakeupsManager :manager="wakeups" />
@@ -887,7 +902,7 @@ onMounted(() => {
           <p class="max-w-sm text-sm text-muted">{{ t('Откройте событие из списка слева, чтобы посмотреть запрос и ответ агента.') }}</p>
         </div>
         <div v-if="section==='settings' && !restoring" class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <LazySettingsPage :owner="owner" @dirty="settingsDirty=$event" />
+          <LazySettingsPage v-model:area="settingsArea" :owner="owner" @dirty="settingsDirty=$event" />
         </div>
         <div v-if="section==='profile' && !restoring" class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <LazyProfilePage />

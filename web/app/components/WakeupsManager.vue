@@ -14,17 +14,15 @@ const sourceUrl = (id:string)=>new URL(`app/chat/${encodeURIComponent(id)}`,base
   <section :aria-label="t('Пробуждения')" class="mx-auto w-full max-w-4xl space-y-6 p-4 sm:p-6">
     <p v-if="manager.error" role="alert" class="text-sm text-error">{{ t(manager.error) }}</p>
     <template v-if="manager.current">
-      <UCard>
-        <div class="space-y-3">
-          <p class="whitespace-pre-wrap break-words">{{ manager.current.instruction }}</p>
-          <UBadge color="neutral" variant="subtle">{{ wakeupStatus(manager.current.status) }}</UBadge>
-          <p class="text-sm text-muted">{{ t('Запланировано на') }}: <time :datetime="manager.current.due_at">{{ manager.dateFormat.format(new Date(manager.current.due_at)) }}</time></p>
-          <p v-if="manager.current.retry_at" class="text-sm text-muted">{{ t('Следующая попытка') }}: <time :datetime="manager.current.retry_at">{{ manager.dateFormat.format(new Date(manager.current.retry_at)) }}</time></p>
-          <UButton v-if="manager.current.source_session" :to="sourceUrl(manager.current.source_session)" external target="_self" :label="t('Исходный диалог')" icon="i-lucide-message-square" color="neutral" variant="link" />
-          <p v-if="manager.current.message" class="whitespace-pre-wrap break-words">{{ manager.current.message }}</p>
-          <p v-if="manager.current.last_error" role="alert" class="text-sm text-error whitespace-pre-wrap break-words">{{ manager.current.last_error }}</p>
-        </div>
-      </UCard>
+      <header class="workspace-surface space-y-4">
+        <UBadge color="neutral" variant="subtle">{{ wakeupStatus(manager.current.status) }}</UBadge>
+        <h2 class="text-base leading-relaxed font-medium whitespace-pre-wrap text-highlighted [overflow-wrap:anywhere]">{{ manager.current.instruction }}</h2>
+        <p class="text-sm text-muted">{{ t('Запланировано на') }}: <time :datetime="manager.current.due_at">{{ manager.dateFormat.format(new Date(manager.current.due_at)) }}</time></p>
+        <p v-if="manager.current.retry_at" class="text-sm text-muted">{{ t('Следующая попытка') }}: <time :datetime="manager.current.retry_at">{{ manager.dateFormat.format(new Date(manager.current.retry_at)) }}</time></p>
+        <UButton v-if="manager.current.source_session" :to="sourceUrl(manager.current.source_session)" external target="_self" :label="t('Исходный диалог')" icon="i-lucide-message-square" color="neutral" variant="link" />
+        <p v-if="manager.current.message" class="whitespace-pre-wrap break-words">{{ manager.current.message }}</p>
+        <p v-if="manager.current.last_error" role="alert" class="text-sm text-error whitespace-pre-wrap break-words">{{ manager.current.last_error }}</p>
+      </header>
       <p v-if="manager.eventsLoading" role="status" class="text-sm text-muted">{{ t('Загружаю события…') }}</p>
       <p v-if="manager.eventsError" role="alert" class="text-sm text-error">{{ t(manager.eventsError) }}</p>
       <template v-if="manager.events">
@@ -40,6 +38,10 @@ const sourceUrl = (id:string)=>new URL(`app/chat/${encodeURIComponent(id)}`,base
       </template>
     </template>
     <p v-else-if="manager.selected && !manager.loading && !manager.error" class="text-sm text-muted">{{ t('Пробуждение удалено или не найдено.') }}</p>
-    <p v-else-if="!manager.selected" class="text-sm text-muted">{{ t('Выберите пробуждение в боковом меню.') }}</p>
+    <div v-else-if="!manager.selected && !manager.error" class="workspace-empty">
+      <UIcon name="i-lucide-alarm-clock" class="workspace-empty-icon" />
+      <h2 class="text-lg font-semibold text-highlighted">{{ t('Пробуждения') }}</h2>
+      <p>{{ t('Выберите пробуждение в боковом меню.') }}</p>
+    </div>
   </section>
 </template>

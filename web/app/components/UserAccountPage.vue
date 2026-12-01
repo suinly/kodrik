@@ -80,8 +80,8 @@ onMounted(()=>void load())
 
 <template>
   <section class="space-y-6">
-    <div class="space-y-3">
-      <h2 class="text-lg font-semibold break-words text-highlighted">{{ accountLabel(account) }}</h2>
+    <div class="workspace-surface space-y-3">
+      <h2 class="workspace-title [overflow-wrap:anywhere]">{{ accountLabel(account) }}</h2>
       <div class="flex flex-wrap items-center gap-2 text-sm text-muted">
         <UBadge v-if="account.owner && accountLabel(account)!==t('Владелец')" color="neutral" variant="soft">{{ t('Владелец') }}</UBadge>
         <UBadge v-else-if="account.blocked" color="error" variant="soft">{{ t('Заблокирован') }}</UBadge>
@@ -98,7 +98,7 @@ onMounted(()=>void load())
       <p v-if="saveError" role="alert" class="text-sm text-error">{{ t(saveError) }}</p>
     </div>
 
-    <section class="space-y-3" :aria-label="t('Статистика аккаунта')">
+    <section class="workspace-surface space-y-4" :aria-label="t('Статистика аккаунта')">
       <h3 class="font-semibold text-highlighted">{{ t('Статистика аккаунта') }}</h3>
       <p class="text-sm text-muted">{{ t('Даты и время указаны в часовом поясе браузера.') }}</p>
       <form class="flex flex-wrap items-end gap-2" @submit.prevent="apply()">
@@ -113,7 +113,7 @@ onMounted(()=>void load())
       </form>
       <p v-if="invalidRange" class="text-sm text-error">{{ t('Дата окончания не может быть раньше даты начала.') }}</p>
       <p v-if="report" class="text-sm text-muted">{{ t(filtered?'Статистика за выбранный период':'За всё время') }}</p>
-      <dl v-if="report" class="flex flex-wrap gap-x-8 gap-y-3 rounded-lg border border-default p-3 text-sm tabular-nums">
+      <dl v-if="report" class="flex flex-wrap gap-x-8 gap-y-3 border-t border-default pt-4 text-sm tabular-nums [&_dd]:font-semibold [&_dd]:text-highlighted">
         <div v-for="[key,label] in usageMetrics" :key="key">
           <dt class="text-muted">{{ t(label) }}</dt><dd>{{ numbers.format(report.usage[key]) }}</dd>
         </div>
@@ -129,7 +129,7 @@ onMounted(()=>void load())
       </template>
     </section>
 
-    <section class="space-y-3" :aria-label="t('История запросов к моделям')">
+    <section class="workspace-surface space-y-3" :aria-label="t('История запросов к моделям')">
       <h3 class="font-semibold text-highlighted">{{ t('История запросов к моделям') }}</h3>
       <p v-if="report?.undated_calls" class="text-sm text-muted">{{ t('Вызовы без даты ({0}) отображаются только за всё время.',numbers.format(report.undated_calls)) }}</p>
       <p v-if="report && !report.calls.length" class="text-sm text-muted">{{ t('Нет записей о запросах к моделям.') }}</p>

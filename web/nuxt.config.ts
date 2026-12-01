@@ -27,7 +27,7 @@ export default defineNuxtConfig({
     },
   },
   ui: { fonts: false },
-  icon: { provider: 'none', clientBundle: { scan: true } },
+  icon: { provider: 'none', clientBundle: { scan: true, icons: ['lucide:sliders-horizontal', 'lucide:users-round', 'lucide:server'] } },
   mdc: { highlight: false },
   nitro: { output: { publicDir: 'dist' } },
 })

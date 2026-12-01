@@ -4,6 +4,13 @@ import {locale, t} from './i18n.ts'
 export type ConfigDocument = {values:ConfigValues;revision:string}
 export type GatewayStatus = {instance_id:string;pid:number;restart_available:boolean}
 
+export const settingsAreas=[
+  {id:'config',label:'Конфигурация',icon:'i-lucide-sliders-horizontal'},
+  {id:'profiles',label:'Профили агентов',icon:'i-lucide-users-round'},
+  {id:'gateway',label:'Шлюз',icon:'i-lucide-server'},
+] as const
+export type SettingsArea = (typeof settingsAreas)[number]['id']
+
 // Config errors deliberately do not use the chat-specific checkedFetch messages.
 export async function settingsRequest<T>(base:URL,path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T> {
   const response=await fetch(new URL(`api/${path}`,base),{

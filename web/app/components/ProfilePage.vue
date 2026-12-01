@@ -76,15 +76,15 @@ onMounted(()=>{void load();void loadAuditMode()})
 </script>
 
 <template>
-  <section :aria-label="t('Профиль')" class="mx-auto w-full max-w-3xl space-y-8 p-4 sm:p-8">
+  <section :aria-label="t('Профиль')" class="mx-auto w-full max-w-3xl space-y-5 p-4 sm:p-8">
     <p v-if="loading" role="status" class="text-sm text-muted">{{ t('Загружаю профиль…') }}</p>
     <div v-if="error" class="space-y-2">
       <p role="alert" class="text-sm text-error">{{ t(error) }}</p>
       <UButton v-if="!profile" :label="t('Повторить')" color="neutral" variant="soft" :loading="loading" @click="load" />
     </div>
     <template v-if="profile">
-      <form class="space-y-5" @submit.prevent="save">
-        <h2 class="text-lg font-semibold text-highlighted">{{ t('Личные данные') }}</h2>
+      <form class="workspace-surface space-y-5" @submit.prevent="save">
+        <h2 class="workspace-title">{{ t('Личные данные') }}</h2>
         <dl class="flex flex-wrap gap-x-12 gap-y-4 text-sm">
           <div class="space-y-1"><dt class="text-muted">{{ t('Роль') }}</dt><dd>{{ t(profile.owner?'Владелец':'Приглашённый пользователь') }}</dd></div>
           <div v-if="profile.telegram_id" class="space-y-1"><dt class="text-muted">{{ t('ID в Telegram') }}</dt><dd>{{ profile.telegram_id }}</dd></div>
@@ -93,12 +93,11 @@ onMounted(()=>{void load();void loadAuditMode()})
           <UInput v-model="name" :aria-label="t('Имя')" name="name" autocomplete="name" :maxlength="200" :disabled="saving || changing" required class="w-full" @update:model-value="saved=false" />
         </UFormField>
         <div class="flex flex-wrap items-center gap-3">
-          <UButton type="submit" :label="t('Сохранить профиль')" :loading="saving" :disabled="changing || !name.trim()" />
+          <UButton type="submit" :label="t('Сохранить профиль')" class="workspace-action" :loading="saving" :disabled="changing || !name.trim()" />
           <p v-if="saved" role="status" class="text-sm text-success">{{ t('Профиль сохранён.') }}</p>
         </div>
       </form>
-      <USeparator />
-      <section :aria-label="t('Проверка инструментов в новых диалогах')" class="space-y-3">
+      <section :aria-label="t('Проверка инструментов в новых диалогах')" class="workspace-surface space-y-3">
         <h2 class="text-lg font-semibold text-highlighted">{{ t('Проверка инструментов в новых диалогах') }}</h2>
         <p class="text-sm text-muted">{{ t('Этот режим применяется только к новым диалогам и веткам. Настройки существующих диалогов не изменятся.') }}</p>
         <CommandAuditMenu v-if="auditMode" :mode="auditMode" profile :disabled="auditSaving" :loading="auditSaving" @select="saveAuditMode" />
@@ -106,12 +105,12 @@ onMounted(()=>{void load();void loadAuditMode()})
         <p v-if="auditError" role="alert" class="text-sm text-error">{{ t(auditError) }}</p>
         <UButton v-if="!auditMode && auditError" :label="t('Повторить')" color="neutral" variant="soft" @click="loadAuditMode" />
       </section>
-      <USeparator />
-      <PushSettings />
-      <USeparator />
-      <DeviceConnections />
-      <USeparator />
-      <form v-if="profile.owner" class="space-y-5" @submit.prevent="changePassword">
+      <div class="workspace-surface space-y-6">
+        <PushSettings />
+        <USeparator />
+        <DeviceConnections />
+      </div>
+      <form v-if="profile.owner" class="workspace-surface space-y-5" @submit.prevent="changePassword">
         <div class="space-y-2">
           <h2 class="text-lg font-semibold text-highlighted">{{ t('Пароль') }}</h2>
           <p id="password-requirements" class="text-sm leading-relaxed text-muted">{{ t('Не менее 15 символов. Используйте уникальную длинную фразу; простые повторы и распространённые пароли не принимаются.') }}</p>
