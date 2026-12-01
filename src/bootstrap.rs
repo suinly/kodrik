@@ -375,7 +375,8 @@ pub(crate) async fn build_app_with_access(
     if !isolated {
         context = context
             .with_agents(&std::env::current_dir()?.join("AGENTS.md"))
-            .with_skills(&data.join("skills"));
+            .with_skills(&data.join("skills"))
+            .with_shared_skills(std::env::home_dir().map(|home| home.join(".agents/skills")));
     }
     let tool_auditor = || {
         SystemOne::new(Arc::new(

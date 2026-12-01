@@ -438,8 +438,9 @@ The file must be UTF-8 and at most 32768 bytes. Missing or blank files add no
 instructions and are not created automatically. Read errors, invalid UTF-8 and
 oversized files fail session initialization rather than silently omitting rules.
 
-Project instructions are saved with the session's system prompt, survive
-compaction and restarts, and are inherited by delegated agents. Existing sessions
+Project instructions are saved with the session's system prompt and survive
+compaction and restarts. Delegated agents do not inherit that prompt; pass
+relevant project rules in the delegated task. Existing sessions
 keep their saved instructions, including sessions created before `AGENTS.md`
 support. Use `/new` after adding, editing or removing the file to load the current
 version. Project instructions do not grant extra tool permissions.

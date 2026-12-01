@@ -23,6 +23,25 @@ fn remote_config_needs_no_provider_defaults_to_shell_and_preserves_prefix() {
 }
 
 #[test]
+fn remote_skill_roots_expand_home_only_when_explicitly_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("remote.toml");
+    std::fs::write(
+        &path,
+        "server = 'https://example.com/'\nskill_roots = ['~/.agents/skills', 'laptop-skills']\n",
+    )
+    .unwrap();
+    let home = std::env::home_dir().unwrap();
+    assert_eq!(
+        RemoteConfig::load(&path).unwrap().skill_roots,
+        [
+            home.join(".agents/skills"),
+            dir.path().join("laptop-skills")
+        ]
+    );
+}
+
+#[test]
 fn remote_config_rejects_insecure_urls_unknown_options_and_unselected_optional_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("remote.toml");

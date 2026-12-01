@@ -5,9 +5,17 @@ where you launch Kodrik. It is loaded into the main agent's system instructions;
 start `/new` to pick up changes. See [Project instructions](configuration.md#project-instructions-personality-and-system-prompt)
 for scope and limits. Skills below remain available on demand.
 
-Kodrik combines built-in skills with `skills/*/SKILL.md` in the current
-[space directory](storage.md#chat-spaces) at the first
-message of each new session. This works in CLI, TUI, Telegram and web chat. Use `/new`
+For standalone CLI/TUI and the owner's private Telegram/web chats, Kodrik combines
+three skill sources at the first message of each new session. In order of
+precedence (highest first):
+
+1. `skills/*/SKILL.md` in the current [space directory](storage.md#chat-spaces)
+2. `~/.agents/skills/*/SKILL.md` in the home directory of the Kodrik process
+3. Built-in skills
+
+The home catalog is read in place; Kodrik does not create it or copy skills into
+it. On a server, `~` refers to the server account, not to the connecting device.
+Shared skills are not imported into isolated chats. Use `/new`
 after adding, removing or changing skill metadata. Existing sessions keep
 their saved catalog; older sessions without one load it on their next request.
 

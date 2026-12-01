@@ -255,6 +255,10 @@ Authorization = "Bearer REPLACE_WITH_LOCAL_TOKEN"
 Replace the corresponding top-level settings rather than duplicating them, and
 keep them before the MCP tables. The example skill directory is relative to
 `remote.toml` and must exist; put skills in `laptop-skills/<name>/SKILL.md`.
+To share the laptop's Agent Skills catalog, explicitly set
+`skill_roots = ["~/.agents/skills"]` instead. `~/` is resolved on the laptop;
+home skills are not shared by default. This includes the selected folder and
+its resources in the existing local-access consent, not the entire home directory.
 Omit `optional_mcp` for a required provider: failure then prevents attachment
 rather than silently dropping it. Reopen the remote TUI after configuration
 changes, then explicitly attach again.

@@ -349,7 +349,19 @@ impl RemoteConfig {
             ),
             label,
             allow_shell: settings.allow_shell,
-            skill_roots: settings.skill_roots.into_iter().map(resolve).collect(),
+            skill_roots: settings
+                .skill_roots
+                .into_iter()
+                .map(|path| {
+                    if let Ok(relative) = path.strip_prefix("~") {
+                        Ok(std::env::home_dir()
+                            .context("Cannot resolve home directory for skill_roots")?
+                            .join(relative))
+                    } else {
+                        Ok(resolve(path))
+                    }
+                })
+                .collect::<anyhow::Result<_>>()?,
             mcp: settings.mcp,
             optional_mcp: settings.optional_mcp,
         })

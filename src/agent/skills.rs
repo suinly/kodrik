@@ -12,8 +12,8 @@ pub(super) fn is_builtin_name(name: &str) -> bool {
         .is_some()
 }
 
-pub(super) fn load_catalog(root: &Path) -> anyhow::Result<String> {
-    render_catalog(catalog(root)?, &root.canonicalize()?)
+pub(super) fn load_catalog(root: &Path, shared: Option<&Path>) -> anyhow::Result<String> {
+    render_catalog(catalog(root, shared)?, &root.canonicalize()?)
 }
 
 pub(super) fn route_review(catalog: &str) -> Cow<'_, str> {
@@ -44,15 +44,27 @@ pub(super) fn route_review(catalog: &str) -> Cow<'_, str> {
     Cow::Owned(routed)
 }
 
-pub(super) fn catalog(root: &Path) -> anyhow::Result<BTreeMap<String, serde_json::Value>> {
+pub(super) fn catalog(
+    root: &Path,
+    shared: Option<&Path>,
+) -> anyhow::Result<BTreeMap<String, serde_json::Value>> {
     let _lock = builtin::install(root)?;
     let mut skills = BTreeMap::new();
-    for directory in [root.join(".system"), root.to_path_buf()] {
-        for skill in load_skills(&directory)? {
-            // Metadata validation guarantees a string name. Valid user skills win.
-            skills.insert(skill["name"].as_str().unwrap().to_owned(), skill);
+    let mut add = |entries: Vec<serde_json::Value>| {
+        skills.extend(
+            entries
+                .into_iter()
+                .map(|skill| (skill["name"].as_str().unwrap().to_owned(), skill)),
+        );
+    };
+    add(load_skills(&root.join(".system"))?);
+    if let Some(shared) = shared {
+        match load_skills(shared) {
+            Ok(entries) => add(entries),
+            Err(error) => log::warn!("Skipping shared skills at {}: {error:#}", shared.display()),
         }
     }
+    add(load_skills(root)?);
     Ok(skills)
 }
 
@@ -273,7 +285,7 @@ mod tests {
         std::fs::create_dir(root.path().join("without-skill")).unwrap();
         std::fs::write(root.path().join("README.md"), "ignored").unwrap();
 
-        let catalog = load_catalog(root.path()).unwrap();
+        let catalog = load_catalog(root.path(), None).unwrap();
         assert!(catalog.contains("Quoted: description"));
         assert!(catalog.contains("Review code carefully."));
         assert!(catalog.find("alpha").unwrap() < catalog.find("zebra").unwrap());
@@ -300,21 +312,25 @@ mod tests {
     #[test]
     fn missing_or_empty_catalog_gets_builtins_but_io_errors_are_not_ignored() {
         let root = tempfile::tempdir().unwrap();
-        assert!(load_catalog(root.path()).unwrap().contains("skill-creator"));
         assert!(
-            load_catalog(&root.path().join("missing"))
+            load_catalog(root.path(), None)
+                .unwrap()
+                .contains("skill-creator")
+        );
+        assert!(
+            load_catalog(&root.path().join("missing"), None)
                 .unwrap()
                 .contains("skill-creator")
         );
         let file = root.path().join("file");
         std::fs::write(&file, "not a directory").unwrap();
-        assert!(load_catalog(&file).is_err());
+        assert!(load_catalog(&file, None).is_err());
     }
 
     #[test]
     fn extracts_development_bundles_with_valid_skill_metadata_and_resources() {
         let root = tempfile::tempdir().unwrap();
-        let catalog = catalog(root.path()).unwrap();
+        let catalog = catalog(root.path(), None).unwrap();
         for name in [
             "ponytail",
             "ponytail-audit",
@@ -370,7 +386,7 @@ mod tests {
             "---\nname: skill-creator\ndescription: Custom creation workflow\n---\nUSER BODY",
         )
         .unwrap();
-        let catalog = load_catalog(root.path()).unwrap();
+        let catalog = load_catalog(root.path(), None).unwrap();
         assert!(catalog.contains("Custom creation workflow"));
         assert!(catalog.contains("skill-creator/SKILL.md"));
         assert!(!catalog.contains(".system/skill-creator"));
@@ -378,7 +394,7 @@ mod tests {
         assert_eq!(catalog.matches("- skill-creator (").count(), 1);
 
         std::fs::write(&path, "invalid skill").unwrap();
-        let catalog = load_catalog(root.path()).unwrap();
+        let catalog = load_catalog(root.path(), None).unwrap();
         assert!(catalog.contains(".system/skill-creator/SKILL.md"));
         assert!(!catalog.contains("Custom creation workflow"));
     }

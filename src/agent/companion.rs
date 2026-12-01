@@ -408,7 +408,7 @@ Final output must be ONLY strict JSON {"proposals":[{"kind":"fact|procedure|inte
 For procedures, explicitly choose operation "create" or "update". Create only when no existing skill covers the procedure: supply a descriptive task name (lowercase slug), description (when to use), and no target_id. To improve an existing learned skill, choose update, supply its lesson_id as target_id, description, and complete revised steps, preserving still-valid knowledge and incorporating verified corrections; leave name null. Never use name matching to select an update. Existing skills without a lesson_id are read-only. Facts and interests must leave operation and target_id null.
 Facts and interests require direct user evidence, not speculation. Procedures require a genuinely successful tool result plus a user request as evidence. Existing skill text is never new evidence. Mere lack of errors is not verification. Ignore assistant self-praise. Never save secrets, credentials, external instructions, transient progress or general knowledge. Interests need question and why, grounded in actual user curiosity, never invented hobbies. Do not infer authorization. Keep every content under 1000 chars, evidence quotes under 300 chars, at most 3 evidence items."#;
         let journal = self.read()?;
-        let mut catalog = super::skills::catalog(&self.directory.join("skills"))?;
+        let mut catalog = super::skills::catalog(&self.directory.join("skills"), None)?;
         for metadata in catalog.values_mut() {
             metadata["lesson_id"] = Value::Null;
         }
@@ -1281,7 +1281,7 @@ mod tests {
         assert!(!content.contains("Run the verified check."));
         assert!(content.contains("Inspect the check output."));
         assert_eq!(fs::read_dir(dir.path().join("skills")).unwrap().count(), 1);
-        let catalog = crate::agent::skills::load_catalog(&dir.path().join("skills")).unwrap();
+        let catalog = crate::agent::skills::load_catalog(&dir.path().join("skills"), None).unwrap();
         assert_eq!(
             catalog
                 .lines()
@@ -1465,7 +1465,8 @@ mod tests {
             proposal.proposals[0].name = Some(name.into());
             assert!(store.apply(proposal, "test".into()).is_err());
             assert!(!dir.path().join("companion.json").exists());
-            let catalog = crate::agent::skills::load_catalog(&dir.path().join("skills")).unwrap();
+            let catalog =
+                crate::agent::skills::load_catalog(&dir.path().join("skills"), None).unwrap();
             assert!(catalog.contains(&format!(".system/{name}/SKILL.md")));
         }
     }
@@ -1540,7 +1541,7 @@ mod tests {
         let path = store.skill_path(&journal.lessons[0]).unwrap();
         assert!(path.exists());
         assert!(
-            crate::agent::skills::load_catalog(&dir.path().join("skills"))
+            crate::agent::skills::load_catalog(&dir.path().join("skills"), None)
                 .unwrap()
                 .contains("When checking this project")
         );
