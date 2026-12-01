@@ -178,6 +178,67 @@ async fn child_model_selection_uses_configured_roles_and_honors_a_fixed_parent()
 }
 
 #[tokio::test]
+async fn child_records_cached_tokens_available_only_in_streaming_responses() {
+    use axum::{Json, Router, response::IntoResponse, routing::post};
+    use serde_json::{Value, json};
+
+    let app = Router::new().route(
+        "/responses",
+        post(|Json(request): Json<Value>| async move {
+            let mut response = json!({
+                "output": [{"type":"message","content":[{"type":"output_text","text":"done"}]}],
+                "usage": {"input_tokens":100,"output_tokens":20,"total_tokens":120}
+            });
+            if request["stream"] == true {
+                response["usage"]["input_tokens_details"] = json!({"cached_tokens":40});
+                let event = json!({"type":"response.completed","response":response});
+                (
+                    [("content-type", "text/event-stream")],
+                    format!("data: {event}\n\n"),
+                )
+                    .into_response()
+            } else {
+                Json(response).into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::open_async(dir.path().into())
+        .await
+        .unwrap();
+    let agent = Agent::new(
+        Arc::new(crate::agent::llm::OpenAiLlm::new(
+            "test",
+            Some("test"),
+            Some(base),
+        )),
+        ToolRegistry::default(),
+        ContextBuilder::new("worker"),
+    );
+    let manager = Subagents::new(Arc::new(agent.child_agent()), store)
+        .await
+        .unwrap();
+    let (_finished, receiver) = watch::channel(false);
+    let parent = ParentContext {
+        session: Session::new(SessionId::new("parent")),
+        finished: receiver,
+    };
+    let child = manager.spawn(&parent, "inspect".into()).await.unwrap();
+    let child = manager
+        .wait(&parent.session, &child.id, 3000)
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(child.status, Status::Completed, "{:?}", child.error);
+    let usage = manager.token_usage(&child).await.unwrap().unwrap();
+    assert_eq!(usage.cached_tokens, Some(40));
+    assert!(!usage.partial);
+}
+
+#[tokio::test]
 async fn children_run_in_parallel_without_copying_parent_rules_or_history() {
     let (_dir, manager, parent, _finished, mut seen, gates) = setup().await;
     let first = manager.spawn(&parent, "first".into()).await.unwrap();

@@ -869,7 +869,9 @@ impl Agent {
                 };
                 requests += 1;
                 // Preserve non-streaming callers; headless steering still needs text events.
-                let stream = progress.is_some() || incoming.is_some();
+                // Some providers only report cached tokens in streaming responses.
+                let stream =
+                    progress.is_some() || incoming.is_some() || session.child_policy.is_some();
                 let (tx, rx) = mpsc::channel(100);
                 let model_progress = if checkpoint.is_some() {
                     progress.map(|_| &tx)
