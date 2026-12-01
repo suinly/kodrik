@@ -449,7 +449,8 @@ impl Chat {
         }
         snapshot["subagents"] = json!(children);
         snapshot["command_approvals"] = json!(self.sessions.pending_command_approvals(id).await?);
-        snapshot["command_audit_mode"] = json!(self.sessions.command_audit_mode(id).await?);
+        snapshot["command_audit_mode"] = json!(view.command_audit_mode);
+        snapshot["command_audit_changes"] = json!(view.command_audit_changes);
         self.decorate_versions(id, &mut snapshot).await?;
         self.decorate_origins(id, &view.session, &mut snapshot)
             .await?;

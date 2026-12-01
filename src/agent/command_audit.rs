@@ -561,6 +561,35 @@ fn create_mode_triggers(db: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn migrate_mode_changes(db: &Connection) -> anyhow::Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS command_audit_changes (
+        id INTEGER PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        generation TEXT NOT NULL, before_message INTEGER NOT NULL,
+        created_at TEXT NOT NULL, previous_mode TEXT NOT NULL, mode TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS command_audit_changes_session ON command_audit_changes(session_id,generation,id);")?;
+    Ok(())
+}
+
+pub(super) fn mode_changes(db: &Connection, session: &Session) -> anyhow::Result<Vec<Value>> {
+    let mut stmt = db.prepare(
+        "SELECT id,before_message,created_at,previous_mode,mode
+        FROM command_audit_changes WHERE session_id=?1 AND generation=?2 ORDER BY id",
+    )?;
+    Ok(stmt
+        .query_map(
+            params![session.id().as_str(), session.generation()],
+            |row| {
+                Ok(
+                    json!({"id":row.get::<_, i64>(0)?, "before_message":row.get::<_, i64>(1)?,
+            "created_at":row.get::<_, String>(2)?, "from":row.get::<_, String>(3)?,
+            "to":row.get::<_, String>(4)?}),
+                )
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 fn default_mode(db: &Connection) -> anyhow::Result<CommandAuditMode> {
     let mode: Option<String> = db
         .query_row(
@@ -644,7 +673,7 @@ fn personal_audit_owner(session: &Session) -> bool {
             .is_some_and(|chat| chat.starts_with('-'))
 }
 
-fn audit_mode(db: &Connection, id: &str) -> anyhow::Result<CommandAuditMode> {
+pub(super) fn audit_mode(db: &Connection, id: &str) -> anyhow::Result<CommandAuditMode> {
     let Some(session) = audit_owner(db, id)? else {
         return default_mode(db);
     };
@@ -963,7 +992,12 @@ fn set_audit_mode(db: &Connection, id: &str, mode: CommandAuditMode) -> anyhow::
                     .is_some_and(|chat| chat.starts_with('-'))),
         "Personal session required"
     );
+    let previous = audit_mode(db, id)?;
     db.execute("INSERT INTO command_audit_modes VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,mode=excluded.mode", params![id, session.generation(), mode.code()])?;
+    if previous != mode {
+        db.execute("INSERT INTO command_audit_changes(session_id,generation,before_message,created_at,previous_mode,mode) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, session.generation(), i64::try_from(session.messages().len())?, chrono::Utc::now().to_rfc3339(), previous.code(), mode.code()])?;
+    }
     notify_pending_approvals(db, id)?;
     Ok(())
 }

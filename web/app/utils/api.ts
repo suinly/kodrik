@@ -24,6 +24,7 @@ export type MessagePart =
 export type ChatMessage = { id: string; role: 'user' | 'assistant'; parts: MessagePart[]; browser_context?:BrowserContext|null; created_at?:string|null; versions?:string[]; version?:number };
 export type Subagent = {id:string;task:string;status:'running'|'completed'|'stopped'|'failed'|'interrupted';result:string|null;error:string|null;model?:string|null;profile_name?:string;cancel_requested?:boolean;token_usage?:TokenUsage|null;cost?:CostTotal|null};
 export type CommandAuditMode = 'trusted'|'review'|'ask'|'read_only';
+export type CommandAuditChange = {id:number;before_message:number;created_at:string;from:CommandAuditMode;to:CommandAuditMode};
 export type RegisteredDevice = {id:string;label:string;expires_at:number};
 export type EnvironmentStatus = {session_id:string;environment?:{connection_id:string;generation:string}|null;label:string;project_root:string;state:string;reason?:string|null};
 export type CommandApproval = {id:string;run_id:string;call_id:string;tool_name?:string;arguments_json?:string;target?:{tool_kind:string;environment:{connection_id:string;generation:string};project_root:string;label?:string};cmd:string;workdir:string|null;reason:string;reason_code?:string;description?:string;description_ru?:string};
@@ -109,6 +110,7 @@ export type Snapshot = {
   subagents?: Subagent[];
   command_approvals?: CommandApproval[];
   command_audit_mode?: CommandAuditMode;
+  command_audit_changes?: CommandAuditChange[];
   phase: string | { Failed?: { reason: string }; Parked?: { reason: string }; EnvironmentPaused?: { reason: string } } | null;
   blocked_reason: string | null;
   live: { current: Partial | null; interrupted: Partial | null };

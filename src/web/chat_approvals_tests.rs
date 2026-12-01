@@ -133,6 +133,7 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
     pending(&store, session, &id).await;
     let before = snapshot(&fixture, &id).await;
     assert_eq!(before["command_audit_mode"], "review");
+    assert_eq!(before["command_audit_changes"], json!([]));
     assert_eq!(before["command_approvals"].as_array().unwrap().len(), 1);
     let url = format!("{}api/chat/sessions/{id}/command-audit", fixture.base);
     let guest = AuthStore::new(data.path())
@@ -194,12 +195,15 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
             .status(),
         404
     );
-    for (mode, code) in [
-        (CommandAuditMode::Trusted, "trusted"),
-        (CommandAuditMode::Ask, "ask"),
-        (CommandAuditMode::Review, "review"),
-        (CommandAuditMode::ReadOnly, "read_only"),
-    ] {
+    for (index, (mode, code, from)) in [
+        (CommandAuditMode::Trusted, "trusted", "review"),
+        (CommandAuditMode::Ask, "ask", "trusted"),
+        (CommandAuditMode::Review, "review", "ask"),
+        (CommandAuditMode::ReadOnly, "read_only", "review"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         assert_eq!(
             fixture
                 .request(
@@ -215,6 +219,11 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
         );
         let after = snapshot(&fixture, &id).await;
         assert_eq!(after["command_audit_mode"], code);
+        let changes = after["command_audit_changes"].as_array().unwrap();
+        assert_eq!(changes.len(), index + 1);
+        assert_eq!(changes[index]["from"], from);
+        assert_eq!(changes[index]["to"], code);
+        assert!(changes[index]["created_at"].is_string());
         assert!(after["revision"].as_i64().unwrap() > before["revision"].as_i64().unwrap());
         if mode == CommandAuditMode::Trusted {
             assert_eq!(after["command_approvals"], json!([]));
@@ -232,6 +241,21 @@ async fn command_audit_mode_requires_session_auth_and_keeps_other_sessions_uncha
             mode
         );
     }
+    store
+        .set_command_audit_mode(&id, CommandAuditMode::ReadOnly)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot(&fixture, &id).await["command_audit_changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        snapshot(&fixture, &other).await["command_audit_changes"],
+        json!([])
+    );
 }
 
 #[tokio::test]

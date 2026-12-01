@@ -15,8 +15,14 @@ use crate::agent::{
 pub struct LlmContext<'a> {
     pub instructions: Cow<'a, str>,
     pub messages: Cow<'a, [Message]>,
-    // Positioned developer context, including clocks and immutable remote receipts.
+    // Positioned developer notes: clocks, remote receipts and request-local state.
     pub(crate) turn_clocks: Vec<(usize, String)>,
+}
+
+impl LlmContext<'_> {
+    pub(crate) fn append_developer_note(&mut self, note: String) {
+        self.turn_clocks.push((self.messages.len(), note));
+    }
 }
 
 #[derive(Clone)]

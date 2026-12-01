@@ -819,11 +819,11 @@ impl Agent {
                 if self.command_auditor.is_some() {
                     let mode = super::command_audit::effective_mode(session, checkpoint.as_deref())
                         .await?;
-                    context
-                        .instructions
-                        .to_mut()
-                        .push_str("\n\n## Current tool audit mode\n");
-                    context.instructions.to_mut().push_str(mode.guidance());
+                    // This request-local state must not change the cached history prefix.
+                    context.append_developer_note(format!(
+                        "## Current tool audit mode\n{}",
+                        mode.guidance()
+                    ));
                 }
                 if browser_client_id.is_some() && !self.isolated() {
                     context

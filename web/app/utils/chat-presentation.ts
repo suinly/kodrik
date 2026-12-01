@@ -1,8 +1,26 @@
 import {locale,t} from './i18n.ts'
-import type {ChatMessage,MessagePart,EnvironmentStatus,FilePart} from './api'
+import type {ChatMessage,MessagePart,EnvironmentStatus,FilePart,CommandAuditChange,CommandAuditMode} from './api'
 
 export type ToolPart = Extract<MessagePart,{type:'dynamic-tool'}>
 type MessageBlock = {kind:'tools';tools:ToolPart[]} | {kind:'content';part:Exclude<MessagePart,ToolPart>}
+
+export function auditModeLabel(mode:CommandAuditMode):string {
+  return t({trusted:'Разрешать всё',review:'Проверка ИИ',ask:'Спрашивать всегда',read_only:'Только чтение'}[mode])
+}
+
+export function conversationTimeline(messages:ChatMessage[],changes:CommandAuditChange[]) {
+  const rows:({key:string;message:ChatMessage;audit?:never}|{key:string;audit:CommandAuditChange;message?:never})[]=[]
+  let next=0
+  for(const message of messages) {
+    const index=Number(message.id.split(':').at(-1))
+    for(let audit=changes[next];audit && audit.before_message<=index;audit=changes[++next]) {
+      rows.push({key:`audit:${audit.id}`,audit})
+    }
+    rows.push({key:message.id,message})
+  }
+  for(const audit of changes.slice(next)) rows.push({key:`audit:${audit.id}`,audit})
+  return rows
+}
 
 // Presentation only: legacy handoffs are stored as user turns, not user-authored text.
 export function handoffNotice(message:ChatMessage):{source:string;context:string}|null {

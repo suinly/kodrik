@@ -2294,7 +2294,10 @@ impl LlmProvider for ReadOnlyAgentModel {
         _: &[&dyn Tool],
         _: Option<&tokio::sync::mpsc::Sender<crate::agent::AgentEvent>>,
     ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
-        assert!(context.instructions.contains("Read only (read_only)"));
+        assert!(!context.instructions.contains("Current tool audit mode"));
+        let (position, note) = context.turn_clocks.last().expect("missing audit mode note");
+        assert_eq!(*position, context.messages.len());
+        assert!(note.contains("Read only (read_only)"));
         let output = if context
             .messages
             .iter()

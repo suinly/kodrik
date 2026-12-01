@@ -805,6 +805,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_audit_mode_only_changes_the_final_developer_message() {
+        use crate::agent::{ContextBuilder, session::Session};
+
+        let session: Session = serde_json::from_value(json!({
+            "id": "audit-cache",
+            "messages": [{"User": {"content": "Inspect this"}}],
+            "message_times": ["2026-11-27T10:00:00Z"]
+        }))
+        .unwrap();
+        let builder = ContextBuilder::new("base");
+        let mut requests = Vec::new();
+        for mode in ["review", "read_only"] {
+            let mut context = builder.build(&session);
+            context.append_developer_note(format!("## Current tool audit mode\n{mode}"));
+            let (llm, finish, server) = streaming_server(Some(json!({
+                "type": "response.completed", "response": {"output": []}
+            })))
+            .await;
+            let (progress, _events) = mpsc::channel(32);
+            finish.send(()).unwrap();
+            llm.generate(&context, &[], Some(&progress)).await.unwrap();
+            let mut request = server.await.unwrap();
+            let note = request["input"].as_array_mut().unwrap().pop().unwrap();
+            assert_eq!(note["role"], "developer");
+            assert_eq!(
+                note["content"],
+                format!("## Current tool audit mode\n{mode}")
+            );
+            assert_eq!(request["input"][1]["content"], "Inspect this");
+            requests.push(request);
+        }
+        assert_eq!(requests[0], requests[1]);
+    }
+
+    #[tokio::test]
     async fn reasoning_effort_is_serialized_only_when_configured() {
         use axum::{Router, http::header, routing::post};
 

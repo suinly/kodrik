@@ -106,6 +106,8 @@ pub(crate) struct ConversationView {
     pub busy: bool,
     pub blocked_reason: Option<String>,
     pub queued: Vec<serde_json::Value>,
+    pub command_audit_mode: super::command_audit::CommandAuditMode,
+    pub command_audit_changes: Vec<serde_json::Value>,
 }
 
 pub(crate) const LATEST_RUN_SQL: &str =
@@ -217,7 +219,9 @@ impl SqliteSessionStore {
                 let photos=message["images"].as_array().map_or(0,Vec::len);
                 queued.push(serde_json::json!({"id":value["id"],"text":message["text"],"browser_context":message["browser_context"],"files":files,"photos":photos,"webhook":message["source"]["interface"]=="webhook"}));
             }
-            Ok(ConversationView{revision,session,run,busy,blocked_reason,queued})
+            let command_audit_mode = super::command_audit::audit_mode(&tx, &id)?;
+            let command_audit_changes = super::command_audit::mode_changes(&tx, &session)?;
+            Ok(ConversationView{revision,session,run,busy,blocked_reason,queued,command_audit_mode,command_audit_changes})
         }).await
     }
     pub(crate) async fn save_live(

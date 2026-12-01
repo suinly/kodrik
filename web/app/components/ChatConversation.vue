@@ -3,7 +3,7 @@ import {t} from '../utils/i18n'
 import {createBrowserCommandPoller} from '../utils/browser-commands'
 import {createTabBridge,type BrowserContext} from '../utils/browser-tab'
 import { api, checkedFetch, endpoint, login, requestStatus, AuthenticationError, ConversationNotFoundError, backoff, watchSnapshots, messageOf, type Conversation, type ConversationDraft, type Snapshot, type ChatMessage, type CommandAuditMode } from '../utils/api'
-import {supersededDocuments,matchingMessages} from '../utils/chat-presentation'
+import {supersededDocuments,matchingMessages,conversationTimeline,auditModeLabel,formatMessageTime} from '../utils/chat-presentation'
 import {compactionActive,formatCompaction} from '../utils/compaction'
 import { TableKit } from '@tiptap/extension-table'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
@@ -90,6 +90,7 @@ const connection = ref('')
 const hint = ref(pending?.files?.length ? t("Повторно выберите вложения, если предыдущая отправка не была принята.") : '')
 const authExpired = ref(false)
 const snapshot = ref<Snapshot | null>(null)
+const timeline = computed(()=>conversationTimeline(snapshot.value?.messages ?? [],snapshot.value?.command_audit_changes ?? []))
 const visibility=useDocumentVisibility()
 const focused=useWindowFocus()
 let readRevision:string|undefined
@@ -684,16 +685,23 @@ onBeforeUnmount(()=>clearInterval(compactionTimer))
       <div ref="transcript" data-testid="chat-transcript" class="min-h-0 flex-1 overflow-y-auto overscroll-contain" :class="{'flex flex-col justify-end':home}" @scroll="trackScroll">
         <div ref="transcriptContent" class="reading-column conversation-messages mx-auto w-full max-w-3xl space-y-5 px-4 py-6 sm:px-6">
           <p v-if="loading" role="status" class="text-muted text-sm"> {{ t("Загружаю историю…") }} </p>
-          <div v-if="!loading && !submitting && !snapshot?.messages.length && !queuedMessages.length && !snapshot?.command_approvals?.length" class="conversation-empty text-center space-y-3" :class="home ? 'pb-4' : 'py-12'">
+          <div v-if="!loading && !submitting && !timeline.length && !queuedMessages.length && !snapshot?.command_approvals?.length" class="conversation-empty text-center space-y-3" :class="home ? 'pb-4' : 'py-12'">
             <KodrikLogo v-if="home && !browserSidebar" class="reading-wordmark mx-auto mb-5 h-10" />
             <h1 class="text-2xl font-semibold text-highlighted">{{ home ? t('С чего начнём?') : t('Есть мысль?') }}</h1>
             <p class="text-muted">{{ home ? t('Задайте вопрос, поделитесь идеей или отправьте файл и фото — разберёмся вместе.') : t('Начните с вопроса, задачи, файла или фотографии.') }}</p>
           </div>
-          <ChatItem v-for="message in snapshot?.messages ?? []" :key="message.id" :message="message" :environment="snapshot?.environment" :superseded="superseded" :actions="!editorLocked"
-            :editable="message.role==='user' && !locked && !busy && !snapshot?.queued.length && !editingMessage" :saving="editingMessage===message.id"
-            :search-selected="matches[matchIndex]===message.id"
-            @edit="text=>editMessage(message,text)" @version="id=>emit('navigate',id)"
-            @prompt="text=>{if(!editorLocked){draft=draft.trim()?`${draft}\n\n${text}`:text;focusInput()}}" />
+          <template v-for="row in timeline" :key="row.key">
+            <div v-if="row.audit" class="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-xs text-muted" data-testid="audit-mode-change">
+              <UIcon name="i-lucide-shield" class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('Проверка инструментов: {0}', `${auditModeLabel(row.audit.from)} → ${auditModeLabel(row.audit.to)}`) }}</span>
+              <time :datetime="row.audit.created_at">{{ formatMessageTime(row.audit.created_at) }}</time>
+            </div>
+            <ChatItem v-else-if="row.message" :message="row.message" :environment="snapshot?.environment" :superseded="superseded" :actions="!editorLocked"
+              :editable="row.message.role==='user' && !locked && !busy && !snapshot?.queued.length && !editingMessage" :saving="editingMessage===row.message.id"
+              :search-selected="matches[matchIndex]===row.message.id"
+              @edit="text=>editMessage(row.message!,text)" @version="id=>emit('navigate',id)"
+              @prompt="text=>{if(!editorLocked){draft=draft.trim()?`${draft}\n\n${text}`:text;focusInput()}}" />
+          </template>
           <div v-if="snapshot?.live.current?.text" data-testid="partial">
             <p v-if="snapshot.live.current.status === 'Interrupted'" class="text-muted text-sm"> {{ t("Незавершённая попытка") }} </p>
             <ChatItem :environment="snapshot?.environment" :message="{ id: 'partial', role: 'assistant', parts: [{ type: 'text', text: snapshot.live.current.text }] }" />

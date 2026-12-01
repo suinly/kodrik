@@ -3485,7 +3485,7 @@ test('session command audit header offers four modes with durable state and erro
   try {
     const page=await signedPage(browser,{locale:'en-US',viewport:{width:390,height:844}});
     const snapshot={type:'snapshot',session_id:id,run_id:null,revision:1,busy:false,cancel_requested:false,phase:null,blocked_reason:null,
-      live:{current:null,interrupted:null},plan:null,queued:[],subagents:[],command_approvals:[],command_audit_mode:'trusted',messages:[]};
+      live:{current:null,interrupted:null},plan:null,queued:[],subagents:[],command_approvals:[],command_audit_mode:'trusted',command_audit_changes:[],messages:[]};
     await page.route('**/events',route=>route.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
     await page.route('**/run',route=>route.fulfill({json:snapshot}));
     const changes=[];
@@ -3495,6 +3495,7 @@ test('session command audit header offers four modes with durable state and erro
       changes.push(route.request().postDataJSON());
       if(changes.length===1) {await route.fulfill({status:503,json:{error:'unavailable'}});return;}
       await new Promise(resolve=>{finishSave=resolve});
+      snapshot.command_audit_changes.push({id:changes.length,before_message:0,created_at:'2026-12-01T19:09:00Z',from:snapshot.command_audit_mode,to:changes.at(-1).mode});
       snapshot.command_audit_mode=changes.at(-1).mode;
       if(snapshot.command_audit_mode==='trusted') snapshot.command_approvals=[];
       snapshot.revision++;
@@ -3514,6 +3515,7 @@ test('session command audit header offers four modes with durable state and erro
     await expect(page.getByRole('alert')).toContainText('503');
     await expect(button).toHaveAccessibleName('Tool audit: Allow all');
     await expect(button).toBeEnabled();
+    await expect(page.getByTestId('audit-mode-change')).toHaveCount(0);
     await choose('AI review');
     await expect(button).toBeDisabled();
     await expect.poll(()=>typeof finishSave).toBe('function');finishSave();finishSave=undefined;
@@ -3521,6 +3523,9 @@ test('session command audit header offers four modes with durable state and erro
     await expect(button.locator('[class*="shield-check"]')).toHaveCount(1);
     await expect(composer).toHaveText('Keep the draft');
     await page.reload();await expect(button).toHaveAccessibleName('Tool audit: AI review');
+    const notice=page.getByTestId('audit-mode-change').first();
+    await expect(notice).toContainText('Tool audit: Allow all → AI review');
+    await expect(notice.locator('time')).toHaveAttribute('datetime','2026-12-01T19:09:00Z');
     await choose('Read only');
     await expect.poll(()=>typeof finishSave).toBe('function');finishSave();finishSave=undefined;
     await expect(button).toHaveAccessibleName('Tool audit: Read only');

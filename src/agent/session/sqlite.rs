@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{Session, SessionId, SessionStore};
 
-pub(crate) const VERSION: i64 = 22;
+pub(crate) const VERSION: i64 = 23;
 pub(crate) const DATABASE: &str = "state.sqlite3";
 
 #[derive(Clone)]
@@ -305,6 +305,10 @@ impl SqliteSessionStore {
         if version < 22 {
             crate::agent::command_audit::migrate_read_only_mode(&tx)?;
             tx.pragma_update(None, "user_version", 22)?;
+        }
+        if version < 23 {
+            crate::agent::command_audit::migrate_mode_changes(&tx)?;
+            tx.pragma_update(None, "user_version", 23)?;
         }
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS web_sidebar_queued ON submissions(conversation_id)

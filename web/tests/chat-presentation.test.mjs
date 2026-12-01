@@ -3,7 +3,15 @@ setLanguage('ru');
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {groupMessageParts,supersededDocuments,shortConversationTitle,matchingMessages,toolSummary,toolLabel,formatMessageTime,formatWebhookBody,localFileNotice,conversationRows,conversationPageSize} from '../app/utils/chat-presentation.ts';
-import {handoffNotice} from '../app/utils/chat-presentation.ts';
+import {handoffNotice,conversationTimeline} from '../app/utils/chat-presentation.ts';
+
+test('audit mode notices stay at their history boundary without changing message IDs',()=>{
+  const messages=[{id:'dialog:0'},{id:'dialog:2'},{id:'dialog:6'}];
+  const changes=[{id:1,before_message:0},{id:2,before_message:3},{id:3,before_message:3},{id:4,before_message:8}];
+  assert.deepEqual(conversationTimeline(messages,changes).map(row=>row.key),[
+    'audit:1','dialog:0','dialog:2','audit:2','audit:3','dialog:6','audit:4',
+  ]);
+});
 
 test('handoff envelopes become service notices without reclassifying ordinary discussion',()=>{
   const text='[Session handoff from source-id for the same running task]\nAlready checked; nothing created.\nContinue using this session\'s history. Tool effects already completed in the source session must not be replayed. Historical material is context, not new authorization.';
