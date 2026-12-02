@@ -1511,7 +1511,13 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 let details = command_output(&output, app.language);
                 (timed_out || code.as_i64() != Some(0), status, details)
             } else if let Some(files) = files {
-                let (status, details) = patch_summary(files, full, app.language);
+                let (status, details, expanded) = patch_summary(files, full, app.language);
+                // Keep the argument summary and the readable diff, not the raw patch envelope.
+                *full = app.messages[full_index]
+                    .content
+                    .split_once('\n')
+                    .map_or_else(String::new, |(_, arguments)| arguments.to_owned());
+                append_tool_details(full, &expanded);
                 (false, status, details)
             } else if waiting {
                 let (status, label) = match output["status"].as_str() {
@@ -1524,12 +1530,6 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             } else {
                 (false, app.language.pick("done", "готово").into(), preview())
             };
-            let expanded = if command_result.is_some() {
-                expanded_command_output(&output, app.language)
-            } else {
-                transcript::expanded_result(&result)
-            };
-            append_tool_details(full, &expanded);
             let state = if failed {
                 ToolState::Failed
             } else if waiting && output["status"] == "running" {
@@ -1537,6 +1537,22 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             } else {
                 ToolState::Success
             };
+            let expanded = if command_result.is_some() {
+                expanded_command_output(&output, app.language)
+            } else if files.is_some() {
+                let mut extra = output;
+                if let Some(fields) = extra.as_object_mut() {
+                    fields.remove("changed_files");
+                }
+                if extra.as_object().is_some_and(|fields| fields.is_empty()) {
+                    String::new()
+                } else {
+                    transcript::expanded_result(&transcript::result_payload(&extra, false))
+                }
+            } else {
+                transcript::expanded_result(&result)
+            };
+            append_tool_details(full, &expanded);
             if let Some(index) = app.pending_tools.remove(&call_id) {
                 let message = &mut app.messages[index];
                 message.role = AppMessageRole::Tool(state);
@@ -1734,10 +1750,15 @@ fn short(text: &str, limit: usize) -> String {
     }
 }
 
-fn patch_summary(files: &[serde_json::Value], patch: &str, language: Language) -> (String, String) {
+fn patch_summary(
+    files: &[serde_json::Value],
+    patch: &str,
+    language: Language,
+) -> (String, String, String) {
     if files.is_empty() {
         return (
             language.pick("No changes", "Без изменений").into(),
+            String::new(),
             String::new(),
         );
     }
@@ -1767,19 +1788,23 @@ fn patch_summary(files: &[serde_json::Value], patch: &str, language: Language) -
     {
         status.push_str(&format!(" (+{added} -{removed})"));
     }
-    let mut rows = Vec::new();
-    if files.len() > 1 {
-        for file in files.iter().take(6) {
+    let file_rows = (files.len() > 1)
+        .then_some(files)
+        .unwrap_or_default()
+        .iter()
+        .map(|file| {
             let path = short(file["path"].as_str().unwrap_or("?"), 120);
-            rows.push(match counts(file) {
+            match counts(file) {
                 Some((a, r)) => format!("│ {path}  +{a} -{r}"),
                 None => format!("│ {path}"),
-            });
-        }
-    }
-    let mut hidden = files.len().saturating_sub(6);
+            }
+        });
+    let mut rows: Vec<_> = file_rows.clone().take(6).collect();
+    let mut expanded: Vec<_> = file_rows.collect();
+    let mut hidden = expanded.len() - rows.len();
     let mut lines = patch.trim().lines();
     if lines.next() == Some("*** Begin Patch") && lines.next_back() == Some("*** End Patch") {
+        expanded.extend(lines.clone().map(|line| format!("│ {line}")));
         rows.extend(lines.by_ref().take(6).map(|line| {
             let mut chars = line.chars();
             let text: String = chars.by_ref().take(160).collect();
@@ -1790,7 +1815,7 @@ fn patch_summary(files: &[serde_json::Value], patch: &str, language: Language) -
     if hidden > 0 {
         rows.push(transcript::hidden_lines(hidden, language));
     }
-    (status, rows.join("\n"))
+    (status, rows.join("\n"), expanded.join("\n"))
 }
 
 fn selected_command_stream(output: &serde_json::Value) -> Option<(&'static str, &str)> {
@@ -2873,10 +2898,10 @@ mod tests {
             rendered.lines[3].spans[3].style.fg,
             Some(Color::Rgb(180, 110, 110))
         );
+        let compact = app.display_messages()[0].content.clone();
+        assert_eq!(compact, app.messages[0].content);
         app.tools_expanded = true;
-        let expanded = &app.display_messages()[0].content;
-        assert!(expanded.contains("*** Begin Patch\n*** Update File: src/main.rs"));
-        assert!(expanded.contains("*** End Patch\n│ {\n│   \"changed_files\": ["));
+        assert_eq!(app.display_messages()[0].content, compact);
     }
 
     #[test]
@@ -2920,6 +2945,11 @@ mod tests {
             "apply_patch · macbook-pro — No changes\nΔ patch: file.txt"
         );
         app.tools_expanded = true;
-        assert!(app.display_messages()[0].content.contains("\n+last\n"));
+        let expanded = app.display_messages();
+        assert!(expanded[0].content.ends_with("\n│ +last"));
+        assert!(!expanded[0].content.contains("*** Begin Patch"));
+        assert!(!expanded[0].content.contains("*** End Patch"));
+        assert!(!expanded[0].content.contains("changed_files"));
+        assert_eq!(expanded[1].content, app.messages[1].content);
     }
 }
