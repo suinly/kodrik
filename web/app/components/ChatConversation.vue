@@ -9,8 +9,9 @@ import { TableKit } from '@tiptap/extension-table'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { Slice } from '@tiptap/pm/model'
 import {useDocumentVisibility, useWindowFocus} from '@vueuse/core'
+import type {Wakeup} from '../utils/wakeups'
 
-const props = defineProps<{ conversation: Conversation; draftState: ConversationDraft; blocked: boolean;browserSidebar?:boolean;active?:boolean;initialSnapshot?:Snapshot;navigationRevision?:number;initialSearch?:string;searchOpen?:boolean;start?:()=>Promise<Conversation|undefined> }>()
+const props = defineProps<{ conversation: Conversation; draftState: ConversationDraft; blocked: boolean;browserSidebar?:boolean;active?:boolean;initialSnapshot?:Snapshot;navigationRevision?:number;initialSearch?:string;searchOpen?:boolean;start?:()=>Promise<Conversation|undefined>;completedWakeups?:ReadonlyMap<string,Wakeup> }>()
 const home = computed(() => !!props.start)
 const homeView = !!props.start
 const tabBridge = createTabBridge(window)
@@ -701,7 +702,7 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
               <span>{{ t('Проверка инструментов: {0}', `${auditModeLabel(row.audit.from)} → ${auditModeLabel(row.audit.to)}`) }}</span>
               <time :datetime="row.audit.created_at">{{ formatMessageTime(row.audit.created_at) }}</time>
             </div>
-            <ChatItem v-else-if="row.message" :message="row.message" :environment="snapshot?.environment" :superseded="superseded" :actions="!editorLocked"
+            <ChatItem v-else-if="row.message" :message="row.message" :environment="snapshot?.environment" :superseded="superseded" :actions="!editorLocked" :completed-wakeups="completedWakeups"
               :editable="row.message.role==='user' && !locked && !busy && !snapshot?.queued.length && !editingMessage" :saving="editingMessage===row.message.id"
               :search-selected="matches[matchIndex]===row.message.id"
               @edit="text=>editMessage(row.message!,text)" @version="id=>emit('navigate',id)"

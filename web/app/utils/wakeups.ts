@@ -2,25 +2,44 @@ import {computed, onBeforeUnmount, reactive, ref, watch, type Ref} from 'vue'
 import {base, checkedFetch, messageOf, type Snapshot} from './api'
 import {locale, t} from './i18n'
 
-export type Wakeup = {id:string;instruction:string;due_at:string;status:string;retry_at?:string|null;last_error?:string|null;source_session?:string|null;message?:string|null}
+export type Wakeup = {id:string;instruction:string;due_at:string;status:string;completed_at?:string|null;retry_at?:string|null;last_error?:string|null;source_session?:string|null;source_root_id?:string|null;message?:string|null}
 export type WakeupEvents = Pick<Snapshot,'messages'|'busy'> & Partial<Pick<Snapshot,'blocked_reason'|'phase'|'live'|'plan'|'environment'>>
 const statusLabels:Record<string,string>={pending:'Ожидает',running:'Выполняется',ready:'Готово к отправке',completed:'Завершено',sending:'Отправляется',sent:'Отправлено',cancelled:'Остановлено',uncertain:'Результат неизвестен',failed:'Ошибка обработки'}
 export function wakeupStatus(status:string) {return t(statusLabels[status] ?? status)}
-export function useWakeups(active:Ref<boolean>) {
+export function wakeupCountdown(dueAt:string,now:number,format:Intl.RelativeTimeFormat) {
+  const seconds=Math.max(0,Math.floor((Date.parse(dueAt)-now)/1000))
+  if(!seconds) return t('Сейчас')
+  if(seconds>=86400) return format.format(Math.floor(seconds/86400),'day')
+  if(seconds>=3600) return format.format(Math.floor(seconds/3600),'hour')
+  if(seconds>=60) return format.format(Math.floor(seconds/60),'minute')
+  return format.format(seconds,'second')
+}
+export function useWakeups(active:Ref<boolean>, sidebar?:Ref<boolean>) {
   const items=ref<Wakeup[]>([]), selected=ref<string|null>(null), loading=ref(false), error=ref(''), eventsError=ref(''), eventsLoading=ref(false)
   const events=ref<WakeupEvents|null>(null)
   const current=computed(()=>items.value.find(item=>item.id===selected.value))
+  const listing=computed(()=>active.value || !!sidebar?.value)
+  const nextByConversation=computed(()=>{
+    const next=new Map<string,Wakeup>()
+    for (const item of items.value) {
+      const id=item.source_root_id ?? item.source_session
+      if (!id || item.status!=='pending') continue
+      const previous=next.get(id)
+      if (!previous || Date.parse(item.due_at)<Date.parse(previous.due_at)) next.set(id,item)
+    }
+    return next
+  })
   const dateFormat=computed(()=>new Intl.DateTimeFormat(locale.value,{dateStyle:'short',timeStyle:'short'}))
   let disposed=false, generation=0, pending:Promise<void>|null=null
   let controller:AbortController|null=null
   function load() {
-    if(disposed || !active.value) return Promise.resolve()
+    if(disposed || !listing.value) return Promise.resolve()
     if(pending) return pending
     const revision=generation, requestController=new AbortController()
     controller=requestController;loading.value=true
     const request=(async()=>{
       try {
-        const response=await checkedFetch(new URL('api/wakeups',base),{signal:requestController.signal})
+        const response=await checkedFetch(new URL('api/wakeups',base),{signal:requestController.signal,cache:'no-store'})
         const found:Wakeup[]=await response.json()
         if(!disposed && revision===generation) {items.value=found;error.value=''}
       } catch(reason) {if(!disposed && revision===generation) error.value=messageOf(reason)}
@@ -30,7 +49,7 @@ export function useWakeups(active:Ref<boolean>) {
     return request
   }
   function choose(id:string|null) {selected.value=id}
-  watch(active,(visible,_,onCleanup)=>{
+  watch(listing,(visible,_,onCleanup)=>{
     if(!visible) return
     void load()
     const timer=setInterval(()=>{void load()},3000)
@@ -56,6 +75,6 @@ export function useWakeups(active:Ref<boolean>) {
     onCleanup(()=>{stale=true;controller.abort();clearInterval(timer)})
   },{immediate:true,flush:'sync'})
   onBeforeUnmount(()=>{disposed=true;generation++;controller?.abort()})
-  return reactive({items,selected,current,loading,error,events,eventsError,eventsLoading,dateFormat,load,choose})
+  return reactive({items,selected,current,nextByConversation,loading,error,events,eventsError,eventsLoading,dateFormat,load,choose})
 }
 export type WakeupsState = ReturnType<typeof useWakeups>

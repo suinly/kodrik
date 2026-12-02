@@ -1,5 +1,8 @@
 use super::{WebState, error, internal};
-use crate::agent::reminders::Reminder;
+use crate::agent::{
+    reminders::{Reminder, Status},
+    session::branches::read_branches,
+};
 use axum::{
     Extension, Json, Router,
     extract::Path,
@@ -38,6 +41,24 @@ async fn records(state: &WebState) -> Result<Vec<Reminder>, Response> {
 
 async fn list(Extension(state): Extension<WebState>) -> Result<Json<Value>, Response> {
     let mut tasks = records(&state).await?;
+    let branches = if tasks
+        .iter()
+        .any(|task| task.status == Status::Pending && task.source_session.is_some())
+    {
+        state
+            .chat()
+            .map_err(IntoResponse::into_response)?
+            .sessions
+            .with_connection(|db| read_branches(db))
+            .await
+            .map_err(internal)?
+    } else {
+        Vec::new()
+    };
+    let roots: std::collections::HashMap<_, _> = branches
+        .iter()
+        .map(|branch| (branch.id.as_str(), branch.root.as_str()))
+        .collect();
     tasks.sort_by_key(|task| std::cmp::Reverse(task.due_at));
     Ok(Json(json!(
         tasks
@@ -45,7 +66,9 @@ async fn list(Extension(state): Extension<WebState>) -> Result<Json<Value>, Resp
             .map(|task| json!({
                 "id":task.id, "instruction":task.text, "due_at":task.due_at,
                 "status":task.status, "retry_at":task.retry_at, "last_error":task.last_error,
+                "completed_at":task.completed_at,
                 "source_session":task.source_session, "message":task.message,
+                "source_root_id":task.source_session.as_deref().and_then(|id| roots.get(id).copied()),
             }))
             .collect::<Vec<_>>()
     )))

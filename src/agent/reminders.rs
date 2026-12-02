@@ -104,6 +104,8 @@ pub(crate) struct Reminder {
     pub text: String,
     pub due_at: DateTime<Utc>,
     pub status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<DateTime<Utc>>,
     pub retry_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,7 +335,7 @@ impl ReminderStore {
                     self.validate_instruction(&text)?;
                     let due_at = parse_due(request.due_at, now)?;
                     ensure!(self.journal != "wakeups" || session.is_some(), "Wakeup source session required");
-                    let reminder = Reminder { id: uuid::Uuid::new_v4().to_string(), recipient: recipient.clone(), text, due_at, status: Status::Pending, retry_at: None, last_error: None, source_session: session.map(str::to_owned), message: None, durable: None,creation_key,creation_hash };
+                    let reminder = Reminder { id: uuid::Uuid::new_v4().to_string(), recipient: recipient.clone(), text, due_at, status: Status::Pending, completed_at: None, retry_at: None, last_error: None, source_session: session.map(str::to_owned), message: None, durable: None,creation_key,creation_hash };
                     let output = json!({singular: reminder});
                     records.push(reminder);
                     Ok(output)
@@ -431,6 +433,7 @@ impl ReminderStore {
             } else {
                 Status::Completed
             };
+            record.completed_at = Some(Utc::now());
             record.message = message;
             record.last_error = None;
             record.retry_at = None;
@@ -597,6 +600,7 @@ mod tests {
         let ready = reopened.due(now + chrono::Duration::seconds(2)).unwrap();
         assert_eq!(ready[0].status, Status::Ready);
         assert_eq!(ready[0].message.as_deref(), Some("Build passed"));
+        assert!(ready[0].completed_at.is_some_and(|at| at >= now && at <= Utc::now()));
         assert!(
             reopened
                 .claim(id, now + chrono::Duration::seconds(2))
@@ -636,6 +640,13 @@ mod tests {
                 store.complete_execution(id, None).unwrap();
             }
             store.recover().unwrap();
+            let record = store
+                .history()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            assert_eq!(record.completed_at.is_some(), silent);
         }
         assert!(
             store

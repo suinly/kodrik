@@ -4,7 +4,7 @@ import {locale, t} from '../utils/i18n'
 import { api, base, checkedFetch, endpoint, login, messageOf, type Conversation, type ConversationDraft, type PublishedPage, type Snapshot } from '../utils/api'
 import {conversationTitle,shortConversationTitle,conversationRows,conversationPageSize} from '../utils/chat-presentation'
 import {useWebhooks} from '../utils/webhooks'
-import {useWakeups, wakeupStatus} from '../utils/wakeups'
+import {useWakeups, wakeupCountdown, wakeupStatus} from '../utils/wakeups'
 import {initializePush, pushEnabled, updatePushPresence, refreshPushPermission} from '../utils/push'
 import icon from '../../public/chat/icon.svg?raw'
 import {faviconHref, type ChatActivity} from '../utils/favicon'
@@ -85,7 +85,18 @@ const reportWindowPresence = () => {
 watch([pushConversation,pushEnabled],reportPushPresence)
 useIntervalFn(reportPushPresence,15000)
 const webhooks = useWebhooks(computed(()=>section.value==='webhooks' && !showEvents.value))
-const wakeups = useWakeups(computed(()=>section.value==='wakeups'))
+const dashboardVisible=useDocumentVisibility()
+const wakeups = useWakeups(computed(()=>section.value==='wakeups'),computed(()=>
+  owner.value && dashboardVisible.value==='visible' && (conversationVisible.value && !!selected.value
+    || (section.value==='chat' || showEvents.value) && (desktop.value || menu.value)),
+))
+const completedWakeups=computed(()=>new Map(wakeups.items
+  .filter(item=>owner.value && !!selected.value && item.source_session===selected.value.id
+    && (item.completed_at || ['ready','sending','completed','sent'].includes(item.status)))
+  .map(item=>[item.id,item])))
+const countdownNow=ref(Date.now())
+const countdownFormat=computed(()=>new Intl.RelativeTimeFormat(locale.value,{style:'short'}))
+useIntervalFn(()=>{if(dashboardVisible.value==='visible' && wakeups.nextByConversation.size) countdownNow.value=Date.now()},1000)
 const wakeupSearch = ref('')
 const visibleWakeups = computed(()=>wakeups.items.filter(item=>item.instruction.toLowerCase().includes(wakeupSearch.value.trim().toLowerCase())))
 const webhookSearch = ref('')
@@ -149,7 +160,14 @@ const management = ref<'rename'|'delete'|null>(null)
 const title = ref('')
 const saving = ref(false)
 const drafts = reactive<Record<string,ConversationDraft>>({})
-const visibleSessions = computed(()=>conversationRows(sessions.value))
+const visibleSessions = computed(()=>conversationRows(sessions.value).map(session=>({
+  ...session,nextWakeup:owner.value ? wakeups.nextByConversation.get(session.root_id ?? session.id) : undefined,
+})))
+function countdown(dueAt:string) {return wakeupCountdown(dueAt,countdownNow.value,countdownFormat.value)}
+function conversationRowLabel(session:typeof visibleSessions.value[number]) {
+  const title=conversationTitle(session)
+  return session.nextWakeup ? `${title} · ${t('Ближайшее пробуждение: {0}',countdown(session.nextWakeup.due_at))}` : title
+}
 const pageSize=30
 let listQuery=''
 let nextOffset=0
@@ -376,7 +394,6 @@ function refreshSidebar() {
   }
 }
 const sessionsDirty=ref(false)
-const dashboardVisible=useDocumentVisibility()
 watchEffect(()=>{
   if(!sessionsDirty.value || initializing.value || dashboardVisible.value!=='visible' || !desktop.value && !menu.value || restoring.value || listing.value || creating.value || saving.value || section.value!=='chat' && !showEvents.value) return
   sessionsDirty.value=false
@@ -808,7 +825,7 @@ onMounted(() => {
       <nav :aria-label="t(showEvents?'История событий':'История диалогов')" class="reading-history flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" @scroll.passive="scrollSessions">
         <div v-for="session in visibleSessions" :key="session.root_id ?? session.id" :class="{'sidebar-child':session.nested}" :data-parent-id="session.parent_id ?? undefined" class="sidebar-row relative flex shrink-0 items-center">
         <UButton
-          :aria-label="conversationTitle(session)" :title="conversationTitle(session)" :data-conversation-id="session.id" color="neutral"
+          :aria-label="conversationRowLabel(session)" :title="conversationRowLabel(session)" :data-conversation-id="session.id" color="neutral"
           :variant="(selected?.root_id ?? selected?.id) === (session.root_id ?? session.id) ? 'soft' : 'ghost'"
           :aria-current="(selected?.root_id ?? selected?.id) === (session.root_id ?? session.id) ? 'page' : undefined"
           :disabled="creating" class="sidebar-item sidebar-item-with-actions"
@@ -827,7 +844,13 @@ onMounted(() => {
             <span v-if="session.webhook" class="block truncate text-xs font-normal text-muted">{{ session.webhook.name }}</span>
             <span v-if="session.subagent" class="block truncate text-xs font-normal text-muted">{{ t('Сабагент · только просмотр') }}</span>
             <span v-if="session.snippet" class="block truncate text-xs font-normal text-muted">{{ session.snippet }}</span>
-            <time v-else-if="session.updated_at" :datetime="session.updated_at" class="block text-xs font-normal text-muted">{{ dateFormat.format(new Date(session.updated_at)) }}</time>
+            <span v-if="session.updated_at || session.nextWakeup" class="flex min-w-0 items-center gap-2 text-xs font-normal text-muted">
+              <time v-if="session.updated_at" :datetime="session.updated_at" class="min-w-0 truncate">{{ dateFormat.format(new Date(session.updated_at)) }}</time>
+              <span v-if="session.nextWakeup" class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                <UIcon name="i-lucide-alarm-clock" class="size-3 shrink-0" aria-hidden="true" />
+                <time :datetime="session.nextWakeup.due_at">{{ countdown(session.nextWakeup.due_at) }}</time>
+              </span>
+            </span>
           </span>
         </UButton>
         <UDropdownMenu v-if="!session.subagent" :items="[{label:session.pinned?t('Открепить диалог'):t('Закрепить диалог'),icon:session.pinned?'i-lucide-pin-off':'i-lucide-pin',onSelect:()=>togglePin(session)},{label:t('Переименовать'),icon:'i-lucide-pencil',onSelect:()=>manage(session,'rename')},{label:t('Удалить диалог'),icon:'i-lucide-trash-2',color:'error',disabled:session.busy,onSelect:()=>manage(session,'delete')}]">
@@ -989,7 +1012,7 @@ onMounted(() => {
           <p v-else-if="checkingOwner" role="status" class="p-4 text-sm text-muted">{{ t('Загрузка статистики…') }}</p>
           <p v-else role="alert" class="p-4 text-sm text-error">{{ t('Пользователи доступны только владельцу.') }}</p>
         </div>
-        <ChatConversation v-if="selected || !initializing" v-show="conversationVisible" ref="conversationView" :key="conversationKey" :browser-sidebar="browserSidebar" :conversation="selected ?? homeConversation" :draft-state="draftFor(selected?.id ?? 'new')" :start="selected ? undefined : () => create(true)" :active="conversationVisible" :blocked="creating" :initial-snapshot="conversationSeed" :navigation-revision="navigationRevision" :initial-search="conversationSearch" :search-open="conversationSearchOpen" @close-search="conversationSearchOpen=false;conversationSearch=''" @read="refreshAfterConversationChange" @saved="refreshAfterConversationChange" @navigate="openVersion" @removed="removed" @new="newDraft" />
+        <ChatConversation v-if="selected || !initializing" v-show="conversationVisible" ref="conversationView" :key="conversationKey" :browser-sidebar="browserSidebar" :conversation="selected ?? homeConversation" :completed-wakeups="completedWakeups" :draft-state="draftFor(selected?.id ?? 'new')" :start="selected ? undefined : () => create(true)" :active="conversationVisible" :blocked="creating" :initial-snapshot="conversationSeed" :navigation-revision="navigationRevision" :initial-search="conversationSearch" :search-open="conversationSearchOpen" @close-search="conversationSearchOpen=false;conversationSearch=''" @read="refreshAfterConversationChange" @saved="refreshAfterConversationChange" @navigate="openVersion" @removed="removed" @new="newDraft" />
       </template>
     </UDashboardPanel>
   </UDashboardGroup>

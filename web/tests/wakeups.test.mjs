@@ -18,6 +18,54 @@ async function wakeupsPage() {
 }
 const item={id:'one',instruction:'Check build',due_at:'2026-11-13T12:00:00Z',status:'pending',source_session:'source/one',message:null,last_error:null};
 
+test('conversation list shows only the nearest pending wakeup and updates after cancellation',async t=>{
+  const {page,browser,mount}=await componentPage('ChatDashboard',{},'en');
+  t.after(()=>browser.close());
+  const sessions=[{id:'current-version',root_id:'root',title:'With wakeups'},{id:'other',title:'Without wakeups'}]
+    .map(session=>({...session,updated_at:'2026-11-12T12:00:00Z',busy:false,unread:false}));
+  const near={...item,id:'near',source_session:'old-version',source_root_id:'root'};
+  const far={...near,id:'far',due_at:'2026-12-13T12:00:00Z'};
+  const done={...near,id:'done',due_at:'2026-11-10T12:00:00Z',status:'completed'};
+  let items=[far,done,near];
+  const calls=[];
+  await page.route('**/api/profile',r=>r.fulfill({json:{owner:true}}));
+  await page.route('**/api/chat/sessions?*',r=>r.fulfill({json:sessions}));
+  await page.route('**/api/chat/activity',r=>r.fulfill({json:{busy:false,unread:false}}));
+  await page.route('**/api/wakeups**',r=>{calls.push(r.request().url());return r.fulfill({json:items});});
+  await page.evaluate(()=>{
+    history.replaceState(null,'','/nested/app/chat');
+    window.useColorMode=()=>({value:'light'});
+    window.useHead=()=>{};
+    window.EventSource=class {close() {}};
+    for(const name of ['UDashboardGroup','UDashboardPanel','UDashboardSidebar']) {
+      app.component(name,{setup:(_,{slots})=>()=>h('div',[slots.header?.(),slots.default?.(),slots.body?.()])});
+    }
+    app.component('UIcon',{props:['name'],setup:p=>()=>h('span',{'data-icon':p.name})});
+  });
+  await page.clock.install({time:new Date('2026-11-13T11:44:55Z')});
+  await mount();
+  const row=page.locator('[data-conversation-id="current-version"]');
+  const date=row.locator(`time[datetime="${sessions[0].updated_at}"]`);
+  const countdown=row.locator(`time:not([datetime="${sessions[0].updated_at}"])`);
+  await expect(countdown).toHaveAttribute('datetime',near.due_at);
+  await expect(countdown).toHaveText('in 15 min.');
+  assert.ok(await date.evaluate(el=>el.parentElement.querySelector('[data-icon="i-lucide-alarm-clock"]')!==null));
+  await expect(row.locator('[data-icon="i-lucide-alarm-clock"]')).toHaveCount(1);
+  await expect(row).toHaveAccessibleName(/Next wakeup: in 15 min\./);
+  await expect(page.locator('[data-conversation-id="other"] time')).toHaveCount(1);
+  await page.clock.runFor(10000);
+  await expect(countdown).toHaveText('in 14 min.');
+  await expect(date).toBeVisible();
+  items=[far,done,{...near,status:'cancelled'}];
+  await page.clock.runFor(3000);
+  await expect(countdown).toHaveAttribute('datetime',far.due_at);
+  await expect(countdown).toHaveText('in 30 days');
+  items=[done,{...far,status:'running'}];
+  await page.clock.runFor(3000);
+  await expect(countdown).toHaveCount(0);
+  assert.ok(calls.every(url=>url.endsWith('/api/wakeups')));
+});
+
 test('wakeups poll GET only while active, switch selection safely and stop on unmount',async()=>{
   const {page,browser}=await wakeupsPage();
   try {
@@ -128,5 +176,16 @@ test('chat shows a literal scheduling event outside closed tool steps only in th
       await page.evaluate(value=>{props.message=value},other);
       await expect(time).toHaveCount(0);
     }
+    await page.evaluate(({message,wakeup})=>{
+      props.message=message;
+      props.completedWakeups=new Map([[wakeup.id,{...wakeup,source_session:'web:fork',completed_at:'2026-11-13T12:05:00Z'}]]);
+    },{message,wakeup});
+    await expect(event).toBeVisible();
+    await page.evaluate(wakeup=>{props.completedWakeups=new Map([[wakeup.id,{...wakeup,completed_at:'2026-11-13T12:05:00Z'}]])},wakeup);
+    await expect(page.getByText('Wakeup completed',{exact:false})).toBeVisible();
+    await expect(time).toHaveAttribute('datetime','2026-11-13T12:05:00Z');
+    await page.evaluate(wakeup=>{props.completedWakeups=new Map([[wakeup.id,wakeup]])},wakeup);
+    await expect(page.getByText('Wakeup completed',{exact:false})).toBeVisible();
+    await expect(time).toHaveCount(0);
   } finally {await browser.close()}
 });

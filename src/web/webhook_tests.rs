@@ -16,6 +16,53 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn wakeups_list_resolves_source_branch_to_conversation_root() {
+    let f = Fixture::new().await;
+    for id in ["root", "branch"] {
+        f.chat
+            .sessions
+            .save(&Session::new(SessionId::new(id)))
+            .await
+            .unwrap();
+    }
+    f.chat
+        .sessions
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO web_chat_branches VALUES('branch','root','root',0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let now = chrono::Utc::now();
+    f.chat.wakeups.execute_wakeup(
+        &crate::agent::reminders::Recipient { interface: "telegram:test".into(), chat: "42".into() },
+        "branch",
+        serde_json::from_value(json!({"action":"create","text":"Check build","due_at":(now+chrono::Duration::hours(1)).to_rfc3339()})).unwrap(),
+        now,
+    ).unwrap();
+    let response = f
+        .router
+        .oneshot(
+            Request::builder()
+                .uri("/kodrik/api/wakeups")
+                .header("cookie", &f.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let records: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(records[0]["source_session"], "branch");
+    assert_eq!(records[0]["source_root_id"], "root");
+}
+
+#[tokio::test]
 async fn wakeups_view_is_owner_only_read_only_and_keeps_failed_history() {
     use crate::agent::{AssistantMessage, message::Message, reminders::ReminderStore};
     let f = Fixture::new().await;
