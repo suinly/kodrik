@@ -20,7 +20,7 @@ export type FilePart = { type: 'file'; filename: string; genericLabel?:'photo'|'
 export type MessagePart =
   | { type: 'text'; text: string;format?:'code' }
   | FilePart
-  | { type: 'dynamic-tool'; toolCallId: string; toolName: string; state: string; input: unknown; output?: unknown; errorText?: string; images?:FilePart[]; origin?:ToolOrigin; attachment_saved?:boolean };
+  | { type: 'dynamic-tool'; toolCallId: string; toolName: string; state: string; input: unknown; output?: unknown; liveOutput?:{stdout:string;stderr:string}; errorText?: string; images?:FilePart[]; origin?:ToolOrigin; attachment_saved?:boolean };
 export type ChatMessage = { id: string; role: 'user' | 'assistant'; parts: MessagePart[]; browser_context?:BrowserContext|null; created_at?:string|null; versions?:string[]; version?:number };
 export type Subagent = {id:string;task:string;status:'running'|'completed'|'stopped'|'failed'|'interrupted';result:string|null;error:string|null;model?:string|null;profile_name?:string;cancel_requested?:boolean;token_usage?:TokenUsage|null;cost?:CostTotal|null};
 export type CommandAuditMode = 'trusted'|'review'|'ask'|'read_only';

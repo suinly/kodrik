@@ -81,6 +81,26 @@ fn bound_value(value: &mut Value, max: usize) {
     }
 }
 
+fn remote_live(view: &crate::agent::run_view::RunView) -> Value {
+    const LIVE_BYTES: usize = 32 * 1024;
+    let mut live = json!(view.live);
+    live.as_object_mut().unwrap().remove("tool_output");
+    // Reserve room for the preview before bounding model text (including committed text).
+    // Keep the preview in run metadata, not in the incremental history frames.
+    if let Some(preview) = super::super::chat_stream::active_tool_preview(view) {
+        let preview = json!(preview);
+        // Account for the new property and leave room for bound_value's truncation marker.
+        let size = serde_json::to_vec(&preview).unwrap().len() + ",\"tool_output\":".len();
+        if size <= LIVE_BYTES - 1024 {
+            bound_value(&mut live, LIVE_BYTES - size);
+            live["tool_output"] = preview;
+            return live;
+        }
+    }
+    bound_value(&mut live, LIVE_BYTES);
+    live
+}
+
 fn bound_control_text(value: &mut Value) {
     if let Some(text) = value.as_str().filter(|text| text.len() > 4096) {
         *value = json!(format!("{}…", text.chars().take(1024).collect::<String>()));
@@ -411,12 +431,12 @@ impl Chat {
             "phase":view.run.as_ref().map(|r| &r.run.phase),
             "started_at":view.run.as_ref().map(|r| r.run.started_at),
             "finished_at":view.run.as_ref().and_then(|r| r.run.finished_at),
-            "live":view.run.as_ref().map(|r| &r.live),
+            "live":view.run.as_ref().map(remote_live),
             "remote_operations":view.run.as_ref().map(|r| &r.remote_operations),
             "command_approvals":self.sessions.pending_command_approvals(id.as_str()).await.map_err(internal)?,
             "command_audit_mode":self.sessions.command_audit_mode(id.as_str()).await.map_err(internal)?});
         // Output budgets must never erase busy/phase or silently discard pending controls.
-        for field in ["live", "remote_operations", "compaction"] {
+        for field in ["remote_operations", "compaction"] {
             bound_value(&mut run[field], 32 * 1024);
         }
         for field in ["model", "blocked_reason"] {

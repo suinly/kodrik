@@ -113,7 +113,14 @@ pub(super) fn expanded_result(text: &str) -> String {
 }
 
 pub(super) fn result_preview(text: &str, language: crate::i18n::Language) -> String {
-    let mut lines = text.lines();
+    preview_lines(text.lines(), language, false)
+}
+
+fn preview_lines<'a>(
+    mut lines: impl Iterator<Item = &'a str>,
+    language: crate::i18n::Language,
+    reversed: bool,
+) -> String {
     let mut preview = lines
         .by_ref()
         .take(4)
@@ -123,12 +130,16 @@ pub(super) fn result_preview(text: &str, language: crate::i18n::Language) -> Str
     if hidden > 0 {
         preview.push(hidden_lines(hidden, language));
     }
+    if reversed {
+        preview.reverse();
+    }
     preview.join("\n")
 }
 
 impl App {
     pub fn remove_full_tool(&mut self, index: usize) {
         remove_row(&mut self.full_tools, index);
+        remove_row(&mut self.live_tools, index);
         remove_row(&mut self.history_images, index);
     }
 
@@ -171,17 +182,37 @@ impl App {
                         .content
                         .split_once('\n')
                         .unwrap_or((&message.content, ""));
-                    if full.is_empty() {
-                        return message;
-                    }
-                    if self.tools_expanded {
+                    if self.tools_expanded && !full.is_empty() {
                         message.content = format!("{header}\n{full}");
-                    } else if super::tool_call_name(header) != "exec_command"
+                    } else if !full.is_empty()
+                        && super::tool_call_name(header) != "exec_command"
                         && full.strip_suffix('\n').unwrap_or(full) != compact
                         && !compact.lines().next_back().is_some_and(is_hidden_line_hint)
                     {
                         message.content.push('\n');
                         message.content.push_str(expand_hint(self.language));
+                    }
+                }
+                if let Some(output) = self.live_tools.get(&index) {
+                    for (stream, text) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        // Treat command output as text, never as terminal escape sequences.
+                        let text: String = text
+                            .chars()
+                            .filter(|c| !c.is_control() || matches!(*c, '\n' | '\t'))
+                            .collect();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        super::append_tool_details(&mut message.content, &format!("│ {stream}"));
+                        let shown = if self.tools_expanded {
+                            expanded_result(&text)
+                        } else {
+                            preview_lines(text.lines().rev(), self.language, true)
+                        };
+                        super::append_tool_details(&mut message.content, &shown);
                     }
                 }
                 message

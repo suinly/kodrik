@@ -2,6 +2,7 @@ use super::{config::RemoteConfig, protocol::*, supervisor::Supervisor};
 use crate::agent::{
     Image,
     session::SessionId,
+    tools::exec_command::{LIVE_OUTPUT, LiveCapture, execute_until},
     tools::{ApplyPatchTool, ExecCommandTool, Tool, ToolOutput, ViewImageTool},
 };
 #[cfg(windows)]
@@ -353,12 +354,21 @@ impl LocalEnvironment {
         self: &Arc<Self>,
         call: Invocation,
     ) -> anyhow::Result<OperationReceipt> {
+        self.execute_with_preview(call, None).await
+    }
+
+    pub(super) async fn execute_with_preview(
+        self: &Arc<Self>,
+        call: Invocation,
+        capture: Option<LiveCapture>,
+    ) -> anyhow::Result<OperationReceipt> {
         if matches!(call.tool_id.as_str(), "apply_patch" | "exec_command") {
             // The admitted operation owns cleanup even if its transport task is dropped.
+            // Task locals do not cross spawn: pass the capture to this job explicitly.
             let environment = self.clone();
-            tokio::spawn(async move { environment.execute_inner(call).await }).await?
+            tokio::spawn(async move { environment.execute_inner(call, capture).await }).await?
         } else {
-            self.execute_inner(call).await
+            self.execute_inner(call, None).await
         }
     }
 
@@ -388,7 +398,11 @@ impl LocalEnvironment {
         Ok(())
     }
 
-    async fn execute_inner(self: &Arc<Self>, call: Invocation) -> anyhow::Result<OperationReceipt> {
+    async fn execute_inner(
+        self: &Arc<Self>,
+        call: Invocation,
+        capture: Option<LiveCapture>,
+    ) -> anyhow::Result<OperationReceipt> {
         encode_frame(&ServerFrame::Invoke {
             invocation: call.clone(),
         })?;
@@ -514,13 +528,13 @@ impl LocalEnvironment {
                 }
                 stopped = true;
             };
-            match crate::agent::tools::exec_command::execute_until(
-                arguments,
-                Some(self.supervisor.clone()),
-                stop,
-            )
-            .await
-            {
+            let execution = execute_until(arguments, Some(self.supervisor.clone()), stop);
+            let result = if let Some(capture) = capture {
+                LIVE_OUTPUT.scope(capture, execution).await
+            } else {
+                execution.await
+            };
+            match result {
                 Ok((output, stopped)) => (Ok(output), stopped),
                 Err(error) => (Err(error), stopped),
             }

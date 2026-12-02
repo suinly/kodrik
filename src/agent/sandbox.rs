@@ -235,7 +235,26 @@ impl Sandbox {
                     .env("HOME", "/workspace")
                     .limits(limits)
                     .build();
-                let result = tokio::time::timeout(duration, bash.exec(&args.cmd)).await;
+                let result = if super::tools::exec_command::LIVE_OUTPUT
+                    .try_with(|_| ())
+                    .is_ok()
+                {
+                    tokio::time::timeout(
+                        duration,
+                        bash.exec_streaming(
+                            &args.cmd,
+                            Box::new(|stdout, stderr| {
+                                super::tools::exec_command::report_live(
+                                    stdout.as_bytes(),
+                                    stderr.as_bytes(),
+                                );
+                            }),
+                        ),
+                    )
+                    .await
+                } else {
+                    tokio::time::timeout(duration, bash.exec(&args.cmd)).await
+                };
                 match result {
                     Ok(Ok(out)) => json!({"stdout":out.stdout.to_string(), "stderr":out.stderr.to_string(),
                         "exit_code":out.exit_code,"timed_out":false,

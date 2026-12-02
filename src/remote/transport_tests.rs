@@ -135,9 +135,24 @@ fn suspend_gap_invalidates_live_authority_even_before_fifteen_second_expiry() {
 }
 #[tokio::test]
 async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops() {
+    client_preview_fixture(false).await;
+}
+
+#[tokio::test]
+async fn negotiated_preview_precedes_receipt_and_is_not_replayed() {
+    client_preview_fixture(true).await;
+}
+
+async fn client_preview_fixture(preview: bool) {
     use super::{client::RemoteClient, config::RemoteConfig, local::LocalEnvironment};
     use futures::{SinkExt, StreamExt};
-    use tokio_tungstenite::{accept_async, tungstenite::Message};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+        },
+    };
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let credential = dir.path().join("device");
@@ -161,9 +176,13 @@ async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops(
         optional_mcp: vec![],
     };
     let environment = LocalEnvironment::open(&config, dir.path()).await.unwrap();
+    #[cfg(unix)]
+    let cmd = "echo once >> effect; echo preview-stdout; echo preview-stderr >&2; sleep 1";
+    #[cfg(windows)]
+    let cmd = "echo once >> effect; echo preview-stdout; [Console]::Error.WriteLine('preview-stderr'); Start-Sleep -Seconds 1";
     let call = Invocation {
         tool_id: "exec_command".into(),
-        arguments: json!({"cmd":"echo once >> effect"}),
+        arguments: json!({"cmd":cmd}),
         ..call()
     };
     let key = call.environment.clone();
@@ -171,7 +190,16 @@ async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops(
         let call = call.clone();
         async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(stream).await.unwrap();
+            let mut socket = accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                if preview {
+                    response
+                        .headers_mut()
+                        .insert(LIVE_PREVIEW_HEADER, "1".parse().unwrap());
+                }
+                Ok(response)
+            })
+            .await
+            .unwrap();
             let hello = socket.next().await.unwrap().unwrap();
             assert!(matches!(
                 decode_frame::<ClientFrame>(&hello.into_data()).unwrap(),
@@ -189,7 +217,8 @@ async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops(
                 ))
                 .await
                 .unwrap();
-            for _ in 0..2 {
+            for attempt in 0..2 {
+                let mut saw_preview = false;
                 socket
                     .send(Message::Binary(
                         encode_frame(&ServerFrame::Invoke {
@@ -203,8 +232,33 @@ async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops(
                 loop {
                     let frame = socket.next().await.unwrap().unwrap();
                     match decode_frame::<ClientFrame>(&frame.into_data()).unwrap() {
+                        ClientFrame::ExecPreview { preview: update } => {
+                            assert!(
+                                preview && attempt == 0,
+                                "legacy servers and replay must see no preview"
+                            );
+                            assert_eq!(update.environment, call.environment);
+                            assert_eq!(update.run_id, call.run_id);
+                            assert_eq!(update.call_id, call.call_id);
+                            saw_preview |= update.output.stdout.contains("preview-stdout")
+                                && update.output.stderr.contains("preview-stderr");
+                        }
                         ClientFrame::Receipt { receipt } => {
+                            assert_eq!(saw_preview, preview && attempt == 0);
                             assert_eq!(receipt.state, OperationState::Completed);
+                            let output = receipt.result.unwrap().output;
+                            assert!(
+                                output["stdout"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("preview-stdout")
+                            );
+                            assert!(
+                                output["stderr"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("preview-stderr")
+                            );
                             socket
                                 .send(Message::Binary(
                                     encode_frame(&ServerFrame::ReceiptAck {
@@ -258,6 +312,88 @@ async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops(
         environment.execute(call).await.is_err(),
         "socket loss left local authority alive"
     );
+}
+
+#[test]
+fn preview_requires_active_dispatched_exec_and_matching_identity() {
+    use super::transport::Peer;
+    use crate::agent::tools::exec_command::LiveOutput;
+
+    let call = Invocation {
+        tool_id: "exec_command".into(),
+        ..call()
+    };
+    let (peer, _reader) = Peer::new();
+    let mut pending = peer.register(call.clone()).unwrap();
+    let rx = pending.preview.as_mut().unwrap();
+    let snapshot = |label: &str| {
+        ExecPreview::new(
+            &call,
+            LiveOutput {
+                stdout: label.into(),
+                stderr: String::new(),
+            },
+        )
+    };
+    peer.preview(snapshot("not dispatched")).unwrap();
+    assert!(!rx.has_changed().unwrap());
+    pending.dispatch().unwrap();
+    let rx = pending.preview.as_mut().unwrap();
+    let mut update = snapshot("wrong generation");
+    update.environment.generation = Uuid::new_v4();
+    peer.preview(update).unwrap();
+    let mut update = snapshot("wrong run");
+    update.run_id.push('x');
+    peer.preview(update).unwrap();
+    let mut update = snapshot("wrong call");
+    update.call_id.push('x');
+    peer.preview(update).unwrap();
+    assert!(!rx.has_changed().unwrap());
+    peer.preview(snapshot("first")).unwrap();
+    peer.preview(snapshot("cumulative second")).unwrap();
+    assert_eq!(
+        rx.borrow_and_update().as_ref().unwrap().stdout,
+        "cumulative second"
+    );
+
+    peer.finish(OperationReceipt {
+        invocation: call.clone(),
+        arguments_hash: arguments_hash(&call.arguments).unwrap(),
+        state: OperationState::Completed,
+        result: None,
+    })
+    .unwrap();
+    peer.preview(snapshot("late")).unwrap();
+    assert_eq!(
+        pending.result.try_recv().unwrap().state,
+        OperationState::Completed
+    );
+    assert_eq!(rx.borrow().as_ref().unwrap().stdout, "cumulative second");
+    assert!(
+        rx.has_changed().is_err(),
+        "finished preview mailbox should be closed"
+    );
+}
+
+#[test]
+fn preview_wire_bounds_do_not_split_utf8() {
+    use crate::agent::tools::exec_command::LiveOutput;
+    let output = LiveOutput {
+        stdout: format!("{}!", "界".repeat(9000)),
+        stderr: String::new(),
+    };
+    let mut preview = ExecPreview::new(&call(), output.clone());
+    let bytes = encode_frame(&ClientFrame::ExecPreview {
+        preview: preview.clone(),
+    })
+    .unwrap();
+    let ClientFrame::ExecPreview { preview: decoded } = decode_frame(&bytes).unwrap() else {
+        panic!("expected preview")
+    };
+    assert!(output.stdout.ends_with(&decoded.output.stdout));
+    assert!(decoded.output.stdout.len() <= 8192);
+    preview.output = output;
+    assert!(encode_frame(&ClientFrame::ExecPreview { preview }).is_err());
 }
 
 #[test]

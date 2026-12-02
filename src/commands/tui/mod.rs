@@ -256,6 +256,7 @@ async fn run_session_inner(
                 app.messages.clear();
                 app.history_images.clear();
                 app.full_tools.clear();
+                app.live_tools.clear();
                 app.shown_approvals.clear();
                 app.pending_tools.clear();
                 app.streaming_message = None;
@@ -553,6 +554,7 @@ async fn run_session_inner(
                 }
                 refresh_waiting(&mut app, &runner, &session_id).await;
                 app.task_finished_at = Some(chrono::Utc::now());
+                app.live_tools.clear();
                 app.compacting = false;
                 if app.compaction_progress.as_ref().is_some_and(|progress| progress.finished_at.is_none()) {
                     app.compaction_progress = None;
@@ -1226,6 +1228,8 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     let source_changed = app.session != saved.session;
     if !source_changed
         && app.full_tools == saved.full_tools
+        && app.pending_tools == saved.pending_tools
+        && app.live_tools.is_empty()
         && transcript::same_images(&app.history_images, &saved.history_images)
         && app.plan == saved.plan
         && app.plan_details == saved.plan_details
@@ -1261,6 +1265,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     app.messages = saved.messages;
     app.history_images = saved.history_images;
     app.full_tools = saved.full_tools;
+    app.live_tools.clear();
     if source_changed {
         app.tools_expanded = false;
     }
@@ -1490,6 +1495,7 @@ fn project_progress(
             app.session_cost = None;
             app.streaming_message = None;
             app.pending_tools.clear();
+            app.live_tools.clear();
             app.scroll = 0;
             app.push_kodrik_message(crate::agent::session_change_notice(
                 app.language,
@@ -1558,6 +1564,13 @@ fn project_progress(
             app.full_tools.insert(app.messages.len(), arguments_full);
             app.pending_tools.insert(call_id, app.messages.len());
             app.push_tool_message(header);
+        }
+        AgentEvent::ToolOutput { call_id, output } => {
+            let Some(&index) = app.pending_tools.get(&call_id) else {
+                return false;
+            };
+            app.live_tools.insert(index, output);
+            return true;
         }
         AgentEvent::ToolFinished {
             call_id,
@@ -1675,6 +1688,7 @@ fn project_progress(
                 app.history_images.insert(full_index, images);
             }
             if let Some(index) = app.pending_tools.remove(&call_id) {
+                app.live_tools.remove(&index);
                 let message = &mut app.messages[index];
                 message.role = AppMessageRole::Tool(state);
                 let header_end = message.content.find('\n').unwrap_or(message.content.len());
@@ -1987,6 +2001,64 @@ fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_tool_output_replaces_preview_then_yields_to_final_result() {
+        use crate::agent::tools::exec_command::LiveOutput;
+        use serde_json::json;
+
+        let mut app = App::default();
+        let preview = |call_id: &str, stdout: &str, stderr: &str| AgentEvent::ToolOutput {
+            call_id: call_id.into(),
+            output: LiveOutput {
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            },
+        };
+        assert!(!show_progress(&mut app, preview("missing", "early", "")));
+        show_progress(
+            &mut app,
+            AgentEvent::ToolStarted {
+                call_id: "call".into(),
+                name: "exec_command".into(),
+                arguments: json!({"cmd":"printf test"}),
+            },
+        );
+        assert!(show_progress(&mut app, preview("call", "first", "")));
+        assert!(app.display_messages()[0].content.contains("first"));
+        let tail = "updated\nline 2\nline 3\nline 4\nline 5";
+        assert!(show_progress(&mut app, preview("call", tail, "")));
+        assert!(app.display_messages()[0].content.contains("line 5"));
+        assert!(!app.display_messages()[0].content.contains("updated"));
+        assert!(app.tool_details_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)));
+        assert!(show_progress(
+            &mut app,
+            preview("call", tail, "diagnostic\u{1b}")
+        ));
+        let shown = app.display_messages();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].content.contains("line 5"));
+        assert!(shown[0].content.contains("updated"));
+        assert!(shown[0].content.contains("diagnostic"));
+        assert!(!shown[0].content.contains('\u{1b}'));
+        assert!(!shown[0].content.contains("first"));
+        assert!(!app.messages[0].content.contains("updated"));
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "call".into(),
+                failed: false,
+                output: json!({"exit_code":0,"stdout":"canonical result"}),
+            },
+        );
+        assert!(!show_progress(&mut app, preview("call", "late", "")));
+        assert!(app.tools_expanded);
+        let shown = app.display_messages();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].content.contains("canonical result"));
+        assert!(!shown[0].content.contains("updated"));
+        assert!(!shown[0].content.contains("diagnostic"));
+    }
 
     fn sample_image(format: image::ImageFormat) -> crate::agent::Image {
         crate::agent::Image::from_bytes(&crate::agent::image::tests::sample(format)).unwrap()

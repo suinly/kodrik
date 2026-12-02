@@ -1,4 +1,4 @@
-use crate::agent::{message::ToolOutput, session::SessionId};
+use crate::agent::{message::ToolOutput, session::SessionId, tools::exec_command::LiveOutput};
 use anyhow::ensure;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -10,6 +10,11 @@ use uuid::Uuid;
 pub(crate) const MAX_FRAME_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_CHUNK_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+// Advertised only by gateways that accept ExecPreview. Strict v1 Hello/Welcome stay unchanged.
+pub(crate) const LIVE_PREVIEW_HEADER: &str = "x-kodrik-exec-preview";
+pub(super) const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+const MAX_PREVIEW_STREAM_BYTES: usize = 8 * 1024;
+const MAX_PREVIEW_ID_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +106,53 @@ pub(crate) struct OperationReceipt {
     pub result: Option<ToolOutput>,
 }
 
+/// Ephemeral cumulative tails, never receipt evidence or input to the model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExecPreview {
+    pub environment: EnvironmentKey,
+    pub run_id: String,
+    pub call_id: String,
+    pub output: LiveOutput,
+}
+
+impl ExecPreview {
+    pub(super) fn supported_call(call: &Invocation) -> bool {
+        call.tool_id == "exec_command" && Self::bounded_ids(&call.run_id, &call.call_id)
+    }
+
+    pub(super) fn new(call: &Invocation, mut output: LiveOutput) -> Self {
+        for stream in [&mut output.stdout, &mut output.stderr] {
+            let start =
+                stream.ceil_char_boundary(stream.len().saturating_sub(MAX_PREVIEW_STREAM_BYTES));
+            stream.drain(..start);
+        }
+        Self {
+            environment: call.environment.clone(),
+            run_id: call.run_id.clone(),
+            call_id: call.call_id.clone(),
+            output,
+        }
+    }
+
+    fn bounded_ids(run_id: &str, call_id: &str) -> bool {
+        run_id.len() <= MAX_PREVIEW_ID_BYTES && call_id.len() <= MAX_PREVIEW_ID_BYTES
+    }
+
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            Self::bounded_ids(&self.run_id, &self.call_id),
+            "Preview identity exceeds limit"
+        );
+        ensure!(
+            self.output.stdout.len() <= MAX_PREVIEW_STREAM_BYTES
+                && self.output.stderr.len() <= MAX_PREVIEW_STREAM_BYTES,
+            "Preview output exceeds limit"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EnvironmentStatus {
@@ -124,6 +176,9 @@ pub(crate) enum ClientFrame {
     },
     Receipt {
         receipt: OperationReceipt,
+    },
+    ExecPreview {
+        preview: ExecPreview,
     },
     ResultChunk {
         environment: EnvironmentKey,
@@ -361,6 +416,7 @@ impl WireFrame for ClientFrame {
     fn validate(&self) -> anyhow::Result<()> {
         match self {
             Self::Hello { manifest, .. } => validate_manifest(manifest)?,
+            Self::ExecPreview { preview } => preview.validate()?,
             Self::ResultChunk {
                 data,
                 arguments_hash,

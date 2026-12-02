@@ -1,6 +1,7 @@
-use super::protocol::*;
+use super::{protocol::*, transport::Peer};
 use crate::{
     agent::session::{SessionId, SessionStore, SqliteSessionStore},
+    agent::tools::exec_command::{LIVE_OUTPUT, replace_live},
     web::auth::{AuthStore, devices::DeviceIdentity},
 };
 use anyhow::ensure;
@@ -530,21 +531,36 @@ impl EnvironmentService {
                 .ok_or_else(|| anyhow::anyhow!("Remote evidence missing"));
         }
         // One-shot durable gate has committed: any delivery uncertainty stays unknown, never retried.
-        if peer
-            .outgoing
-            .try_send(ServerFrame::Invoke {
-                invocation: invocation.clone(),
-            })
-            .is_ok()
-        {
+        if pending.dispatch().is_ok() {
             let mut closed = peer.closed.subscribe();
-            let timeout = (invocation.deadline - chrono::Utc::now())
-                .to_std()
-                .unwrap_or_default();
-            tokio::select! {
-                result=&mut pending.result=>if let Ok(receipt)=result {return Ok(receipt);},
-                _=async {let _=closed.wait_for(|closed|*closed).await;}=>{},
-                _=tokio::time::sleep(timeout)=>{},
+            let now = Instant::now();
+            let timeout = now
+                + (invocation.deadline - chrono::Utc::now())
+                    .to_std()
+                    .unwrap_or_default();
+            let mut tick = tokio::time::interval_at(now + PREVIEW_INTERVAL, PREVIEW_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let preview = LIVE_OUTPUT.try_with(|_| ()).is_ok();
+            loop {
+                tokio::select! {
+                    biased;
+                    result=&mut pending.result=>{
+                        if let Ok(receipt)=result {return Ok(receipt);}
+                        break;
+                    },
+                    _=async {let _=closed.wait_for(|closed|*closed).await;}=>break,
+                    _=tokio::time::sleep_until(timeout)=>break,
+                    _=tick.tick(), if preview && pending.preview.is_some()=>{
+                        let rx = pending.preview.as_mut().expect("preview receiver exists");
+                        if rx.has_changed().unwrap_or(false) {
+                            let output = rx.borrow_and_update().clone();
+                            if let Some(output) = output {
+                                // This future executes inside the proxy tool's capture scope.
+                                replace_live(output);
+                            }
+                        }
+                    },
+                }
             }
         } else {
             peer.close();
@@ -556,6 +572,29 @@ impl EnvironmentService {
             .remote_operation(&invocation.run_id, &invocation.call_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Remote evidence missing"))
+    }
+
+    pub(crate) async fn preview(
+        &self,
+        key: &EnvironmentKey,
+        peer: &Arc<Peer>,
+        preview: ExecPreview,
+    ) -> anyhow::Result<()> {
+        if &preview.environment != key || self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let bindings = self.bindings.lock().await;
+        // The socket already authenticates the device. Match the current, live binding and the
+        // actual receiving peer without per-preview database work on the receipt path.
+        if bindings.values().any(|binding| {
+            &binding.key == key
+                && binding.expires > Instant::now()
+                && binding.scope_lease.live()
+                && binding.peer.as_ref().is_some_and(|p| Arc::ptr_eq(p, peer))
+        }) {
+            peer.preview(preview)?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn disconnect(&self, key: &EnvironmentKey) -> anyhow::Result<()> {

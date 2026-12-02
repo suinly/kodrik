@@ -76,7 +76,7 @@ where
     let Some(service) = (state.resolve)(device.account).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    upgrade
+    let mut response = upgrade
         .max_message_size(MAX_FRAME_BYTES)
         .max_frame_size(MAX_FRAME_BYTES)
         .write_buffer_size(0)
@@ -85,7 +85,11 @@ where
             if let Err(error) = serve(socket, device, service).await {
                 log::warn!("Remote environment disconnected: {error:#}");
             }
-        })
+        });
+    response
+        .headers_mut()
+        .insert(LIVE_PREVIEW_HEADER, "1".parse().unwrap());
+    response
 }
 async fn send(socket: &mut WebSocket, frame: &ServerFrame) -> anyhow::Result<()> {
     tokio::time::timeout(
@@ -159,6 +163,7 @@ async fn serve(
                         ClientFrame::Heartbeat{environment}=>{ensure!(environment==key && clock.renew(),"Stale heartbeat");service.heartbeat(&key).await?;expiry=tokio::time::Instant::now()+LEASE;send(&mut socket,&ServerFrame::HeartbeatAck{environment:key.clone()}).await?;},
                         ClientFrame::Close{environment}=>{ensure!(environment==key,"Stale close");break;},
                         ClientFrame::Hello{..}=>anyhow::bail!("Duplicate hello"),
+                        ClientFrame::ExecPreview{preview}=>service.preview(&key, &peer, preview).await?,
                         ClientFrame::ResultChunk{ref run_id,ref call_id,..}=>{
                             service.authorize_receipt(device.device_id, &session_id, &key).await?;
                             let id=(run_id.clone(),call_id.clone());

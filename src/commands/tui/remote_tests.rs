@@ -14,6 +14,44 @@ fn snapshot() -> RemoteChatSnapshot {
 }
 
 #[test]
+fn remote_live_tool_output_survives_refresh_and_is_replaced_by_final() {
+    use super::remote::project;
+
+    let mut snapshot = snapshot();
+    snapshot.messages[1]["parts"][0] = json!({
+        "type":"dynamic-tool", "toolCallId":"tool", "toolName":"exec_command",
+        "state":"input-available", "input":{"cmd":"printf test"}
+    });
+    snapshot.run.as_mut().unwrap()["live"] = json!({
+        "current":{"status":"Committed","text":"already saved"},
+        "tool_output":{"call_id":"tool","output":{"stdout":"remote live","stderr":"remote warning"}}
+    });
+    let mut app = App::default();
+    project(&mut app, &snapshot).unwrap();
+    app.tools_expanded = true;
+    project(&mut app, &snapshot).unwrap();
+    let shown = app.display_messages();
+    assert!(shown[1].content.contains("remote live"));
+    assert!(shown[1].content.contains("remote warning"));
+    assert!(app.tools_expanded);
+    assert!(
+        app.streaming_message.is_none(),
+        "committed text was duplicated"
+    );
+
+    // Even stale preview metadata cannot overwrite an already finished tool.
+    let part = &mut snapshot.messages[1]["parts"][0];
+    part["state"] = json!("output-available");
+    part["output"] = json!({"exit_code":0,"stdout":"remote final"});
+    project(&mut app, &snapshot).unwrap();
+    let shown = app.display_messages();
+    assert_eq!(shown.len(), 3);
+    assert!(shown[1].content.contains("remote final"));
+    assert!(!shown[1].content.contains("remote live"));
+    assert!(app.tools_expanded);
+}
+
+#[test]
 fn remote_stop_reasons_follow_interface_language() {
     for (reason, russian) in [
         ("Stopped by user", "Остановлено пользователем"),
@@ -63,6 +101,36 @@ fn remote_context_tokens_follow_server_snapshots() {
 }
 
 #[test]
+fn stats_report_survives_same_conversation_refresh_but_not_switch() {
+    let mut app = App::default();
+    let mut view = snapshot();
+    remote::project(&mut app, &view).unwrap();
+    app.stats_report = Some("Session token report".into());
+    view.revision += 1;
+    remote::project(&mut app, &view).unwrap();
+    let messages = app.display_messages();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|row| row.content == "Session token report")
+            .count(),
+        1
+    );
+    assert!(matches!(
+        messages.last().unwrap().role,
+        AppMessageRole::Kodrik
+    ));
+
+    view.session_id = SessionId::new("other-session");
+    remote::project(&mut app, &view).unwrap();
+    assert!(
+        !app.display_messages()
+            .iter()
+            .any(|row| row.content == "Session token report")
+    );
+}
+
+#[test]
 fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_without_data() {
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -92,36 +160,6 @@ fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_with
     let row = footer(&terminal);
     assert!(!row.contains("12K") && !row.contains('$'), "{row}");
     assert!(!row.contains('%'), "{row}");
-}
-
-#[test]
-fn stats_report_survives_same_conversation_refresh_but_not_switch() {
-    let mut app = App::default();
-    let mut view = snapshot();
-    remote::project(&mut app, &view).unwrap();
-    app.stats_report = Some("Session token report".into());
-    view.revision += 1;
-    remote::project(&mut app, &view).unwrap();
-    let messages = app.display_messages();
-    assert_eq!(
-        messages
-            .iter()
-            .filter(|row| row.content == "Session token report")
-            .count(),
-        1
-    );
-    assert!(matches!(
-        messages.last().unwrap().role,
-        AppMessageRole::Kodrik
-    ));
-
-    view.session_id = SessionId::new("other-session");
-    remote::project(&mut app, &view).unwrap();
-    assert!(
-        !app.display_messages()
-            .iter()
-            .any(|row| row.content == "Session token report")
-    );
 }
 
 #[test]

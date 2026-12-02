@@ -62,6 +62,10 @@ pub enum AgentEvent {
         name: String,
         arguments: serde_json::Value,
     },
+    ToolOutput {
+        call_id: String,
+        output: super::tools::exec_command::LiveOutput,
+    },
     ToolFinished {
         call_id: String,
         failed: bool,
@@ -1337,7 +1341,7 @@ impl Agent {
                                 }
                             }
                             Permission::Allowed => {
-                                charge::scope(spawn_charge.clone(), super::run_state::CURRENT_EXECUTION
+                                let work = charge::scope(spawn_charge.clone(), super::run_state::CURRENT_EXECUTION
                                     .scope(
                                         checkpoint
                                             .as_ref()
@@ -1397,8 +1401,14 @@ impl Agent {
                                                 ),
                                             ),
                                         ),
-                                    ))
-                                    .await
+                                    ));
+                                super::run_view::collect_tool_output(
+                                    checkpoint.as_deref(),
+                                    progress,
+                                    &call.call_id,
+                                    work,
+                                )
+                                .await
                             }
                         };
                         if result.as_ref().is_err_and(|error| {

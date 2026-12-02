@@ -1,5 +1,5 @@
 use super::protocol::*;
-use crate::agent::tools::ToolOutput;
+use crate::agent::tools::{ToolOutput, exec_command::LiveOutput};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -134,12 +134,20 @@ fn continuous_time() -> std::time::Duration {
 pub(crate) struct Peer {
     pub(crate) outgoing: mpsc::Sender<ServerFrame>,
     pub(crate) closed: watch::Sender<bool>,
-    pending: Mutex<HashMap<CallId, oneshot::Sender<OperationReceipt>>>,
+    pending: Mutex<HashMap<CallId, PendingEntry>>,
+}
+struct PendingEntry {
+    result: oneshot::Sender<OperationReceipt>,
+    preview: Option<watch::Sender<Option<LiveOutput>>>,
+    environment: EnvironmentKey,
+    deadline: chrono::DateTime<chrono::Utc>,
+    dispatched: bool,
 }
 pub(crate) struct Pending {
     peer: Arc<Peer>,
     call: Invocation,
     pub(crate) result: oneshot::Receiver<OperationReceipt>,
+    pub(super) preview: Option<watch::Receiver<Option<LiveOutput>>>,
 }
 impl Peer {
     pub(crate) fn new() -> (Arc<Self>, mpsc::Receiver<ServerFrame>) {
@@ -165,13 +173,49 @@ impl Peer {
         let id = (call.run_id.clone(), call.call_id.clone());
         ensure!(!pending.contains_key(&id), "Remote call already pending");
         let (sender, result) = oneshot::channel();
-        pending.insert(id, sender);
+        let (preview_tx, preview) = if ExecPreview::supported_call(&call) {
+            let (tx, rx) = watch::channel(None);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        pending.insert(
+            id,
+            PendingEntry {
+                result: sender,
+                preview: preview_tx,
+                environment: call.environment.clone(),
+                deadline: call.deadline,
+                dispatched: false,
+            },
+        );
         Ok(Pending {
             peer: self.clone(),
             call,
             result,
+            preview,
         })
     }
+
+    pub(super) fn preview(&self, preview: ExecPreview) -> anyhow::Result<()> {
+        preview.validate()?;
+        let pending = self
+            .pending
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Remote pending lock poisoned"))?;
+        // Stale output (e.g. already on the wire when a call timed out) is harmless.
+        if !*self.closed.borrow()
+            && let Some(entry) = pending.get(&(preview.run_id, preview.call_id))
+            && entry.dispatched
+            && entry.environment == preview.environment
+            && entry.deadline > chrono::Utc::now()
+            && let Some(sender) = &entry.preview
+        {
+            sender.send_replace(Some(preview.output));
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(&self, receipt: OperationReceipt) -> anyhow::Result<()> {
         if let Some(sender) = self
             .pending
@@ -182,12 +226,30 @@ impl Peer {
                 receipt.invocation.call_id.clone(),
             ))
         {
-            let _ = sender.send(receipt);
+            let _ = sender.result.send(receipt);
         }
         Ok(())
     }
     pub(crate) fn close(&self) {
         self.closed.send_replace(true);
+    }
+}
+impl Pending {
+    pub(super) fn dispatch(&self) -> anyhow::Result<()> {
+        let mut pending = self
+            .peer
+            .pending
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Remote pending lock poisoned"))?;
+        ensure!(!*self.peer.closed.borrow(), "Remote connection closed");
+        let entry = pending
+            .get_mut(&(self.call.run_id.clone(), self.call.call_id.clone()))
+            .ok_or_else(|| anyhow::anyhow!("Remote call no longer pending"))?;
+        self.peer.outgoing.try_send(ServerFrame::Invoke {
+            invocation: self.call.clone(),
+        })?;
+        entry.dispatched = true;
+        Ok(())
     }
 }
 impl Drop for Pending {

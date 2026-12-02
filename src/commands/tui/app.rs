@@ -47,6 +47,8 @@ pub struct App {
     /// Images in confirmed transcript rows, keyed by index in `messages`.
     pub history_images: HashMap<usize, Vec<crate::agent::Image>>,
     pub full_tools: HashMap<usize, String>,
+    /// Ephemeral output for running tool rows, keyed by index in `messages`.
+    pub(super) live_tools: HashMap<usize, crate::agent::tools::exec_command::LiveOutput>,
     pub tools_expanded: bool,
     pub plan: Option<String>,
     pub plan_details: String,

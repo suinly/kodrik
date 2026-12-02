@@ -1294,6 +1294,7 @@ impl GatewayRunner {
                             info!("Tool {name} started ({call_id})");
                             false
                         }
+                        Some(AgentEvent::ToolOutput { .. }) => false,
                         Some(AgentEvent::ToolFinished { call_id, failed, .. }) => {
                             info!("Tool finished ({call_id}), failed={failed}");
                             continue;

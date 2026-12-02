@@ -9,18 +9,17 @@ test('tool history renders literal origin and a stale-generation local-file noti
   const {page,browser,mount}=await componentPage('ChatToolSteps',{tools:[tool],environment:{session_id:'s',label:'Laptop',project_root:'/work',state:'connected',environment:{connection_id:'connection',generation:'new'}}});
   try {
     await page.evaluate(()=>{
-      const {h}=VueForTests;
-      app.component('UChatTool',{props:['text','suffix'],setup:(props,{slots})=>()=>h('section',[h('h3',props.text+(props.suffix || '')),slots.default?.()])});
+      app.component('UIcon',{render:()=>null});
     });
     const requests=[];page.on('request',request=>requests.push(request.url()));
     await mount();
-    await expect(page.getByRole('heading',{name:`read_file · ${origin.label} · /work/private.txt`,exact:true})).toBeVisible();
+    await page.getByRole('button',{name:`read_file · ${origin.label} · /work/private.txt Completed`,exact:true}).click();
     await page.evaluate(()=>{
       props.tools[0].toolName='local__exec__719e6926f958f45893bc00ee50e2e1ae';
       props.tools[0].origin.tool_id='exec_command';
       props.tools[0].origin.label='macbook-pro';
     });
-    await expect(page.getByRole('heading',{name:'exec_command · macbook-pro',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'exec_command · macbook-pro Exited',exact:true})).toBeVisible();
     await page.evaluate(origin=>{
       props.tools[0].toolName='local__read_file';props.tools[0].origin=origin;
     },origin);

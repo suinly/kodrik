@@ -1,49 +1,77 @@
 <script setup lang="ts">
+import {useId} from 'vue'
 import {t} from '../utils/i18n'
-import {toolLabel,toolSummary,localFileNotice,type ToolPart} from '../utils/chat-presentation'
+import {toolLabel,toolSummary,toolRow,localFileNotice,type ToolPart} from '../utils/chat-presentation'
 import type {EnvironmentStatus} from '../utils/api'
+
 const props=defineProps<{tools:ToolPart[];environment?:EnvironmentStatus|null}>()
-const open=ref(false)
-const steps=useTemplateRef('steps')
-const running=computed(()=>props.tools.some(tool=>!['output-available','output-error'].includes(tool.state)))
-const failed=computed(()=>props.tools.filter(tool=>tool.state==='output-error').length)
-async function collapseSteps() {
-  open.value=false
-  await nextTick()
-  const trigger=steps.value?.querySelector('button')
-  trigger?.focus({preventScroll:true})
-  trigger?.scrollIntoView({block:'nearest'})
+// Snapshots replace tool parts, but opening a row is local to the call, not its output or status.
+const expanded=reactive(new Set<string>())
+const listId=useId()
+const rows=computed(()=>props.tools.map(tool=>{
+  const row=toolRow(tool)
+  const label=row.shell ? row.command || 'exec_command' : toolLabel(tool)
+  return {tool,...row,label,summary:row.shell ? tool.origin?.label : toolSummary(tool),
+    notice:localFileNotice(tool,props.environment),panel:`${listId}-${encodeURIComponent(tool.toolCallId)}`}
+}))
+function toggle(callId:string) {
+  if(expanded.has(callId)) expanded.delete(callId)
+  else expanded.add(callId)
 }
 </script>
 
 <template>
-  <div ref="steps" class="min-w-0">
-  <UChatTool v-model:open="open" :text="running ? t('Выполняются шаги: {0}', tools.length) : t('Выполнено шагов: {0}', tools.length)"
-    :loading="running" icon="i-lucide-list-checks" :ui="{body:'space-y-2 border-l border-default ml-2 pl-3'}" unmount-on-hide>
-    <p v-if="failed" class="text-sm text-muted">{{ t('Шагов с ошибкой: {0}. Подробности доступны ниже.', failed) }}</p>
-    <UChatTool v-for="tool in tools" :key="tool.toolCallId" :text="toolLabel(tool)" :suffix="toolSummary(tool) && ` · ${toolSummary(tool)}`" unmount-on-hide
-      :loading="!['output-available','output-error'].includes(tool.state)"
-      :ui="{leadingIcon:tool.state==='output-error'?'text-error':undefined}"
-      :icon="tool.state === 'output-error' ? 'i-lucide-circle-alert' : 'i-lucide-check'">
-      <div class="space-y-2 text-sm">
-        <div v-if="tool.origin" class="text-xs text-muted whitespace-pre-wrap break-all">
-          <p>{{ tool.origin.label }} · {{ tool.origin.project_root }}</p>
-          <p>{{ tool.origin.tool_id }} · {{ tool.origin.environment.connection_id }} / {{ tool.origin.environment.generation }}</p>
-          <p v-if="localFileNotice(tool,environment)" role="status">{{ localFileNotice(tool,environment) }}</p>
+  <ul :aria-label="t('Шаги инструментов')" role="list" class="min-w-0 divide-y divide-default rounded-md border border-default bg-elevated/30">
+    <li v-for="row in rows" :key="row.tool.toolCallId" class="min-w-0">
+      <button type="button" class="flex w-full min-w-0 items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs hover:bg-elevated focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        :aria-expanded="expanded.has(row.tool.toolCallId)" :aria-controls="row.panel" @click="toggle(row.tool.toolCallId)">
+        <UIcon :name="row.shell ? 'i-lucide-terminal' : 'i-lucide-wrench'" aria-hidden="true" class="size-4 shrink-0 text-muted" />
+        <span class="min-w-0 flex-1 truncate" :title="[row.label,row.summary].filter(Boolean).join(' · ')">
+          <span :class="row.shell ? 'font-mono' : 'font-medium'">{{ row.label }}</span><span v-if="row.summary" class="text-muted"> · {{ row.summary }}</span>
+        </span>
+        <span class="flex shrink-0 items-center gap-1" :class="row.failed ? 'text-error' : row.running ? 'text-primary' : 'text-muted'">
+          <UIcon v-if="row.running" name="i-lucide-loader-circle" class="size-3 motion-safe:animate-spin" aria-hidden="true" />
+          {{ row.status }}
+        </span>
+        <UIcon name="i-lucide-chevron-down" aria-hidden="true" class="size-3.5 shrink-0 text-muted" :class="{'rotate-180':expanded.has(row.tool.toolCallId)}" />
+      </button>
+      <div :id="row.panel" :hidden="!expanded.has(row.tool.toolCallId)">
+        <div v-if="expanded.has(row.tool.toolCallId)" class="min-w-0 space-y-2 px-2.5 pb-2.5 text-sm">
+          <div v-if="row.tool.origin" class="text-xs text-muted whitespace-pre-wrap break-all">
+            <p>{{ row.tool.origin.label }} · {{ row.tool.origin.project_root }}</p>
+            <p>{{ row.tool.origin.tool_id }} · {{ row.tool.origin.environment.connection_id }} / {{ row.tool.origin.environment.generation }}</p>
+            <p v-if="row.notice" role="status">{{ row.notice }}</p>
+          </div>
+          <div v-if="row.shell" class="overflow-hidden rounded-md border border-default bg-neutral-950 text-neutral-100">
+            <pre v-if="row.command" class="max-h-28 overflow-auto whitespace-pre-wrap px-3 py-2 font-mono text-xs [overflow-wrap:anywhere]"><span class="text-neutral-400" aria-hidden="true">$ </span>{{ row.command }}</pre>
+            <p v-if="row.workdir" class="px-3 pb-2 text-xs text-neutral-400 [overflow-wrap:anywhere]">{{ t('Рабочая папка') }}: {{ row.workdir }}</p>
+            <p v-if="row.timeout!==null" class="px-3 pb-2 text-xs text-neutral-400">{{ t('Тайм-аут: {0} мс', row.timeout) }}</p>
+            <div class="max-h-64 overflow-auto border-t border-neutral-800 px-3 py-2">
+              <template v-for="stream in row.streams" :key="stream.name">
+                <div v-if="stream.text || stream.path || stream.truncated" class="not-first:mt-2">
+                  <p class="font-mono text-xs" :class="stream.name==='stderr' ? 'text-amber-300' : 'text-neutral-400'">{{ stream.name }}</p>
+                  <pre :data-stream="stream.name" class="whitespace-pre-wrap font-mono text-xs/5 [overflow-wrap:anywhere]">{{ stream.text }}</pre>
+                  <p v-if="stream.path" class="text-xs text-neutral-400 [overflow-wrap:anywhere]">{{ t('Полный вывод: {0}',stream.path) }}</p>
+                  <p v-else-if="stream.truncated" class="text-xs text-neutral-400">{{ t('Вывод сокращён') }}</p>
+                </div>
+              </template>
+              <pre v-if="row.fallbackOutput" class="whitespace-pre-wrap font-mono text-xs/5 [overflow-wrap:anywhere]">{{ JSON.stringify(row.tool.output,null,2) }}</pre>
+              <p v-else-if="!row.tool.errorText && !row.streams.some(stream=>stream.text || stream.path || stream.truncated)" class="text-xs text-neutral-400">{{ t(row.running ? 'Ожидание вывода…' : 'Нет вывода') }}</p>
+              <p v-if="row.tool.state==='output-error'" role="alert" class="whitespace-pre-wrap font-mono text-xs text-red-300 [overflow-wrap:anywhere]">{{ row.tool.errorText }}</p>
+            </div>
+          </div>
+          <template v-else>
+            <p class="text-muted">{{ t('Входные данные') }}</p>
+            <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-all">{{ JSON.stringify(row.tool.input,null,2) }}</pre>
+            <template v-if="row.tool.state==='output-available'">
+              <p class="text-muted">{{ t('Результат') }}</p>
+              <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-all">{{ JSON.stringify(row.tool.output,null,2) }}</pre>
+            </template>
+            <p v-if="row.tool.state==='output-error'" role="alert" class="whitespace-pre-wrap break-words">{{ row.tool.errorText }}</p>
+          </template>
+          <ChatAttachment v-for="(image,index) in row.tool.images" :key="index" :file="image" />
         </div>
-        <p class="text-muted"> {{ t("Входные данные") }} </p>
-        <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-all">{{ JSON.stringify(tool.input,null,2) }}</pre>
-        <template v-if="tool.state==='output-available'">
-          <p class="text-muted"> {{ t("Результат") }} </p>
-          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-all">{{ JSON.stringify(tool.output,null,2) }}</pre>
-        </template>
-        <ChatAttachment v-for="(image,index) in tool.images" :key="index" :file="image" />
-        <p v-if="tool.state==='output-error'" role="alert" class="text-sm whitespace-pre-wrap break-words">{{ tool.errorText }}</p>
       </div>
-    </UChatTool>
-    <div class="sticky bottom-0 bg-default py-1">
-      <UButton :label="t('Свернуть шаги')" icon="i-lucide-chevron-up" color="neutral" variant="link" size="sm" class="px-0" @click="collapseSteps" />
-    </div>
-  </UChatTool>
-  </div>
+    </li>
+  </ul>
 </template>

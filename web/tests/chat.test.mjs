@@ -3035,8 +3035,7 @@ test('web chat steers the current answer after a tool with text, files and photo
     await expect(input).toBeEditable();
     const photo=await page.screenshot({clip:{x:0,y:0,width:2,height:2}});
     await input.fill('slowtool');await input.press('Enter');
-    await expect(page.getByRole('button',{name:'Выполняются шаги: 1',exact:true})).toBeVisible();
-    await expect(page.getByRole('button',{name:'Выполняются шаги: 1',exact:true})).toHaveAttribute('data-slot','trigger');
+    await expect(page.getByRole('button',{name:/^slow_tool.*Выполняется/})).toBeVisible();
     await expect(page.locator('.message [data-slot="leadingAvatar"]')).toHaveCount(0);
     await input.fill('queued browser text');
     await expect(page.getByRole('button',{name:'Отправить',exact:true})).toBeEnabled();
@@ -3286,7 +3285,7 @@ test('chat UX groups technical steps, folds old documents and expands the latest
     await page.route('**/events',r=>r.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
     await page.route('**/run',r=>r.fulfill({json:snapshot}));
     await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
-    await expect(page.getByRole('button',{name:'Выполнено шагов: 3',exact:true})).toBeVisible();
+    await expect(page.getByRole('list',{name:'Шаги инструментов'}).getByRole('listitem')).toHaveCount(3);
     await expect(page.getByRole('button',{name:/^exec_command\b/})).toHaveCount(0);
     await expect(page.getByText('Не удалось отобразить документ',{exact:true})).toHaveCount(0);
     await expect(page.getByText('Снимок на момент создания. Данные на странице могут измениться.',{exact:true})).toBeVisible();
@@ -3319,13 +3318,13 @@ test('chat UX groups technical steps, folds old documents and expands the latest
     await expect(page.getByText('Содержимое документа обновилось',{exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Предыдущая версия документа',exact:true}).click();
     await expect(page.getByText('Не удалось отобразить документ',{exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'Выполнено шагов: 3',exact:true}).click();
-    await expect(page.getByRole('button',{name:'exec_command · test',exact:true})).toHaveAttribute('data-slot','trigger');
-    await page.getByRole('button',{name:'exec_command · test',exact:true}).click();
-    await expect(page.locator('pre').filter({hasText:'cmd'})).toContainText('test');
-    await page.getByRole('button',{name:'Свернуть шаги',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Выполнено шагов: 3',exact:true})).toBeFocused();
-    await expect(page.getByRole('button',{name:/^exec_command\b/})).toHaveCount(0);
+    const shell=page.getByRole('button',{name:'test Команда завершилась',exact:true});
+    await expect(shell).toHaveAttribute('aria-expanded','false');
+    await shell.click();
+    await expect(page.locator('pre[data-stream="stdout"]')).toHaveText('ok');
+    await shell.click();
+    await expect(shell).toBeFocused();
+    await expect(page.locator('pre[data-stream="stdout"]')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   }finally{await browser.close();}
 });
@@ -3347,8 +3346,7 @@ test('long MCP tool names keep user messages inside the viewport (KOD-7)',{timeo
     await page.goto(new URL('app/chat',base).href);
     const input=page.getByRole('textbox',{name:'Сообщение',exact:true});
     await input.fill('Проверь состояние устройств');await input.press('Enter');
-    const header=page.getByRole('button',{name:'Выполнено шагов: 1',exact:true});
-    const tool=page.getByRole('button',{name,exact:true});
+    const tool=page.getByRole('button',{name:`${name} Завершено`,exact:true});
     async function checkWidth() {
       const transcript=page.getByTestId('chat-transcript');
       const dimensions=await transcript.evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth}));
@@ -3360,27 +3358,23 @@ test('long MCP tool names keep user messages inside the viewport (KOD-7)',{timeo
     }
     for(const width of [320,390,1280]) {
       await page.setViewportSize({width,height:844});
-      await expect(header).toBeVisible();
-      await checkWidth();
-      await header.click();
       await expect(tool).toBeVisible();
       await checkWidth();
       await tool.click();
       await expect(page.locator('[data-message-id="long-tool"] pre').last()).toContainText('ok');
       await checkWidth();
       await page.screenshot({path:`/private/tmp/kodrik-KOD-7-${width}.png`,fullPage:true,animations:'disabled'});
-      await page.getByRole('button',{name:'Свернуть шаги',exact:true}).click();
+      await tool.click();
       await checkWidth();
     }
     await page.setViewportSize({width:320,height:844});
     await page.reload();
-    await header.click();
     await expect(tool).toBeVisible();
     await checkWidth();
   } finally {await browser.close();}
 });
 
-test('long tool lists keep compact summaries and collapse back to their header',{timeout:60000},async()=>{
+test('long tool lists show compact flat rows and collapse each command independently',{timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
   try {
@@ -3391,31 +3385,75 @@ test('long tool lists keep compact summaries and collapse back to their header',
     await page.route('**/events',r=>r.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
     await page.route('**/run',r=>r.fulfill({json:snapshot}));
     await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
-    const header=page.getByRole('button',{name:'Выполнено шагов: 20',exact:true});
+    const list=page.getByRole('list',{name:'Шаги инструментов'});
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
       await page.setViewportSize(viewport);
-      await header.click();
-      await expect(page.getByText('Шагов с ошибкой: 1. Подробности доступны ниже.',{exact:true})).toBeAttached();
-      const first=page.getByRole('button',{name:'exec_command · cargo test --package crate-0',exact:true});
+      await expect(list.getByRole('button')).toHaveCount(20);
+      const first=list.getByRole('button',{name:'cargo test --package crate-0 Команда завершилась',exact:true});
+      const last=list.getByRole('button',{name:'cargo test --package crate-19 Ошибка',exact:true});
+      await expect(first).toHaveAttribute('aria-expanded','false');
+      await expect(last).toHaveAttribute('aria-expanded','false');
       await first.click();
       await expect(page.locator('pre').first()).toContainText('cargo test --package crate-0');
-      const collapse=page.getByRole('button',{name:'Свернуть шаги',exact:true});
-      await expect(collapse).toBeInViewport();
-      const last=page.getByRole('button',{name:'exec_command · cargo test --package crate-19',exact:true});
       await last.click();
       await expect(page.getByRole('alert')).toHaveText('Command failed');
-      await collapse.click();
-      await expect(header).toBeFocused();
-      await expect(header).toBeInViewport();
-      await expect(header).toHaveAttribute('aria-expanded','false');
-      await expect(first).toHaveCount(0);
+      await last.click();
+      await expect(last).toBeFocused();
+      await expect(first).toHaveAttribute('aria-expanded','true');
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-      await header.click();
+      await first.click();
       await expect(first).toHaveAttribute('aria-expanded','false');
       await page.screenshot({path:`/tmp/kodrik-tool-steps-${viewport.width}.png`,fullPage:true,animations:'disabled'});
-      await collapse.click();
     }
   } finally {await browser.close();}
+});
+
+test('shell stdout and stderr stream into flat rows without resetting the disclosure',{timeout:60000},async()=>{
+  const {id}=await(await request('sessions',{})).json();
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await signedPage(browser,{locale:'en-US',viewport:{width:320,height:844}});
+    const command='printf sample';
+    const pending=(toolCallId,toolName='exec_command')=>({type:'dynamic-tool',toolCallId,toolName,state:'input-available',input:{cmd:command}});
+    const a=pending('a'),b=pending('b','local__exec__719e6926f958f45893bc00ee50e2e1ae');
+    const snapshot={type:'snapshot',session_id:id,run_id:'shell',revision:1,busy:true,cancel_requested:false,phase:null,blocked_reason:null,
+      live:{current:null,interrupted:null},plan:null,queued:[],messages:[{id:`${id}:1`,role:'assistant',parts:[a,b]}]};
+    await page.route('**/run',r=>r.fulfill({json:snapshot}));
+    await page.route('**/events',r=>r.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
+    await page.goto(new URL(`app/chat/${id}`,base).href);
+    const list=page.getByRole('list',{name:'Tool steps'}),rows=list.getByRole('listitem');
+    const first=rows.nth(0),second=rows.nth(1);
+    const aToggle=first.getByRole('button'),bToggle=second.getByRole('button');
+    await expect(aToggle).toHaveAccessibleName(`${command} Running`);
+    await expect(aToggle).toHaveAttribute('aria-expanded','false');
+    await aToggle.press('Enter');
+    await expect(first.getByText('Waiting for output…')).toBeVisible();
+    const stdout=first.locator('[data-stream="stdout"]'),stderr=first.locator('[data-stream="stderr"]');
+    const literal='  <img src=x onerror=alert(1)>\n\tline\n'+'x'.repeat(500);
+    function update(parts) {snapshot.messages[0].parts=parts;snapshot.revision++}
+    update([{...a,liveOutput:{stdout:literal,stderr:''}},{...b,liveOutput:{stdout:'other call',stderr:''}}]);
+    await expect(stdout).toHaveJSProperty('textContent',literal);
+    await expect(first.locator('img')).toHaveCount(0);
+    await expect(bToggle).toHaveAttribute('aria-expanded','false');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await bToggle.click();
+    await expect(second.locator('[data-stream="stdout"]')).toHaveText('other call');
+    await bToggle.click();
+    update([{...a,liveOutput:{stdout:literal+'\nnext chunk',stderr:'warning'}},{...b,liveOutput:{stdout:'another chunk',stderr:''}}]);
+    await expect(stderr).toHaveText('warning');
+    await expect(stdout).toHaveJSProperty('textContent',literal+'\nnext chunk');
+    await expect(bToggle).toHaveAttribute('aria-expanded','false');
+    update([{...a,state:'output-available',output:{stdout:'final output',stderr:'final warning',exit_code:7}},
+      {...b,state:'output-available',output:{stdout:'second final',stderr:'',exit_code:0}}]);
+    await expect(aToggle).toHaveAccessibleName(`${command} Failed · exit 7`);
+    await expect(aToggle).toHaveAttribute('aria-expanded','true');
+    await expect(stdout).toHaveText('final output');
+    await expect(stderr).toHaveText('final warning');
+    await expect(bToggle).toHaveAccessibleName(`${command} Exited · 0`);
+    await expect(bToggle).toHaveAttribute('aria-expanded','false');
+    await bToggle.click();
+    await expect(second.locator('[data-stream="stdout"]')).toHaveText('second final');
+  } finally {await browser.close()}
 });
 
 test('remote environment stays beside tool audit and updates without a run revision change',{timeout:60000},async()=>{
@@ -3790,8 +3828,7 @@ test('child task panel shows live outcomes and handles cancellation without losi
     await expect(done.getByText(/Сверить граничные случаи/)).toBeVisible();
     await panel.getByTestId('subagent-companion:subagent:failed').getByRole('button',{name:'Подробности задачи «Проверить провайдера»',exact:true}).click();
     await expect(panel.getByText('Provider rejected the request',{exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'Выполнено шагов: 1',exact:true}).click();
-    await expect(page.getByRole('button',{name:'Запуск дочерней задачи · Проверить авторизацию',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Запуск дочерней задачи · Проверить авторизацию Завершено',exact:true})).toBeVisible();
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
       await page.setViewportSize(viewport);
       await expect(composer).toBeInViewport();
@@ -4111,7 +4148,6 @@ test('browser login, text, tools, stop, history and mobile layout', { timeout: 6
     await page.getByRole('button', { name: 'Отправить' }).click();
     await page.getByText('Привет!', { exact: true }).waitFor();
     const toolsId=decodeURIComponent(new URL(page.url()).pathname.split('/').at(-1));
-    await page.getByRole('button',{name:'Выполнено шагов: 1',exact:true}).click();
     await page.getByRole('button',{name:/^update_plan · /}).click();
     await page.locator('pre').getByText('Проверить чат', { exact: false }).waitFor();
     await input.fill('wait');
@@ -4929,13 +4965,11 @@ test('closing tab during a tool preserves one effect and one answer', {timeout:3
     const page=await signedPage(browser);await page.goto(new URL('app/chat',base).href);
     await newConversation(page);
     await page.getByRole('textbox',{name:'Сообщение',exact:true}).fill('slowtool');await page.getByRole('textbox',{name:'Сообщение',exact:true}).press('Enter');
-    await page.getByRole('button',{name:'Выполняются шаги: 1',exact:true}).click();
-    await page.getByText('slow_tool',{exact:true}).waitFor();
+    await expect(page.getByRole('button',{name:/^slow_tool.*Выполняется/})).toBeVisible();
     const url=page.url();await page.close();
     const reopened=await signedPage(browser);await reopened.goto(url);
     await expect(reopened.locator('.message').getByText('Привет!',{exact:true})).toHaveCount(1);
-    await reopened.getByRole('button',{name:'Выполнено шагов: 1',exact:true}).click();
-    await expect(reopened.getByText('slow_tool',{exact:true})).toHaveCount(1);
+    await expect(reopened.getByRole('button',{name:/^slow_tool.*Завершено/})).toHaveCount(1);
     assert.equal((await readFile(join(storage,'effects.txt'),'utf8')).trim().split('\n').filter(Boolean).length,priorEffects+1);
     await reopened.reload();await expect(reopened.locator('.message').getByText('Привет!',{exact:true})).toHaveCount(1);
   }finally{await browser.close();}
@@ -5482,9 +5516,8 @@ test('tool result images stay collapsed with their output and reuse the attachme
       await expect(page.getByRole('button',{name:'User photo',exact:true})).toBeVisible();
       const thumbnail=page.getByRole('button',{name:'Tool image 1',exact:true});
       await expect(thumbnail).toHaveCount(0);
-      await page.getByRole('button',{name:'Выполнено шагов: 1',exact:true}).click();
-      await expect(thumbnail).toHaveCount(0);
-      await page.getByRole('button',{name:'browser_screenshot',exact:true}).click();
+      const tool=page.getByRole('button',{name:'browser_screenshot Завершено',exact:true});
+      await tool.click();
       await expect(thumbnail).toBeVisible();
       await expect(page.locator('.message img[alt="Tool image 1"]')).toHaveCount(1);
       await expect(thumbnail.getByRole('img')).toHaveJSProperty('naturalWidth',240);
@@ -5496,7 +5529,7 @@ test('tool result images stay collapsed with their output and reuse the attachme
       await page.keyboard.press('Escape');
       await expect(viewer).toHaveCount(0);
       await expect(thumbnail).toBeFocused();
-      await page.getByRole('button',{name:'Свернуть шаги',exact:true}).click();
+      await tool.click();
       await expect(thumbnail).toHaveCount(0);
     }
   } finally {await browser.close();}

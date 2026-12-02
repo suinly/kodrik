@@ -1,12 +1,82 @@
 use crate::agent::tools::{Tool, ToolOutput};
 use anyhow::Context;
 use schemars::{JsonSchema, schema_for};
-use serde::Deserialize;
-use std::{collections::VecDeque, io::Write, process::Stdio, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    io::Write,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
 };
+
+const LIVE_BYTES_PER_STREAM: usize = 2048;
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct LiveOutput {
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LiveCapture(Arc<Mutex<Capture>>);
+
+#[derive(Default)]
+struct Capture {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    changed: bool,
+}
+
+tokio::task_local! {
+    pub(crate) static LIVE_OUTPUT: LiveCapture;
+}
+
+impl LiveCapture {
+    fn push(&self, stdout: &[u8], stderr: &[u8]) {
+        fn append(buffer: &mut Vec<u8>, bytes: &[u8]) {
+            let bytes = &bytes[bytes.len().saturating_sub(LIVE_BYTES_PER_STREAM)..];
+            let excess = (buffer.len() + bytes.len()).saturating_sub(LIVE_BYTES_PER_STREAM);
+            buffer.drain(..excess);
+            buffer.extend_from_slice(bytes);
+        }
+        if stdout.is_empty() && stderr.is_empty() {
+            return;
+        }
+        let mut capture = self.0.lock().unwrap();
+        append(&mut capture.stdout, stdout);
+        append(&mut capture.stderr, stderr);
+        capture.changed = true;
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<LiveOutput> {
+        let mut capture = self.0.lock().unwrap();
+        if !std::mem::take(&mut capture.changed) {
+            return None;
+        }
+        Some(LiveOutput {
+            stdout: String::from_utf8_lossy(&capture.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&capture.stderr).into_owned(),
+        })
+    }
+}
+
+pub(crate) fn replace_live(output: LiveOutput) {
+    let _ = LIVE_OUTPUT.try_with(|capture| {
+        let mut capture = capture.0.lock().unwrap();
+        let tail = |text: String| {
+            let offset = text.ceil_char_boundary(text.len().saturating_sub(LIVE_BYTES_PER_STREAM));
+            text.as_bytes()[offset..].to_vec()
+        };
+        capture.stdout = tail(output.stdout);
+        capture.stderr = tail(output.stderr);
+        capture.changed = true;
+    });
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -130,8 +200,8 @@ pub(crate) async fn execute_until(
     let collection = tokio::time::timeout_at(deadline, async {
         tokio::try_join!(
             child.wait(),
-            read_limited(&mut stdout, &mut stdout_output),
-            read_limited(&mut stderr, &mut stderr_output),
+            read_limited(&mut stdout, &mut stdout_output, false),
+            read_limited(&mut stderr, &mut stderr_output, true),
         )
     });
     let (result, interrupted) = tokio::select! {
@@ -156,8 +226,8 @@ pub(crate) async fn execute_until(
             // use OS isolation if commands must not escape their process group.
             if let Ok(result) = tokio::time::timeout(Duration::from_secs(1), async {
                 tokio::try_join!(
-                    read_limited(&mut stdout, &mut stdout_output),
-                    read_limited(&mut stderr, &mut stderr_output),
+                    read_limited(&mut stdout, &mut stdout_output, false),
+                    read_limited(&mut stderr, &mut stderr_output, true),
                 )
             })
             .await
@@ -301,6 +371,7 @@ impl CommandOutput {
 async fn read_limited(
     mut stream: impl AsyncRead + Unpin,
     output: &mut CommandOutput,
+    stderr: bool,
 ) -> std::io::Result<()> {
     let mut buffer = [0; 8192];
     loop {
@@ -309,8 +380,18 @@ async fn read_limited(
             break;
         }
         output.push(&buffer[..count])?;
+        let bytes = &buffer[..count];
+        if stderr {
+            report_live(&[], bytes);
+        } else {
+            report_live(bytes, &[]);
+        }
     }
     Ok(())
+}
+
+pub(crate) fn report_live(stdout: &[u8], stderr: &[u8]) {
+    let _ = LIVE_OUTPUT.try_with(|capture| capture.push(stdout, stderr));
 }
 
 #[cfg(all(test, unix))]

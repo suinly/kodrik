@@ -5,7 +5,7 @@ use super::{
     service::{HEARTBEAT, LEASE},
     transport::LeaseClock,
 };
-use crate::agent::session::SessionId;
+use crate::agent::{session::SessionId, tools::exec_command::LiveCapture};
 use anyhow::{Context, ensure};
 use futures::{SinkExt, StreamExt};
 use std::{collections::HashMap, io::Read, sync::Arc, time::Duration};
@@ -82,6 +82,7 @@ pub(crate) struct RemoteClient {
     socket: Option<Socket>,
     device: uuid::Uuid,
     binding: Option<(EnvironmentKey, SessionId)>,
+    exec_preview: bool,
     chat: ChatClient,
 }
 impl RemoteClient {
@@ -100,7 +101,7 @@ impl RemoteClient {
             .write_buffer_size(0)
             .max_write_buffer_size(2 * MAX_FRAME_BYTES);
         // connect_async makes one handshake; redirects are errors and credentials never enter URLs.
-        let (socket, _) = tokio::time::timeout(
+        let (socket, response) = tokio::time::timeout(
             LEASE,
             tokio_tungstenite::connect_async_with_config(request, Some(settings), true),
         )
@@ -109,6 +110,10 @@ impl RemoteClient {
             socket: Some(socket),
             device: credential.device_id,
             binding: None,
+            exec_preview: response
+                .headers()
+                .get(LIVE_PREVIEW_HEADER)
+                .is_some_and(|version| version == "1"),
             chat,
         })
     }
@@ -267,10 +272,8 @@ impl RemoteClient {
                                 ensure!(!calls.contains_key(&id),"Duplicate in-flight invocation");
                                 calls.insert(id,invocation.clone());
                                 let environment=environment.clone();let outgoing=outgoing.clone();
-                                jobs.spawn(async move {
-                                    let receipt=environment.execute(invocation).await?;
-                                    send_receipt(&outgoing,receipt).await
-                                });
+                                let preview=self.exec_preview && ExecPreview::supported_call(&invocation);
+                                jobs.spawn(execute_and_send(environment,outgoing,invocation,preview));
                             },
                             ServerFrame::Cancel{environment:target,run_id,call_id}=>{ensure!(target==key,"Stale cancel");environment.cancel(&run_id,&call_id).await?;},
                             ServerFrame::ReceiptAck{environment:target,run_id,call_id,arguments_hash:hash}=>{
@@ -333,6 +336,45 @@ fn decode_message(frame: Message) -> anyhow::Result<ServerFrame> {
 async fn receive(socket: &mut Socket) -> anyhow::Result<ServerFrame> {
     decode_message(socket.next().await.context("Remote socket closed")??)
 }
+
+async fn execute_and_send(
+    environment: Arc<LocalEnvironment>,
+    outgoing: tokio::sync::mpsc::Sender<ClientFrame>,
+    call: Invocation,
+    preview: bool,
+) -> anyhow::Result<()> {
+    let receipt = if preview {
+        let capture = LiveCapture::default();
+        let execution = environment.execute_with_preview(call.clone(), Some(capture.clone()));
+        tokio::pin!(execution);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + PREVIEW_INTERVAL,
+            PREVIEW_INTERVAL,
+        );
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut execution => break result?,
+                _ = tick.tick() => {
+                    // Best effort only. Leave room for heartbeat, chunks and receipts; if the
+                    // wire is stalled, the capture continues replacing its own bounded tail.
+                    if chrono::Utc::now() < call.deadline
+                        && outgoing.capacity() == outgoing.max_capacity()
+                        && let Ok(permit) = outgoing.try_reserve()
+                        && let Some(output) = capture.snapshot()
+                    {
+                        permit.send(ClientFrame::ExecPreview { preview: ExecPreview::new(&call, output) });
+                    }
+                }
+            }
+        }
+    } else {
+        environment.execute(call).await?
+    };
+    send_receipt(&outgoing, receipt).await
+}
+
 async fn send_receipt(
     outgoing: &tokio::sync::mpsc::Sender<ClientFrame>,
     mut receipt: OperationReceipt,

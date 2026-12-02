@@ -25,8 +25,10 @@ still lives in `~/.kodrik/`; see [Storage](storage.md).
 Enable the web server and open `/app/chat` at your configured base URL. Sign in
 with **Войти через Telegram** or the owner password, create or select a
 conversation, and send text with
-Enter (Shift+Enter for a newline). Responses stream, tool rows expand to show
-details, and Stop cancels the active run while preserving saved history.
+Enter (Shift+Enter for a newline). Responses stream, and each command row
+expands to show stdout and stderr while the command runs. New output and
+completion keep the row open or closed as you left it. Stop cancels the active
+run while preserving saved history.
 Personal history is shared with Telegram; CLI/TUI always uses the configured owner.
 Replies stay in the interface that accepted the request.
 See [Web chat](web-chat.md) for setup, login and limits.
@@ -34,6 +36,9 @@ Use the language selector for English or Russian; the browser remembers your
 choice. See [Interface languages](languages.md) for detection and saved preferences.
 
 ## Terminal UI
+
+In both TUI modes, use Ctrl+T to show or hide command details. The live output
+preview updates in place without changing that choice.
 
 Use `/stats` in either local or remote TUI to show the current conversation's
 token usage and last request context as a Kodrik message, without calling the model.

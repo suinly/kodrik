@@ -2,9 +2,12 @@
 #![allow(dead_code)]
 use super::{
     message::Message,
-    run_state::RunRecord,
+    run_state::{Checkpoint, RunPhase, RunRecord},
     session::{Session, SqliteSessionStore},
-    tools::TaskPlan,
+    tools::{
+        TaskPlan,
+        exec_command::{LIVE_OUTPUT, LiveCapture, LiveOutput},
+    },
 };
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, params};
@@ -27,6 +30,14 @@ pub(crate) struct Partial {
 pub(crate) struct Live {
     pub current: Option<Partial>,
     pub interrupted: Option<Partial>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_output: Option<ToolPreview>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ToolPreview {
+    pub call_id: String,
+    pub output: LiveOutput,
 }
 pub(crate) struct RunView {
     pub remote_operations: Vec<serde_json::Value>,
@@ -69,6 +80,14 @@ pub(crate) fn checkpoint_live(
         return Ok(());
     };
     let mut live: Live = serde_json::from_slice(&bytes)?;
+    let mut changed = false;
+    if live.tool_output.as_ref().is_some_and(|preview| {
+        interrupted_attempt || !run.attempt_active
+            || !matches!(&run.phase, RunPhase::ExecutingTool { call_id, .. } if call_id == &preview.call_id)
+    }) {
+        live.tool_output = None;
+        changed = true;
+    }
     if let Some(current) = live.current.as_mut()
         && current.status != PartialStatus::Committed
     {
@@ -90,11 +109,14 @@ pub(crate) fn checkpoint_live(
         };
         if current.status != next {
             current.status = next;
-            db.execute(
-                "UPDATE runs SET live=?2 WHERE id=?1",
-                params![run.id, serde_json::to_vec(&live)?],
-            )?;
+            changed = true;
         }
+    }
+    if changed {
+        db.execute(
+            "UPDATE runs SET live=?2 WHERE id=?1",
+            params![run.id, serde_json::to_vec(&live)?],
+        )?;
     }
     Ok(())
 }
@@ -280,6 +302,24 @@ impl SqliteSessionStore {
         })
         .await
     }
+    async fn save_tool_preview(&self, id: &str, preview: ToolPreview) -> anyhow::Result<()> {
+        let id = id.to_owned();
+        self.with_connection(move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let (payload, live): (Vec<u8>, Option<Vec<u8>>) = tx.query_row(
+                "SELECT payload,live FROM runs WHERE id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let run: RunRecord = serde_json::from_slice(&payload)?;
+            if !run.attempt_active || !matches!(&run.phase, RunPhase::ExecutingTool { call_id, .. } if call_id == &preview.call_id) {
+                return Ok(());
+            }
+            let mut live: Live = live.map(|bytes| serde_json::from_slice(&bytes)).transpose()?.unwrap_or_default();
+            live.tool_output = Some(preview);
+            tx.execute("UPDATE runs SET live=?2 WHERE id=?1", params![id, serde_json::to_vec(&live)?])?;
+            tx.commit()?;
+            Ok(())
+        }).await
+    }
     pub(crate) async fn run_view(&self, id: &str) -> anyhow::Result<RunView> {
         let id = id.to_owned();
         self.with_connection(move |db| {
@@ -338,6 +378,68 @@ impl super::AgentRunner {
             .context("Run view requires SQLite")?
             .subscribe_run(id)
             .await
+    }
+}
+
+pub(super) async fn collect_tool_output<T>(
+    checkpoint: Option<&Checkpoint>,
+    progress: Option<&tokio::sync::mpsc::Sender<super::AgentEvent>>,
+    call_id: &str,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    if checkpoint.is_none() && progress.is_none() {
+        return work.await;
+    }
+    let capture = LiveCapture::default();
+    let work = LIVE_OUTPUT.scope(capture.clone(), work);
+    tokio::pin!(work);
+    let interval = std::time::Duration::from_millis(200);
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let (updates, mut previews) = tokio::sync::watch::channel(None::<LiveOutput>);
+    let persist = async {
+        let Some(cp) = checkpoint else { return };
+        while previews.changed().await.is_ok() {
+            loop {
+                let output = previews.borrow_and_update().clone();
+                let Some(output) = output else { break };
+                match cp
+                    .store
+                    .save_tool_preview(
+                        &cp.record.id,
+                        ToolPreview {
+                            call_id: call_id.into(),
+                            output,
+                        },
+                    )
+                    .await
+                {
+                    Ok(()) => break,
+                    Err(error) => log::debug!("Could not update command preview: {error:#}"),
+                }
+                tokio::time::sleep(interval).await;
+            }
+        }
+    };
+    tokio::pin!(persist);
+    let mut pending = None;
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = &mut persist, if checkpoint.is_some() => unreachable!("preview sender is still open"),
+            _ = tick.tick() => {
+                if let Some(output) = capture.snapshot() {
+                    updates.send_replace(Some(output.clone()));
+                    pending = Some(output);
+                }
+                if let Some(tx) = progress
+                    && pending.is_some()
+                    && let Ok(event) = tx.try_reserve()
+                {
+                    event.send(super::AgentEvent::ToolOutput { call_id: call_id.into(), output: pending.take().unwrap() });
+                }
+            }
+        }
     }
 }
 
@@ -434,6 +536,118 @@ mod tests {
         run_state::{Checkpoint, RunPhase},
         session::{Session, SessionId, SqliteSessionStore},
     };
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn command_preview_is_visible_before_exit_and_replaced_by_final_result()
+    -> anyhow::Result<()> {
+        use crate::agent::{
+            message::{ToolCall, ToolResult},
+            run_state::ToolExecution,
+            tools::{ReplayPolicy, exec_command},
+        };
+        let dir = tempfile::tempdir()?;
+        let store = SqliteSessionStore::open_async(dir.path().into()).await?;
+        let mut session = Session::new(SessionId::new("command-preview"));
+        let mut cp = Checkpoint::new(&store, session.id(), &session);
+        let call = ToolCall {
+            call_id: "command".into(),
+            name: "exec_command".into(),
+            arguments: serde_json::json!({"cmd":"printf first; printf warning >&2; while [ ! -f release ]; do sleep 0.05; done; printf last", "workdir":dir.path(), "timeout_ms":10000}),
+        };
+        session.push(Message::ToolCall(call.clone()));
+        cp.record.pending_calls = vec![call.clone()];
+        cp.save(
+            &session,
+            RunPhase::ExecutingTool {
+                call_id: call.call_id.clone(),
+                replay: ReplayPolicy::Never,
+            },
+            Some(ToolExecution {
+                call: call.clone(),
+                replay: ReplayPolicy::Never,
+                result: None,
+            }),
+        )
+        .await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let output = {
+            let work = collect_tool_output(
+                Some(&cp),
+                Some(&tx),
+                &call.call_id,
+                exec_command::execute(call.arguments.clone(), None),
+            );
+            tokio::pin!(work);
+            let expected = LiveOutput {
+                stdout: "first".into(),
+                stderr: "warning".into(),
+            };
+            let preview = async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while let Some(super::super::AgentEvent::ToolOutput { call_id, output }) =
+                        rx.recv().await
+                    {
+                        assert_eq!(call_id, call.call_id);
+                        if output == expected {
+                            return;
+                        }
+                    }
+                    panic!("preview channel closed");
+                })
+                .await
+                .unwrap();
+                while store
+                    .run_view(&cp.record.id)
+                    .await
+                    .unwrap()
+                    .live
+                    .tool_output
+                    .as_ref()
+                    .map(|p| &p.output)
+                    != Some(&expected)
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                result = &mut work => panic!("command exited before preview: {result:?}"),
+                _ = preview => {}
+            }
+            assert_eq!(
+                store
+                    .run_view(&cp.record.id)
+                    .await?
+                    .session
+                    .messages()
+                    .len(),
+                1
+            );
+            std::fs::write(dir.path().join("release"), b"")?;
+            work.await?
+        };
+        assert_eq!(output.output["stdout"], "firstlast");
+        session.push(Message::ToolResult(ToolResult {
+            call_id: call.call_id.clone(),
+            content: output.clone(),
+        }));
+        cp.record.pending_calls.clear();
+        cp.save(
+            &session,
+            RunPhase::NeedModel,
+            Some(ToolExecution {
+                call,
+                replay: ReplayPolicy::Never,
+                result: Some(output),
+            }),
+        )
+        .await?;
+        let view = store.run_view(&cp.record.id).await?;
+        assert!(view.live.tool_output.is_none());
+        assert_eq!(view.session.messages().len(), 2);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn snapshots_read_only_queued_submissions_in_rowid_order() -> anyhow::Result<()> {

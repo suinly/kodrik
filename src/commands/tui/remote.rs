@@ -2503,6 +2503,7 @@ fn project_snapshot(
     app.messages
         .retain(|row| row.role != AppMessageRole::Approval);
     app.full_tools.clear();
+    app.live_tools.clear();
     refresh_history(app, session);
     app.versions = versions;
     let run = snapshot.run.as_ref().unwrap_or(&serde_json::Value::Null);
@@ -2563,6 +2564,19 @@ fn project_snapshot(
             app.push_kodrik_message(text.into());
             app.streaming_message = Some(index);
         }
+    }
+    let preview = &run["live"]["tool_output"];
+    if matches!(app.status, Status::Working)
+        && let Some(call_id) = preview["call_id"].as_str()
+        && let Ok(output) = serde_json::from_value(preview["output"].clone())
+    {
+        super::show_progress(
+            app,
+            crate::agent::AgentEvent::ToolOutput {
+                call_id: call_id.into(),
+                output,
+            },
+        );
     }
     app.audit_mode = serde_json::from_value(run["command_audit_mode"].clone()).unwrap_or_default();
     let approval = run["command_approvals"]

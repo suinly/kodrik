@@ -76,6 +76,7 @@ impl LlmProvider for LocalModel {
 
 #[tokio::test]
 async fn in_flight_disconnect_yields_ownership_and_requires_new_explicit_input() {
+    use crate::agent::{AgentEvent, tools::exec_command::LiveOutput};
     use crate::web::auth::{
         AuthStore, Identity,
         devices::{DeviceIdentity, PairingPoll},
@@ -132,7 +133,7 @@ async fn in_flight_disconnect_yields_ownership_and_requires_new_explicit_input()
         .await
         .unwrap();
     let (peer, mut outgoing) = super::transport::Peer::new();
-    service.bind_peer(&key, peer).await.unwrap();
+    service.bind_peer(&key, peer.clone()).await.unwrap();
     let unrelated = SessionId::new(Uuid::new_v4().to_string());
     let server_task = {
         let runner = runner.clone();
@@ -150,6 +151,7 @@ async fn in_flight_disconnect_yields_ownership_and_requires_new_explicit_input()
                 .await
         })
     };
+    let (progress, mut events) = tokio::sync::mpsc::channel(32);
     let task = {
         let runner = runner.clone();
         let id = id.clone();
@@ -158,7 +160,7 @@ async fn in_flight_disconnect_yields_ownership_and_requires_new_explicit_input()
                 .run(
                     id.clone(),
                     IncomingMessage::new(InterfaceId("web".into()), id.as_str(), "run on laptop"),
-                    None,
+                    Some(progress),
                 )
                 .await
         })
@@ -171,6 +173,34 @@ async fn in_flight_disconnect_yields_ownership_and_requires_new_explicit_input()
     else {
         panic!()
     };
+    let output = LiveOutput {
+        stdout: "still running".into(),
+        stderr: "preview diagnostics".into(),
+    };
+    let preview = ExecPreview::new(&invocation, output.clone());
+    let (other_peer, _other_outgoing) = super::transport::Peer::new();
+    let mut wrong_peer_preview = preview.clone();
+    wrong_peer_preview.output.stdout = "not this connection".into();
+    service.preview(&key, &peer, preview).await.unwrap();
+    service
+        .preview(&key, &other_peer, wrong_peer_preview)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let AgentEvent::ToolOutput {
+                call_id,
+                output: observed,
+            } = events.recv().await.unwrap()
+            {
+                assert_eq!(call_id, invocation.call_id);
+                assert_eq!(observed, output);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("attached preview did not reach the executing tool's capture");
     let correction = store
         .submit(request(&id, "queued correction", BusyMode::Steer))
         .await

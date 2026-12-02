@@ -108,6 +108,32 @@ export function toolLabel(tool:ToolPart):string {
   return Object.hasOwn(labels,tool.toolName) ? t(labels[tool.toolName]!) : tool.toolName
 }
 
+export function toolRow(tool:ToolPart) {
+  const shell=tool.origin?.tool_id==='exec_command' || tool.toolName==='exec_command' || /^local__exec__[a-f0-9]{32}$/.test(tool.toolName)
+  const running=tool.state!=='output-available' && tool.state!=='output-error'
+  const input=tool.input as {cmd?:unknown;workdir?:unknown;timeout_ms?:unknown}|null|undefined
+  const output=tool.state==='output-available' ? tool.output : undefined
+  const result=output as {exit_code?:unknown;timed_out?:boolean;stdout?:unknown;stderr?:unknown;stdout_path?:unknown;stderr_path?:unknown;stdout_truncated?:boolean;stderr_truncated?:boolean}|null|undefined
+  const timedOut=shell && result?.timed_out===true
+  const exitCode=shell ? result?.exit_code : undefined
+  const failed=tool.state==='output-error' || timedOut || exitCode===null || (typeof exitCode==='number' && exitCode!==0)
+  const status=running ? t('Выполняется') : timedOut ? t('Ошибка: тайм-аут')
+    : typeof exitCode==='number' ? t(failed ? 'Ошибка · код {0}' : 'Код выхода: {0}',exitCode)
+    : failed ? t('Ошибка') : t(shell ? 'Команда завершилась' : 'Завершено')
+  const streams=shell ? (['stdout','stderr'] as const).flatMap(name=>{
+    const text=running ? tool.liveOutput?.[name] : typeof output==='string' && name==='stdout' ? output : result?.[name]
+    const path=result?.[`${name}_path`]
+    return typeof text==='string' ? [{name,text,path:typeof path==='string' ? path : undefined,truncated:result?.[`${name}_truncated`]===true}] : []
+  }) : []
+  return {
+    shell,running,failed,status,streams,
+    command:shell && typeof input?.cmd==='string' ? input.cmd : '',
+    workdir:shell && typeof input?.workdir==='string' ? input.workdir : '',
+    timeout:shell && typeof input?.timeout_ms==='number' ? input.timeout_ms : null,
+    fallbackOutput:output!==undefined && (!shell || (!streams.length && exitCode===undefined && !timedOut)),
+  }
+}
+
 export function matchingMessages(messages:ChatMessage[],query:string):string[] {
   const text=query.trim().toLocaleLowerCase()
   return text ? messages.filter(message=>message.parts.some(part=>part.type==='text' && part.text.toLocaleLowerCase().includes(text))).map(message=>message.id) : []

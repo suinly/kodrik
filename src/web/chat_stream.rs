@@ -1,4 +1,9 @@
-use crate::agent::{message::Message, session::Session};
+use crate::agent::{
+    message::Message,
+    run_state::RunPhase,
+    run_view::{RunView, ToolPreview},
+    session::Session,
+};
 use serde_json::{Value, json};
 
 pub(super) fn history(session: &Session) -> Vec<Value> {
@@ -120,6 +125,24 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
     messages
 }
 
+pub(super) fn active_tool_preview(view: &RunView) -> Option<&ToolPreview> {
+    view.live.tool_output.as_ref().filter(|preview| {
+        matches!(&view.run.phase, RunPhase::ExecutingTool { call_id, .. } if call_id == &preview.call_id)
+    })
+}
+
+fn attach_live_output(messages: &mut [Value], preview: &ToolPreview) {
+    // Prefer the latest call if the provider reused an ID in older history.
+    let part = messages
+        .iter_mut()
+        .rev()
+        .flat_map(|message| message["parts"].as_array_mut().into_iter().flatten().rev())
+        .find(|part| part["type"] == "dynamic-tool" && part["toolCallId"] == preview.call_id);
+    if let Some(part) = part.filter(|part| part["state"] == "input-available") {
+        part["liveOutput"] = json!(preview.output);
+    }
+}
+
 pub(crate) struct SnapshotProjection {
     run_id: String,
     revision: Option<i64>,
@@ -138,7 +161,7 @@ impl SnapshotProjection {
         self.revision = Some(revision);
         true
     }
-    pub(crate) fn snapshot(&mut self, view: &crate::agent::run_view::RunView) -> Option<Value> {
+    pub(crate) fn snapshot(&mut self, view: &RunView) -> Option<Value> {
         if !self.accept(&view.run.id, view.revision) {
             return None;
         }
@@ -151,10 +174,16 @@ impl SnapshotProjection {
         {
             live["current"] = Value::Null;
         }
+        // The browser receives the preview once, on the running tool step only.
+        live.as_object_mut().unwrap().remove("tool_output");
+        let mut messages = history(&view.session);
+        if let Some(preview) = active_tool_preview(view) {
+            attach_live_output(&mut messages, preview);
+        }
         Some(
             json!({"type":"snapshot","run_id":view.run.id,"session_id":view.run.session_id,
             "revision":view.revision,"phase":view.run.phase,"cancel_requested":view.run.cancel_requested,
-            "messages":history(&view.session),"plan":view.plan,"live":live,
+            "messages":messages,"plan":view.plan,"live":live,
             "queued":view.queued,"deliveries":view.deliveries,"compaction":view.compaction,"remote_operations":view.remote_operations}),
         )
     }
@@ -163,6 +192,74 @@ impl SnapshotProjection {
 #[cfg(test)]
 mod run_view_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn web_snapshot_live_tool_output_is_only_on_the_current_pending_step() {
+        use crate::agent::{
+            message::{ToolCall, ToolResult},
+            run_state::Checkpoint,
+            session::{SessionId, SqliteSessionStore},
+            tools::{ReplayPolicy, exec_command::LiveOutput},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteSessionStore::open_async(dir.path().into())
+            .await
+            .unwrap();
+        let mut session = Session::new(SessionId::new("live-command"));
+        for id in ["other", "current"] {
+            session.push(Message::ToolCall(ToolCall {
+                call_id: id.into(),
+                name: "exec_command".into(),
+                arguments: json!({}),
+            }));
+        }
+        let mut cp = Checkpoint::new(&store, session.id(), &session);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+        let mut view = store.run_view(&cp.record.id).await.unwrap();
+        view.run.phase = RunPhase::ExecutingTool {
+            call_id: "current".into(),
+            replay: ReplayPolicy::Never,
+        };
+        view.live.tool_output = Some(ToolPreview {
+            call_id: "current".into(),
+            output: LiveOutput {
+                stdout: "progress".into(),
+                stderr: "warning".into(),
+            },
+        });
+        let mut projection = SnapshotProjection::new(cp.record.id.clone());
+        let live = projection.snapshot(&view).unwrap();
+        assert!(live["messages"][0]["parts"][0].get("liveOutput").is_none());
+        assert_eq!(
+            live["messages"][0]["parts"][1]["liveOutput"],
+            json!({"stdout":"progress","stderr":"warning"})
+        );
+        assert!(live["live"].get("tool_output").is_none());
+        assert!(history(&session)[0]["parts"][1].get("liveOutput").is_none());
+
+        view.live.tool_output.as_mut().unwrap().call_id = "other".into();
+        view.revision += 1;
+        assert_eq!(
+            projection.snapshot(&view).unwrap()["messages"],
+            json!(history(&session))
+        );
+        view.live.tool_output.as_mut().unwrap().call_id = "current".into();
+
+        // A stale preview cannot appear on a finished step, even with an executing phase.
+        view.session.push(Message::ToolResult(ToolResult {
+            call_id: "current".into(),
+            content: json!({"stdout":"final"}).into(),
+        }));
+        view.revision += 1;
+        let finished = projection.snapshot(&view).unwrap();
+        assert_eq!(finished["messages"], json!(history(&view.session)));
+        assert_eq!(
+            finished["messages"][0]["parts"][1]["output"]["stdout"],
+            "final"
+        );
+    }
+
     #[test]
     fn tool_images_stay_inside_web_tool_results_after_reload() {
         use crate::agent::{

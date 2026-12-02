@@ -1783,25 +1783,84 @@ async fn incremental_events_keep_complete_history_and_transmit_only_changes() {
     let rows: Vec<Value> = serde_json::from_str(receiver.text()).unwrap();
     assert_eq!(rows[1]["parts"].as_array().unwrap().len(), 31);
     assert_eq!(rows[1]["parts"][30]["text"], "Newest answer");
-    // A result updates an existing call rather than appending a duplicate call.
+    // A preview rides in metadata on a history-neutral revision, even beside oversized model text.
+    use crate::agent::{
+        run_state::{Checkpoint, RunPhase},
+        run_view::{Live, Partial, PartialStatus, ToolPreview},
+        tools::{ReplayPolicy, exec_command::LiveOutput},
+    };
     session.push(Message::ToolCall(ToolCall {
         call_id: "call".into(),
-        name: "test".into(),
+        name: "exec_command".into(),
         arguments: json!({}),
     }));
-    chat.sessions.save(&session).await.unwrap();
+    let mut cp = Checkpoint::new(&chat.sessions, &id, &session);
+    cp.save(
+        &session,
+        RunPhase::ExecutingTool {
+            call_id: "call".into(),
+            replay: ReplayPolicy::Never,
+        },
+        None,
+    )
+    .await
+    .unwrap();
     receive(&mut stream, &mut receiver).await;
+    let unchanged = receiver.text().to_owned();
+    let live = Live {
+        current: Some(Partial {
+            attempt: 1,
+            text: "x".repeat(32 * 1024),
+            status: PartialStatus::Committed,
+        }),
+        tool_output: Some(ToolPreview {
+            call_id: "call".into(),
+            output: LiveOutput {
+                stdout: "progress".into(),
+                stderr: "warning".into(),
+            },
+        }),
+        ..Default::default()
+    };
+    let run_id = cp.record.id.clone();
+    chat.sessions
+        .with_connection(move |db| {
+            db.execute(
+                "UPDATE runs SET live=?1 WHERE id=?2",
+                rusqlite::params![serde_json::to_vec(&live)?, run_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (bytes, live_metadata) = receive(&mut stream, &mut receiver).await;
+    assert!(bytes < 4096);
+    assert_eq!(receiver.text(), unchanged);
+    assert!(
+        serde_json::to_vec(&live_metadata["run"]["live"])
+            .unwrap()
+            .len()
+            <= 32 * 1024
+    );
+    assert_eq!(live_metadata["run"]["live"]["truncated"], true);
+    assert_eq!(
+        live_metadata["run"]["live"]["tool_output"],
+        json!({"call_id":"call","output":{"stdout":"progress","stderr":"warning"}})
+    );
+
+    // A result updates an existing call rather than appending a duplicate call.
     session.push(Message::ToolResult(ToolResult {
         call_id: "call".into(),
         content: json!({"value":42}).into(),
     }));
-    chat.sessions.save(&session).await.unwrap();
-    let (bytes, _) = receive(&mut stream, &mut receiver).await;
+    cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+    let (bytes, final_metadata) = receive(&mut stream, &mut receiver).await;
     assert!(bytes < 4096);
     let rows: Vec<Value> = serde_json::from_str(receiver.text()).unwrap();
     let parts = rows[1]["parts"].as_array().unwrap();
     assert_eq!(parts.len(), 32);
     assert_eq!(parts[31]["output"]["value"], 42);
+    assert!(final_metadata["run"]["live"].get("tool_output").is_none());
 }
 
 #[tokio::test]

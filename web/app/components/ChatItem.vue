@@ -66,7 +66,7 @@ function beginEdit() {
     class="message min-w-0" :class="{'search-match':searchSelected}">
     <template #content>
       <div class="min-w-0 space-y-3">
-        <template v-for="(block,index) in blocks" :key="index">
+        <template v-for="(block,index) in blocks" :key="block.kind==='tools' ? block.tools[0]?.toolCallId : index">
           <template v-if="block.kind==='content'">
             <ChatMessageText v-if="block.part.type==='text' && block.part.text && !editing" :text="block.part.text" :code="block.part.format==='code'" />
             <ChatAttachment v-else-if="block.part.type==='file'" :file="block.part" />
