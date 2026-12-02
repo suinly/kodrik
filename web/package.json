@@ -47,6 +47,9 @@
     "esbuild": "0.28.2",
     "glob": "14.0.7",
     "minimatch": "11.0.10",
+    "@mapbox/node-pre-gyp": {
+      "tar": "8.0.5"
+    },
     "katex": "$katex"
   }
 }
