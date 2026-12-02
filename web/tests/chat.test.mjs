@@ -3144,7 +3144,10 @@ test('composer switches one action and keeps its plan and hints attached on mobi
     const planBlock=page.getByTestId('composer-plan');
     const plan=planBlock.getByRole('button');
     await expect(prompt.getByTestId('composer-plan')).toHaveCount(0);
-    await expect(plan).toHaveText('План · 2 из 3 · Создать страницу и проверить длинный заголовок текущего шага на телефоне');
+    await expect(plan.getByText('План · 3', {exact:true})).toBeVisible();
+    await expect(plan.getByText('В работе: 1', {exact:true})).toBeVisible();
+    await expect(plan.getByText('Готово: 1', {exact:true})).toBeVisible();
+    await expect(plan.getByText('Ожидают: 1', {exact:true})).toBeVisible();
     await expect(page.getByTestId('chat-transcript').getByTestId('composer-plan')).toHaveCount(0);
     assert.ok(!['transparent','rgba(0, 0, 0, 0)'].includes(await planBlock.evaluate(el=>getComputedStyle(el).backgroundColor)));
     const chevron=plan.locator('[data-slot="trailingIcon"]');
@@ -3153,7 +3156,10 @@ test('composer switches one action and keeps its plan and hints attached on mobi
     await expect(plan).toHaveAttribute('aria-expanded','true');
     await expect(chevron).toHaveCSS('rotate','180deg');
     await expect(planBlock.getByRole('list',{name:'Шаги плана'})).toBeVisible();
-    await expect(planBlock.getByRole('list',{name:'Шаги плана'}).locator('li').nth(1).locator('span')).toHaveCSS('animation-name','spin');
+    const planRows=planBlock.getByRole('list',{name:'Шаги плана'}).getByRole('listitem');
+    await expect(planRows.nth(1)).toHaveAttribute('aria-current','step');
+    await expect(planRows.nth(1).getByText('В работе',{exact:true})).toBeVisible();
+    await expect(planRows.nth(1).locator('.motion-safe\\:animate-spin')).toHaveCSS('animation-name','spin');
     await expect(planBlock.getByRole('list',{name:'Шаги плана'})).toContainText('Проверить результат');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.screenshot({path:'/tmp/kodrik-composer-plan-mobile.png',fullPage:true,animations:'disabled'});
@@ -3162,6 +3168,9 @@ test('composer switches one action and keeps its plan and hints attached on mobi
     await page.screenshot({path:'/tmp/kodrik-composer-plan-desktop.png',fullPage:true,animations:'disabled'});
     await plan.click();await expect(planBlock.getByRole('list',{name:'Шаги плана'})).toBeHidden();
     await expect(chevron).toHaveCSS('rotate',collapsedChevron);
+    snapshot.plan.plan[1].status='completed';snapshot.plan.plan[2].status='in_progress';snapshot.revision++;
+    await expect(plan.getByText('Готово: 2',{exact:true})).toBeVisible();
+    await expect(plan).toHaveAttribute('aria-expanded','false');
     snapshot.busy=false;snapshot.phase='Completed';snapshot.revision++;
     await expect(working).toHaveCount(0);
   } finally {await browser.close();}

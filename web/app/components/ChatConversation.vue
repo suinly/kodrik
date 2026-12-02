@@ -136,10 +136,17 @@ const queuedMessages = computed<ChatMessage[]>(()=>(snapshot.value?.queued ?? []
     ...Array.from({length:item.photos ?? 0},(_,index)=>({type:'file' as const,filename:`Фото ${index+1}`,genericLabel:'photo' as const,genericIndex:index+1,mediaType:'image/png'})),
   ],
 })))
-const planSummary = computed(()=>{
+const planStates={
+  completed:{label:'Готово',icon:'i-lucide-circle-check',color:'text-success'},
+  in_progress:{label:'В работе',icon:'i-lucide-loader-circle',color:'text-primary'},
+  pending:{label:'Ожидает',icon:'i-lucide-circle',color:'text-muted'},
+} as const
+const planState=(status:string)=>status==='completed' || status==='in_progress' ? planStates[status] : planStates.pending
+const planCounts = computed(()=>{
   const steps=snapshot.value?.plan?.plan ?? []
-  const current=steps.findIndex(step=>step.status==='in_progress')
-  return current>=0 ? t("План · {0} из {1} · {2}", current+1, steps.length, steps[current]!.step) : t("План · {0} из {1}", steps.filter(step=>step.status==='completed').length, steps.length)
+  const completed=steps.filter(step=>step.status==='completed').length
+  const running=steps.filter(step=>step.status==='in_progress').length
+  return {completed,running,pending:steps.length-completed-running}
 })
 let revision = -1
 let lastBusy = false
@@ -745,22 +752,34 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
           icon="i-lucide-paperclip" class="max-h-56 overflow-y-auto" @update:model-value="selectFiles" />
         <ChatSubagents v-if="snapshot?.subagents?.length" :agents="snapshot.subagents" :stopping="childStopping" :problems="childProblems" :disabled="editorLocked"
           @stop="stopChild" @refresh="reload()" />
-        <UAccordion v-if="snapshot?.plan" as="section" :aria-label="t('План выполнения')" data-testid="composer-plan"
-          :items="[{ label: planSummary, icon: 'i-lucide-list-checks', value: 'plan' }]"
-          class="rounded-lg bg-elevated/50 px-3" :ui="{body:'max-h-48 overflow-y-auto'}">
-          <template #body>
-            <div class="space-y-2">
-              <p v-if="snapshot.plan.explanation" class="text-sm text-muted">{{ snapshot.plan.explanation }}</p>
-              <ol :aria-label="t('Шаги плана')" class="space-y-2">
-                <li v-for="(step, index) in snapshot.plan.plan" :key="index" class="flex items-start gap-2 text-sm">
-                  <UIcon :name="step.status === 'completed' ? 'i-lucide-circle-check' : step.status === 'in_progress' ? 'i-lucide-loader-circle' : 'i-lucide-circle'"
-                    class="mt-0.5 shrink-0 text-primary" :class="{ 'motion-safe:animate-spin': step.status === 'in_progress' }" />
-                  {{ step.step }}
+        <section v-if="snapshot?.plan" :aria-label="t('План выполнения')" data-testid="composer-plan" class="rounded-xl border border-default bg-default px-2.5">
+          <UAccordion :items="[{label:t('План · {0}',snapshot.plan.plan.length),icon:'i-lucide-list-checks',value:'plan'}]"
+            :ui="{body:'max-h-64 overflow-y-auto overscroll-contain pb-2.5',trigger:'gap-2.5 px-1.5 py-2.5 text-start font-semibold',label:'min-w-0 flex-1',leadingIcon:'text-muted'}">
+            <template #default="{item}">
+              <span class="block text-highlighted">{{ item.label }}</span>
+              <span class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium tabular-nums">
+                <span v-if="planCounts.running" class="text-primary">{{ t('В работе: {0}',planCounts.running) }}</span>
+                <span v-if="planCounts.completed" class="text-success">{{ t('Готово: {0}',planCounts.completed) }}</span>
+                <span v-if="planCounts.pending" class="text-muted">{{ t('Ожидают: {0}',planCounts.pending) }}</span>
+              </span>
+            </template>
+            <template #body>
+              <p v-if="snapshot.plan.explanation" class="px-2.5 pb-2 text-sm text-muted wrap-anywhere">{{ snapshot.plan.explanation }}</p>
+              <ol :aria-label="t('Шаги плана')" class="divide-y divide-default border-y border-default">
+                <li v-for="(step, index) in snapshot.plan.plan" :key="index" :aria-current="step.status==='in_progress' ? 'step' : undefined"
+                  class="flex items-start gap-2.5 px-2.5 py-2.5">
+                  <span class="grid size-5 shrink-0 place-items-center" :class="planState(step.status).color">
+                    <UIcon :name="planState(step.status).icon" aria-hidden="true" class="size-4" :class="{'motion-safe:animate-spin':step.status==='in_progress'}" />
+                  </span>
+                  <span class="flex min-w-0 flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
+                    <span class="text-sm font-semibold text-highlighted wrap-anywhere">{{ step.step }}</span>
+                    <span class="shrink-0 text-xs font-medium" :class="planState(step.status).color">{{ t(planState(step.status).label) }}</span>
+                  </span>
                 </li>
               </ol>
-            </div>
-          </template>
-        </UAccordion>
+            </template>
+          </UAccordion>
+        </section>
       </div>
       <section v-if="browserSidebar" data-testid="tab-context" class="relative shrink-0 rounded-lg border border-default bg-default">
         <div v-if="tabExpanded" id="tab-context-preview" class="absolute bottom-full inset-x-0 mb-2 max-h-[45vh] overflow-auto rounded-lg border border-default bg-default p-3 shadow-lg" role="region" :aria-label="t('Содержимое вкладки')">
