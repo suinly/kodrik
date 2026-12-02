@@ -1463,7 +1463,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             failed,
             output,
         } => {
-            if !failed && output == serde_json::json!("Plan updated") {
+            if !failed && output == "Plan updated" && !app.pending_tools.contains_key(&call_id) {
                 return false;
             }
             let full_index = app
@@ -1479,23 +1479,24 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             let waiting = tool == "wait_agent";
             let command_result = (tool == "exec_command" || tool.is_empty())
                 .then(|| output.get("exit_code"))
+                .flatten()
+                .filter(|_| !failed);
+            let files = (tool == "apply_patch" && !failed)
+                .then(|| output["changed_files"].as_array())
                 .flatten();
             let full = app.full_tools.entry(full_index).or_default();
-            let files = output["changed_files"].as_array();
-            let patch = !failed && tool == "apply_patch" && files.is_some();
-            if !failed && command_result.is_some() {
-                append_tool_details(full, &expanded_command_output(&output, app.language));
-            } else if !patch {
-                let label = if failed { "Error" } else { "Result" };
-                append_tool_details(full, &format!("{label}\n{}", transcript::payload(&output)));
-            }
+            let result = if command_result.is_some() {
+                String::new()
+            } else {
+                transcript::result_payload(&output, failed)
+            };
+            let preview = || transcript::result_preview(&result, app.language);
             let (failed, status, details) = if failed {
-                let details = output["error"]
-                    .as_str()
-                    .filter(|error| !error.is_empty())
-                    .map(|error| format!("│ {}", short(error, 160)))
-                    .unwrap_or_default();
-                (true, app.language.pick("failed", "ошибка").into(), details)
+                (
+                    true,
+                    app.language.pick("failed", "ошибка").into(),
+                    preview(),
+                )
             } else if let Some(code) = command_result {
                 let timed_out = output["timed_out"] == true;
                 let status = if timed_out {
@@ -1510,8 +1511,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 let details = command_output(&output, app.language);
                 (timed_out || code.as_i64() != Some(0), status, details)
             } else if let Some(files) = files {
-                let (status, details) =
-                    patch_summary(files, if patch { full } else { "" }, app.language);
+                let (status, details) = patch_summary(files, full, app.language);
                 (false, status, details)
             } else if waiting {
                 let (status, label) = match output["status"].as_str() {
@@ -1520,23 +1520,26 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                     Some("failed") => ("failed", app.language.pick("failed", "ошибка")),
                     _ => ("completed", app.language.pick("completed", "завершён")),
                 };
-                (status == "failed", label.into(), String::new())
+                (status == "failed", label.into(), preview())
             } else {
-                (
-                    false,
-                    app.language.pick("done", "готово").into(),
-                    String::new(),
-                )
+                (false, app.language.pick("done", "готово").into(), preview())
+            };
+            let expanded = if command_result.is_some() {
+                expanded_command_output(&output, app.language)
+            } else {
+                transcript::expanded_result(&result)
+            };
+            append_tool_details(full, &expanded);
+            let state = if failed {
+                ToolState::Failed
+            } else if waiting && output["status"] == "running" {
+                ToolState::Running
+            } else {
+                ToolState::Success
             };
             if let Some(index) = app.pending_tools.remove(&call_id) {
                 let message = &mut app.messages[index];
-                message.role = AppMessageRole::Tool(if failed {
-                    ToolState::Failed
-                } else if waiting && output["status"] == "running" {
-                    ToolState::Running
-                } else {
-                    ToolState::Success
-                });
+                message.role = AppMessageRole::Tool(state);
                 let header_end = message.content.find('\n').unwrap_or(message.content.len());
                 if let Some((header, _)) = message.content[..header_end].rsplit_once(" — ") {
                     message
@@ -1551,11 +1554,8 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             } else {
                 format!("{status}\n{details}")
             });
-            app.messages.last_mut().unwrap().role = AppMessageRole::Tool(if failed {
-                ToolState::Failed
-            } else {
-                ToolState::Success
-            });
+            app.messages.last_mut().unwrap().role = AppMessageRole::Tool(state);
+            return true;
         }
     }
     false
@@ -1762,18 +1762,12 @@ fn patch_summary(files: &[serde_json::Value], patch: &str, language: Language) -
         for file in files.iter().take(6) {
             let path = short(file["path"].as_str().unwrap_or("?"), 120);
             rows.push(match counts(file) {
-                Some((a, r)) => format!("  {path}  +{a} -{r}"),
-                None => format!("  {path}"),
+                Some((a, r)) => format!("│ {path}  +{a} -{r}"),
+                None => format!("│ {path}"),
             });
         }
-        if files.len() > 6 {
-            rows.push(format!(
-                "  … +{} {}",
-                files.len() - 6,
-                language.pick("files", "файлов")
-            ));
-        }
     }
+    let mut hidden = files.len().saturating_sub(6);
     let mut lines = patch.trim().lines();
     if lines.next() == Some("*** Begin Patch") && lines.next_back() == Some("*** End Patch") {
         rows.extend(lines.by_ref().take(6).map(|line| {
@@ -1781,14 +1775,10 @@ fn patch_summary(files: &[serde_json::Value], patch: &str, language: Language) -
             let text: String = chars.by_ref().take(160).collect();
             format!("│ {text}{}", if chars.next().is_some() { "…" } else { "" })
         }));
-        let hidden = lines.count();
-        if hidden > 0 {
-            rows.push(if language == Language::Ru {
-                format!("Скрыто строк: {hidden}")
-            } else {
-                format!("+ {hidden} {}", if hidden == 1 { "line" } else { "lines" })
-            });
-        }
+        hidden += lines.count();
+    }
+    if hidden > 0 {
+        rows.push(transcript::hidden_lines(hidden, language));
     }
     (status, rows.join("\n"))
 }
@@ -1814,11 +1804,7 @@ fn expanded_command_output(output: &serde_json::Value, language: Language) -> St
     } else {
         ("stderr_truncated", "stderr_path")
     };
-    let mut result = String::new();
-    for line in text.split_inclusive('\n') {
-        result.push_str("│ ");
-        result.push_str(line);
-    }
+    let mut result = transcript::expanded_result(text);
     if output[truncated] != true {
         return result;
     }
@@ -1839,28 +1825,7 @@ fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -
         return String::new();
     };
 
-    let mut lines = text.lines();
-    let mut preview = lines
-        .by_ref()
-        .take(4)
-        .map(|line| format!("│ {}", short(line, 160)))
-        .collect::<Vec<_>>();
-    let hidden = lines.count();
-    if hidden > 0 {
-        let en = if hidden == 1 { "line" } else { "lines" };
-        let ru = match (hidden % 10, hidden % 100) {
-            (_, 11..=14) => "строк",
-            (1, _) => "строка",
-            (2..=4, _) => "строки",
-            _ => "строк",
-        };
-        preview.push(format!(
-            "+ {hidden} {} ({})",
-            language.pick(en, ru),
-            transcript::expand_hint(language)
-        ));
-    }
-    preview.join("\n")
+    transcript::result_preview(text, language)
 }
 
 #[cfg(test)]
@@ -2639,7 +2604,10 @@ mod tests {
                 output: serde_json::json!({"status": "running"}),
             },
         );
-        assert_eq!(app.messages[0].content, "wait_agent — running");
+        assert_eq!(
+            app.messages[0].content,
+            "wait_agent — running\n│ {\n│ \"status\": \"running\"\n│ }"
+        );
         assert!(matches!(
             app.messages[0].role,
             AppMessageRole::Tool(ToolState::Running)
@@ -2671,13 +2639,13 @@ mod tests {
         );
         assert_eq!(
             app.messages[0].content,
-            "mcp__example__search · laptop — done\n  filter: {…} · limit: 3 · query: first second"
+            "mcp__example__search · laptop — done\n  filter: {…} · limit: 3 · query: first second\n│ {\n│ \"results\": [\n│ \"result sentinel\"\n│ ]\n+ 1 line (Ctrl+T to expand)"
         );
         app.tools_expanded = true;
         let expanded = &app.display_messages()[0].content;
         assert!(expanded.contains("\"nested\": \"hidden\""));
-        assert!(expanded.contains("\nResult\n"));
-        assert!(expanded.contains("result sentinel"));
+        assert!(expanded.contains("\n│     \"result sentinel\"\n"));
+        assert!(!expanded.contains("Ctrl+T"));
     }
 
     #[test]
@@ -2710,7 +2678,7 @@ mod tests {
     }
 
     #[test]
-    fn hierarchy_keeps_status_in_header_and_wait_payload_raw() {
+    fn hierarchy_keeps_status_in_header_and_previews_wait_payload() {
         let mut app = App::default();
         show_progress(
             &mut app,
@@ -2752,10 +2720,9 @@ mod tests {
                 output: serde_json::json!({"agents": [{"status": "completed", "result": "raw sentinel"}]}),
             },
         );
-        assert_eq!(
-            app.messages[1].content,
-            "wait_agent — completed\n  agent_id: reviewer · timeout: 10s"
-        );
+        assert!(app.messages[1].content.starts_with(
+            "wait_agent — completed\n  agent_id: reviewer · timeout: 10s\n│ {\n│ \"agents\": ["
+        ));
         assert!(app.full_tools[&1].contains("raw sentinel"));
     }
 
@@ -2874,7 +2841,7 @@ mod tests {
         );
         assert_eq!(
             app.messages[0].content,
-            "apply_patch — /project — Edited 2 files (+2 -1)\nΔ patch: src/main.rs, new.txt\n  src/main.rs  +1 -1\n  new.txt  +1 -0\n│ *** Update File: src/main.rs\n│ @@\n│ -    before()\n│ +    after()\n│ *** Add File: new.txt\n│ +hello"
+            "apply_patch — /project — Edited 2 files (+2 -1)\nΔ patch: src/main.rs, new.txt\n│ src/main.rs  +1 -1\n│ new.txt  +1 -0\n│ *** Update File: src/main.rs\n│ @@\n│ -    before()\n│ +    after()\n│ *** Add File: new.txt\n│ +hello"
         );
         let rendered = ui::message_text(&app.messages[0]);
         use ratatui::style::Color;
@@ -2887,11 +2854,19 @@ mod tests {
                 Some(color)
             );
         }
+        assert_eq!(rendered.lines[3].spans[0].content, "│ ");
+        assert_eq!(
+            rendered.lines[3].spans[2].style.fg,
+            Some(Color::Rgb(105, 160, 115))
+        );
+        assert_eq!(
+            rendered.lines[3].spans[3].style.fg,
+            Some(Color::Rgb(180, 110, 110))
+        );
         app.tools_expanded = true;
         let expanded = &app.display_messages()[0].content;
         assert!(expanded.contains("*** Begin Patch\n*** Update File: src/main.rs"));
-        assert!(expanded.ends_with("*** End Patch"));
-        assert!(!expanded.contains("changed_files"));
+        assert!(expanded.contains("*** End Patch\n│ {\n│   \"changed_files\": ["));
     }
 
     #[test]
@@ -2924,7 +2899,11 @@ mod tests {
                 .content
                 .starts_with("apply_patch · macbook-pro — Added file.txt (+6 -0)")
         );
-        assert!(app.messages[0].content.ends_with("+ 1 line"));
+        assert!(
+            app.messages[0]
+                .content
+                .ends_with("+ 1 line (Ctrl+T to expand)")
+        );
         assert!(!app.messages[0].content.contains("+last"));
         assert_eq!(
             app.messages[1].content,

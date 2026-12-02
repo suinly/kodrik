@@ -431,7 +431,7 @@ fn remote_tool_projection_uses_the_same_header_and_argument_rows() {
         .unwrap();
     assert_eq!(
         row.content,
-        "view_image · macbook-pro — done\n  path: screenshot.png"
+        "view_image · macbook-pro — done\n  path: screenshot.png\n│ {\n│ \"height\": 120,\n│ \"width\": 100\n│ }"
     );
 }
 
@@ -1535,13 +1535,34 @@ fn remote_transcript_rebuilds_full_tool_data_without_stale_indices() {
             .values()
             .any(|text| text.contains("contents"))
     );
-    view.messages[1]["parts"][0]["output"] = json!({"error":"first line\nsecond line"});
-    remote::project(&mut app, &view).unwrap();
     assert!(
-        app.full_tools
-            .values()
-            .any(|text| text.contains("first line\nsecond line"))
+        app.messages
+            .iter()
+            .any(|message| message.content.ends_with("│ contents"))
     );
+    view.messages[1]["parts"][0]["output"] =
+        json!({"error":"first line\nsecond line\nthird line\nfourth line\nfifth line\nsixth line"});
+    remote::project(&mut app, &view).unwrap();
+    let compact = app.display_messages();
+    let tool = compact
+        .iter()
+        .find(|message| message.content.starts_with("read_file"))
+        .unwrap();
+    assert!(tool.content.ends_with(
+        "│ first line\n│ second line\n│ third line\n│ fourth line\n+ 2 lines (Ctrl+T to expand)"
+    ));
+    assert!(matches!(
+        tool.role,
+        AppMessageRole::Tool(super::ToolState::Failed)
+    ));
+    app.tools_expanded = true;
+    let expanded = app.display_messages();
+    let tool = expanded
+        .iter()
+        .find(|message| message.content.starts_with("read_file"))
+        .unwrap();
+    assert!(tool.content.ends_with("│ fifth line\n│ sixth line"));
+    assert!(!tool.content.contains("Ctrl+T"));
     assert!(
         !app.full_tools
             .values()

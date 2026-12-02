@@ -5,6 +5,30 @@ pub(super) fn expand_hint(language: crate::i18n::Language) -> &'static str {
     language.pick("Ctrl+T to expand", "Ctrl+T — развернуть")
 }
 
+pub(super) fn hidden_lines(hidden: usize, language: crate::i18n::Language) -> String {
+    let en = if hidden == 1 { "line" } else { "lines" };
+    let ru = match (hidden % 10, hidden % 100) {
+        (_, 11..=14) => "строк",
+        (1, _) => "строка",
+        (2..=4, _) => "строки",
+        _ => "строк",
+    };
+    format!(
+        "+ {hidden} {} ({})",
+        language.pick(en, ru),
+        expand_hint(language)
+    )
+}
+
+pub(super) fn is_hidden_line_hint(line: &str) -> bool {
+    line.starts_with("+ ")
+        && line.strip_suffix(')').is_some_and(|line| {
+            [crate::i18n::Language::En, crate::i18n::Language::Ru]
+                .into_iter()
+                .any(|language| line.ends_with(expand_hint(language)))
+        })
+}
+
 // Keep multiline text readable, while retaining all other metadata (including truncation and paths).
 pub fn payload(value: &serde_json::Value) -> String {
     if let Some(text) = value.as_str() {
@@ -22,6 +46,52 @@ pub fn payload(value: &serde_json::Value) -> String {
     }
     text.push_str(&serde_json::to_string_pretty(&metadata).unwrap_or_default());
     text
+}
+
+pub(super) fn result_payload(value: &serde_json::Value, failed: bool) -> String {
+    // Display multiline result text as actual lines, without dropping accompanying fields.
+    let fields = if failed {
+        &["error"][..]
+    } else {
+        &["text", "content"]
+    };
+    if let Some((key, raw)) = fields
+        .iter()
+        .find_map(|&key| Some((key, value[key].as_str()?)))
+        && let Some(mut metadata) = value.as_object().cloned()
+    {
+        metadata.remove(key);
+        if metadata.is_empty() {
+            return raw.to_owned();
+        }
+        let mut text = raw.to_owned();
+        super::append_tool_details(&mut text, &payload(&metadata.into()));
+        return text;
+    }
+    payload(value)
+}
+
+pub(super) fn expanded_result(text: &str) -> String {
+    let mut result = String::new();
+    for line in text.split_inclusive('\n') {
+        result.push_str("│ ");
+        result.push_str(line);
+    }
+    result
+}
+
+pub(super) fn result_preview(text: &str, language: crate::i18n::Language) -> String {
+    let mut lines = text.lines();
+    let mut preview = lines
+        .by_ref()
+        .take(4)
+        .map(|line| format!("│ {}", super::short(line, 160)))
+        .collect::<Vec<_>>();
+    let hidden = lines.count();
+    if hidden > 0 {
+        preview.push(hidden_lines(hidden, language));
+    }
+    preview.join("\n")
 }
 
 impl App {
@@ -72,13 +142,19 @@ impl App {
             .map(|(index, message)| {
                 let mut message = message.clone();
                 if let Some(full) = self.full_tools.get(&index) {
-                    let header = message.content.lines().next().unwrap_or_default();
+                    let (header, compact) = message
+                        .content
+                        .split_once('\n')
+                        .unwrap_or((&message.content, ""));
                     if full.is_empty() {
                         return message;
                     }
                     if self.tools_expanded {
                         message.content = format!("{header}\n{full}");
-                    } else if super::tool_call_name(header) != "exec_command" {
+                    } else if super::tool_call_name(header) != "exec_command"
+                        && full.strip_suffix('\n').unwrap_or(full) != compact
+                        && !compact.lines().next_back().is_some_and(is_hidden_line_hint)
+                    {
                         message.content.push('\n');
                         message.content.push_str(expand_hint(self.language));
                     }
@@ -180,5 +256,30 @@ mod tests {
         assert!(payload(&serde_json::json!({"error":error})).contains(&error));
         let text = "generic ".repeat(500);
         assert!(payload(&serde_json::json!({"value":text})).contains(&text));
+    }
+
+    #[test]
+    fn result_payload_keeps_multiline_text_and_metadata() {
+        use crate::i18n::Language;
+        use serde_json::json;
+
+        for (value, failed) in [
+            (
+                json!({"content":"one\n\nthree\nfour\nfive", "count":5}),
+                false,
+            ),
+            (json!({"error":"one\n\nthree\nfour\nfive", "count":5}), true),
+        ] {
+            let result = result_payload(&value, failed);
+            assert_eq!(
+                result_preview(&result, Language::Ru),
+                "│ one\n│ \n│ three\n│ four\n+ 4 строки (Ctrl+T — развернуть)"
+            );
+            assert_eq!(
+                expanded_result(&result),
+                "│ one\n│ \n│ three\n│ four\n│ five\n│ {\n│   \"count\": 5\n│ }"
+            );
+        }
+        assert_eq!(result_payload(&serde_json::Value::Null, false), "null");
     }
 }

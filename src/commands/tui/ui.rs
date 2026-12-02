@@ -986,7 +986,7 @@ pub(super) fn tool_command_lines(message: &AppMessage) -> std::ops::Range<usize>
     1..2 + lines
         .take_while(|line| {
             !line.starts_with("│ ")
-                && !line.starts_with("+ ")
+                && !super::transcript::is_hidden_line_hint(line)
                 && !line.starts_with("  stdout │ ")
                 && !line.starts_with("  stderr │ ")
         })
@@ -1034,11 +1034,8 @@ pub(super) fn tool_line(
             Style::default().fg(COMMAND_COLOR),
         ));
     }
-    if line == "Result" {
-        return Line::from(Span::styled(
-            line.to_owned(),
-            neutral.bg(Color::Rgb(54, 58, 79)).bold(),
-        ));
+    if super::transcript::is_hidden_line_hint(line) {
+        return Line::from(Span::styled(line.to_owned(), dim));
     }
     if matches!(line, "stdout:" | "stderr:") {
         return Line::from(Span::styled(
@@ -1073,6 +1070,26 @@ pub(super) fn tool_line(
                 Span::styled(body.to_owned(), style),
             ]);
         }
+        if let Some((path, counts)) = body.rsplit_once("  +")
+            && let Some((added, removed)) = counts.split_once(" -")
+            && !added.is_empty()
+            && added.bytes().all(|b| b.is_ascii_digit())
+            && !removed.is_empty()
+            && removed.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Line::from(vec![
+                Span::styled(prefix, dim),
+                Span::styled(format!("{path}  "), neutral),
+                Span::styled(
+                    format!("+{added}"),
+                    Style::default().fg(Color::Rgb(105, 160, 115)),
+                ),
+                Span::styled(
+                    format!(" -{removed}"),
+                    Style::default().fg(Color::Rgb(180, 110, 110)),
+                ),
+            ]);
+        }
     }
     if let Some(body) = line.strip_prefix("│ ") {
         return Line::from(vec![
@@ -1092,26 +1109,6 @@ pub(super) fn tool_line(
             ),
             Span::styled(" │ ", dim),
             Span::styled(body.to_owned(), neutral),
-        ]);
-    }
-    if is_patch
-        && let Some((path, counts)) = line.rsplit_once("  +")
-        && let Some((added, removed)) = counts.split_once(" -")
-        && !added.is_empty()
-        && added.bytes().all(|b| b.is_ascii_digit())
-        && !removed.is_empty()
-        && removed.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Line::from(vec![
-            Span::styled(format!("{path}  "), neutral),
-            Span::styled(
-                format!("+{added}"),
-                Style::default().fg(Color::Rgb(105, 160, 115)),
-            ),
-            Span::styled(
-                format!(" -{removed}"),
-                Style::default().fg(Color::Rgb(180, 110, 110)),
-            ),
         ]);
     }
     Line::from(Span::styled(line.to_owned(), neutral))
@@ -1405,23 +1402,54 @@ mod tests {
     }
 
     #[test]
-    fn expanded_tool_result_header_has_a_background() {
-        let mut app = App {
-            tools_expanded: true,
-            ..Default::default()
-        };
-        app.push_tool_message("example_tool — completed".into());
-        app.messages[0].role = AppMessageRole::Tool(ToolState::Success);
-        app.full_tools
-            .insert(0, "{}\nResult\nexample output".into());
+    fn generic_tool_result_uses_shell_row_colors_and_expands_inline() {
+        use crate::agent::AgentEvent;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::style::Modifier;
+
+        let mut app = App::default();
+        super::super::show_progress(
+            &mut app,
+            AgentEvent::ToolStarted {
+                call_id: "generic".into(),
+                name: "example_tool".into(),
+                arguments: serde_json::json!({}),
+            },
+        );
+        super::super::show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "generic".into(),
+                failed: false,
+                output: serde_json::json!("first line\nsecond\nthird\nfourth\nlast line"),
+            },
+        );
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let y = (0..24)
-            .find(|&y| (3..9).map(|x| buffer[(x, y)].symbol()).collect::<String>() == "Result")
-            .unwrap();
-        assert_eq!(buffer[(3, y)].bg, Color::Rgb(54, 58, 79));
-        assert_eq!(buffer[(3, y + 1)].bg, Color::Reset);
+        for expanded in [false, true, false] {
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let find = |text: &str| {
+                (0..24).find(|&y| {
+                    (3..80)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .starts_with(text)
+                })
+            };
+            let y = find("│ first line").unwrap();
+            assert_eq!(buffer[(1, y - 1)].fg, Color::Green);
+            assert_eq!(buffer[(3, y)].fg, Color::Gray);
+            assert!(buffer[(3, y)].modifier.contains(Modifier::DIM));
+            assert_eq!(buffer[(5, y)].fg, Color::Gray);
+            assert!(!buffer[(5, y)].modifier.contains(Modifier::DIM));
+            assert_eq!(find("│ last line").is_some(), expanded);
+            let hidden = find("+ 1 line (Ctrl+T to expand)");
+            assert_eq!(hidden.is_none(), expanded);
+            if let Some(y) = hidden {
+                assert!(buffer[(3, y)].modifier.contains(Modifier::DIM));
+            }
+            app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
+        }
     }
 
     #[test]
