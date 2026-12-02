@@ -199,6 +199,13 @@ fn probe() -> bool {
 }
 
 #[cfg(unix)]
+fn should_probe(term: Option<&str>, program: Option<&str>) -> bool {
+    // Herdr identifies itself rather than the outer terminal and answers Kitty queries.
+    matches!(term, Some("xterm-ghostty" | "xterm-kitty"))
+        || matches!(program, Some("ghostty" | "WezTerm" | "herdr"))
+}
+
+#[cfg(unix)]
 fn probe() -> bool {
     use std::{
         io::IsTerminal,
@@ -207,12 +214,9 @@ fn probe() -> bool {
     };
     let input = io::stdin();
     // Unknown terminal hosts keep the text layout without touching their input stream.
-    let advertised = matches!(
-        std::env::var("TERM").as_deref(),
-        Ok("xterm-ghostty" | "xterm-kitty")
-    ) || matches!(
-        std::env::var("TERM_PROGRAM").as_deref(),
-        Ok("ghostty" | "WezTerm")
+    let advertised = should_probe(
+        std::env::var("TERM").ok().as_deref(),
+        std::env::var("TERM_PROGRAM").ok().as_deref(),
     );
     if !advertised || !input.is_terminal() || !io::stderr().is_terminal() {
         return false;
@@ -275,6 +279,13 @@ fn probe() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn probes_herdr_even_when_it_hides_the_outer_terminal() {
+        assert!(should_probe(Some("xterm-256color"), Some("herdr")));
+        assert!(!should_probe(Some("xterm-256color"), None));
+    }
 
     #[test]
     fn preview_lifecycle_only_writes_changes_and_deletes_its_own_images() {
