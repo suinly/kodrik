@@ -224,15 +224,47 @@ fn reset() -> io::Result<()> {
     input_result.and(raw_result).and(screen_result)
 }
 
-// The Windows backend reads native input records, not VT mouse/focus/paste sequences.
+// ConPTY translates SGR reports into native mouse records. Legacy X10 reports
+// can instead arrive as keystrokes (ESC [ M followed by button and coordinates).
+#[cfg(any(windows, test))]
+fn windows_mouse_encoding(mut output: impl io::Write, enabled: bool) -> io::Result<()> {
+    output.write_all(if enabled {
+        b"\x1b[?1006h"
+    } else {
+        b"\x1b[?1006l"
+    })?;
+    output.flush()
+}
+
+#[test]
+fn windows_tests_mouse_capture_requests_sgr_encoding_not_x10_or_vt_paste() {
+    let mut output = Vec::new();
+    windows_mouse_encoding(&mut output, true).unwrap();
+    assert_eq!(output, b"\x1b[?1006h");
+    output.clear();
+    windows_mouse_encoding(&mut output, false).unwrap();
+    assert_eq!(output, b"\x1b[?1006l");
+}
+
 #[cfg(windows)]
 fn enable_input_modes(mut output: impl io::Write, _: bool) -> io::Result<()> {
-    execute!(output, EnableMouseCapture)
+    use crossterm::Command;
+    execute!(output, EnableMouseCapture)?;
+    if Show.is_ansi_code_supported() {
+        windows_mouse_encoding(output, true)?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
 fn disable_input_modes(mut output: impl io::Write) -> io::Result<()> {
-    execute!(output, DisableMouseCapture)
+    use crossterm::Command;
+    let capture = execute!(output, DisableMouseCapture);
+    if Show.is_ansi_code_supported() {
+        capture.and(windows_mouse_encoding(output, false))
+    } else {
+        capture
+    }
 }
 
 #[cfg(not(windows))]

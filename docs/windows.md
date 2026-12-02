@@ -254,8 +254,10 @@ and uploads a ZIP containing `kodrik.exe` and the license plus `SHA256SUMS`.
 This produces a CI artifact, not a published GitHub release. A successful
 cross-check on macOS does not replace a successful native workflow run.
 
-For an interactive check in Windows Terminal, open `kodrik.exe`, type Cyrillic,
-scroll and drag-select text, and try `Ctrl+T` and `Ctrl+J` in both English and
+For an interactive check in Windows Terminal (especially on Windows 10 22H2),
+open `kodrik.exe`, type a Cyrillic draft and move the mouse without clicking.
+Paste one line, then move the mouse again: neither movement should add `[M…`
+or change the draft. Scroll and drag-select text, and try `Ctrl+T` and `Ctrl+J` in both English and
 Russian keyboard layouts. Exit and check that PowerShell accepts input normally.
 The native Windows input backend does not distinguish terminal paste from
 typing. Paste single lines only in the TUI; use the web chat for multiline
