@@ -852,7 +852,8 @@ async fn terminal_remote_fixture() {
         credential_file: dir.join("remote/device.json"),
         label: "fixture".into(),
         allow_shell: false,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };

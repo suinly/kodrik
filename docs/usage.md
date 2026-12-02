@@ -8,8 +8,8 @@ substitute `./target/release/kodrik`.
 | Command | Behavior |
 | --- | --- |
 | `kodrik` | Open the terminal UI |
-| `kodrik connect [--remote-config /path/to/remote.toml]` | Pair a device through the owner's server web profile |
-| `kodrik --remote [--remote-config /path/to/remote.toml]` | Open server chat with laptop access initially detached |
+| `kodrik connect [--remote-config /path/to/client-config.toml]` | Pair a device through the owner's server web profile |
+| `kodrik --remote [--remote-config /path/to/client-config.toml]` | Open server chat with laptop access initially detached |
 | `kodrik ask "prompt"` | Run a one-shot conversation and save it on success |
 | `kodrik gateway` | Run Telegram gateways, daily initiative and the enabled web server |
 | `kodrik web set-password` | Set the owner web password interactively and revoke web sessions |

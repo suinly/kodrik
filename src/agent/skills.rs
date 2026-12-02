@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Context;
 use yaml_rust::YamlLoader;
@@ -6,17 +11,87 @@ use yaml_rust::YamlLoader;
 mod builtin;
 pub(super) use builtin::install as install_builtins;
 
+/// Skill sources in increasing precedence, shared by ordinary and remote catalogs.
+pub(crate) fn catalog_roots(root: &Path, shared: Option<&Path>) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(root.join(".system"))
+        .chain(shared.map(Path::to_path_buf))
+        .chain(std::iter::once(root.to_path_buf()))
+}
+
+pub(crate) fn shared_directory(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.map(|home| home.join(".agents/skills"))
+}
+
+pub(crate) fn install_for_catalog(root: &Path) -> anyhow::Result<fs::File> {
+    builtin::install(root)
+}
+
 pub(super) fn is_builtin_name(name: &str) -> bool {
     builtin::BUNDLED
         .get_file(format!("{name}/SKILL.md"))
         .is_some()
 }
 
+#[cfg(test)]
 pub(super) fn load_catalog(root: &Path, shared: Option<&Path>) -> anyhow::Result<String> {
-    render_catalog(catalog(root, shared)?, &root.canonicalize()?)
+    load_selected_catalog(root, shared, None)
 }
 
-pub(super) fn catalog(
+pub(super) fn load_selected_catalog(
+    root: &Path,
+    shared: Option<&Path>,
+    selected: Option<&[String]>,
+) -> anyhow::Result<String> {
+    if matches!(selected, Some([])) {
+        return Ok(String::new());
+    }
+    let mut entries = catalog(root, shared)?;
+    if let Some(selected) = selected {
+        entries.retain(|name, _| selected.contains(name));
+    }
+    render_catalog(entries, &root.canonicalize()?)
+}
+
+pub(crate) fn read_selection(source: &str) -> anyhow::Result<Option<Vec<String>>> {
+    #[derive(serde::Deserialize)]
+    struct Selection {
+        skills: Option<Vec<String>>,
+    }
+    let selection: Selection = toml::from_str(source)
+        .map_err(|_| anyhow::anyhow!("Invalid TOML or skills configuration"))?;
+    if let Some(names) = &selection.skills {
+        validate_selection(names)?;
+    }
+    Ok(selection.skills)
+}
+
+fn validate_selection(names: &[String]) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        validate_name(name)?;
+        anyhow::ensure!(seen.insert(name), "Duplicate skill name");
+    }
+    Ok(())
+}
+
+pub(crate) fn edit_selection(source: &str, selected: Option<&[String]>) -> anyhow::Result<String> {
+    let mut document: toml_edit::DocumentMut = source
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Invalid TOML configuration"))?;
+    if let Some(names) = selected {
+        validate_selection(names)?;
+        let mut values: toml_edit::Array = names.iter().map(String::as_str).collect();
+        if let Some(old) = document.get("skills").and_then(toml_edit::Item::as_array) {
+            *values.decor_mut() = old.decor().clone();
+        }
+        document["skills"] = toml_edit::value(values);
+    } else {
+        document.remove("skills");
+    }
+    Ok(document.to_string())
+}
+
+pub(crate) fn catalog(
     root: &Path,
     shared: Option<&Path>,
 ) -> anyhow::Result<BTreeMap<String, serde_json::Value>> {
@@ -29,14 +104,18 @@ pub(super) fn catalog(
                 .map(|skill| (skill["name"].as_str().unwrap().to_owned(), skill)),
         );
     };
-    add(load_skills(&root.join(".system"))?);
-    if let Some(shared) = shared {
-        match load_skills(shared) {
+    for directory in catalog_roots(root, shared) {
+        match load_skills(&directory) {
             Ok(entries) => add(entries),
-            Err(error) => log::warn!("Skipping shared skills at {}: {error:#}", shared.display()),
+            Err(error) if shared == Some(directory.as_path()) && directory != root => {
+                log::warn!(
+                    "Skipping shared skills at {}: {error:#}",
+                    directory.display()
+                );
+            }
+            Err(error) => return Err(error),
         }
     }
-    add(load_skills(root)?);
     Ok(skills)
 }
 
@@ -144,7 +223,7 @@ pub(crate) fn metadata(path: &Path, content: &str) -> anyhow::Result<serde_json:
     }))
 }
 
-pub(super) fn validate_name(name: &str) -> anyhow::Result<()> {
+pub(crate) fn validate_name(name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !name.is_empty()
             && name.len() <= 64

@@ -376,7 +376,8 @@ pub(crate) async fn build_app_with_access(
         context = context
             .with_agents(&std::env::current_dir()?.join("AGENTS.md"))
             .with_skills(&data.join("skills"))
-            .with_shared_skills(std::env::home_dir().map(|home| home.join(".agents/skills")));
+            .with_skill_config(data_dir()?.join("config.toml"))
+            .with_shared_skills(crate::agent::skills::shared_directory(std::env::home_dir()));
     }
     let tool_auditor = || {
         SystemOne::new(Arc::new(

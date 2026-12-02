@@ -139,6 +139,7 @@ impl Tui {
             || app.audit_picker.is_some()
             || app.model_picker.is_some()
             || app.remote_grant.is_some()
+            || app.skill_picker.is_some()
             || app.navigation.selected.is_some()
         {
             self.terminal.hide_cursor()?;

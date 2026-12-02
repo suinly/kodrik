@@ -10,7 +10,7 @@ struct Cli {
     /// Connect to the server agent instead of starting a local agent
     #[arg(long, conflicts_with = "tui_slot")]
     remote: bool,
-    /// Remote client configuration (default remote.toml in the data directory)
+    /// Config file containing [remote] (default config.toml in the data directory)
     #[arg(long, requires = "remote")]
     remote_config: Option<std::path::PathBuf>,
     /// Resume a server conversation in remote TUI
@@ -39,7 +39,7 @@ impl Cli {
 enum Commands {
     /// Pair this device with the server through your web profile
     Connect {
-        /// Server base URL for first-time setup (saves remote.toml in the data directory)
+        /// Server base URL for first-time setup (saves [remote] in config.toml)
         #[arg(value_name = "SERVER_URL")]
         server: Option<String>,
         #[arg(long, conflicts_with = "server")]

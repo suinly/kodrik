@@ -45,6 +45,8 @@ pub(crate) fn data_dir() -> anyhow::Result<PathBuf> {
 pub struct Config {
     pub owner: Option<OwnerConfig>,
     pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
     #[serde(default)]
     pub web: WebConfig,
     #[serde(default)]
@@ -55,7 +57,11 @@ pub struct Config {
     pub research: ResearchConfig,
     #[serde(default)]
     pub mcp: HashMap<String, McpServerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) remote: Option<crate::remote::config::RemoteSettings>,
+    #[serde(default)]
     pub gateway: HashMap<String, GatewayConfig>,
+    #[serde(default)]
     pub provider: HashMap<String, ProviderConfig>,
     #[serde(default)]
     pub model: HashMap<String, ModelConfig>,

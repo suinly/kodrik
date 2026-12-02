@@ -3,7 +3,10 @@ use super::{
     auth::{AuthStore, request_token},
     server::valid_origin,
 };
-use crate::config::{Config, McpServerConfig, ProviderConfig};
+use crate::{
+    agent::skills,
+    config::{Config, McpServerConfig, OwnerConfig, ProviderConfig},
+};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request, State, rejection::JsonRejection},
@@ -122,6 +125,7 @@ pub(super) fn routes(settings: Settings, data: &Path, auth: AuthStore) -> Router
     Router::new()
         .route("/api/config", get(read).put(update))
         .route("/api/config/form", get(read_form).put(update_form))
+        .route("/api/config/skills", get(read_skills).put(update_skills))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(ConfigurationState {
             settings,
@@ -137,8 +141,12 @@ struct Document {
     revision: String,
 }
 
+fn revision(source: &str) -> String {
+    format!("{:x}", Sha256::digest(source.as_bytes()))
+}
+
 fn document(config: String) -> Document {
-    let revision = format!("{:x}", Sha256::digest(config.as_bytes()));
+    let revision = revision(&config);
     Document { config, revision }
 }
 
@@ -351,6 +359,142 @@ async fn update_form(State(state): State<ConfigurationState>, request: Request) 
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillsUpdate {
+    // Require the field: explicitly sending null restores all skills.
+    #[serde(deserialize_with = "Option::deserialize")]
+    selected: Option<Vec<String>>,
+    revision: String,
+}
+
+#[derive(Serialize)]
+struct SkillsDocument {
+    skills: Vec<SkillMetadata>,
+    selected: Option<Vec<String>>,
+    revision: String,
+}
+
+#[derive(Serialize)]
+struct SkillMetadata {
+    name: String,
+    description: String,
+}
+
+fn skills_root(data: &Path, source: &str) -> anyhow::Result<PathBuf> {
+    // Only the owner matters here. Do not interpret or validate unrelated
+    // settings (including the independent remote skill selection).
+    #[derive(Deserialize)]
+    struct OwnerSection {
+        owner: Option<OwnerConfig>,
+    }
+    let section: OwnerSection = toml::from_str(source)?;
+    let space = section.owner.map_or_else(
+        || data.to_path_buf(),
+        |owner| crate::spaces::personal(data, owner.user_id.get()),
+    );
+    Ok(space.join("skills"))
+}
+
+fn skills_document(
+    root: &Path,
+    source: &str,
+    selected: Option<Vec<String>>,
+) -> anyhow::Result<SkillsDocument> {
+    let shared = skills::shared_directory(std::env::home_dir());
+    let skills = skills::catalog(root, shared.as_deref())?
+        .into_iter()
+        .map(|(name, entry)| {
+            let description = entry["description"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Missing skill description"))?
+                .to_owned();
+            Ok(SkillMetadata { name, description })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(SkillsDocument {
+        skills,
+        selected,
+        revision: revision(source),
+    })
+}
+
+fn saved_skills(path: &Path, source: &str) -> Result<(PathBuf, Option<Vec<String>>), Response> {
+    let invalid = |_| {
+        failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid saved configuration",
+        )
+    };
+    let data = path.parent().ok_or_else(|| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Missing configuration directory",
+        )
+    })?;
+    let root = skills_root(data, source).map_err(invalid)?;
+    let selected = skills::read_selection(source).map_err(invalid)?;
+    Ok((root, selected))
+}
+
+async fn read_skills(State(state): State<ConfigurationState>, headers: HeaderMap) -> Response {
+    if let Err(response) = owner(&state, &headers) {
+        return response;
+    }
+    run(move || {
+        let _lock = CONFIG_LOCK
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Configuration lock unavailable"))?;
+        let source = std::fs::read_to_string(&state.path)?;
+        let (root, selected) = match saved_skills(&state.path, &source) {
+            Ok(saved) => saved,
+            Err(response) => return Ok(response),
+        };
+        Ok(Json(skills_document(&root, &source, selected)?).into_response())
+    })
+    .await
+}
+
+async fn update_skills(State(state): State<ConfigurationState>, request: Request) -> Response {
+    let input: SkillsUpdate = match authorized_update(&state, request).await {
+        Ok(input) => input,
+        Err(response) => return response,
+    };
+    run(move || {
+        let _lock = CONFIG_LOCK
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Configuration lock unavailable"))?;
+        if std::fs::symlink_metadata(&state.path)?.is_symlink() {
+            return Ok(failure(
+                StatusCode::BAD_REQUEST,
+                "Configuration is a managed symlink; edit its target on the host",
+            ));
+        }
+        let current = std::fs::read_to_string(&state.path)?;
+        if revision(&current) != input.revision {
+            return Ok(failure(
+                StatusCode::CONFLICT,
+                "Configuration changed; reload before saving",
+            ));
+        }
+        let (root, _) = match saved_skills(&state.path, &current) {
+            Ok(saved) => saved,
+            Err(response) => return Ok(response),
+        };
+        let source = match skills::edit_selection(&current, input.selected.as_deref()) {
+            Ok(source) => source,
+            Err(_) => return Ok(failure(StatusCode::BAD_REQUEST, "Invalid skill selection")),
+        };
+        let saved = skills_document(&root, &source, skills::read_selection(&source)?)?;
+        if source != current {
+            persist(&state.path.with_extension("toml.bak"), current.as_bytes())?;
+            persist(&state.path, source.as_bytes())?;
+        }
+        Ok(Json(saved).into_response())
+    })
+    .await
+}
+
 fn persist(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let parent = path
         .parent()
@@ -465,7 +609,7 @@ mod tests {
     #[tokio::test]
     async fn configuration_checks_access_before_reading_update_bodies() {
         let (_dir, app, owner, guest) = fixture();
-        for path in ["/api/config", "/api/config/form"] {
+        for path in ["/api/config", "/api/config/form", "/api/config/skills"] {
             for (token, origin, expected) in [
                 (&guest, "http://127.0.0.1", StatusCode::FORBIDDEN),
                 (&owner, "https://example.com", StatusCode::FORBIDDEN),
@@ -489,6 +633,147 @@ mod tests {
                     .unwrap();
                 assert_eq!(response.status(), expected);
             }
+        }
+    }
+
+    const SKILLS_PATH: &str = "/api/config/skills";
+    const ORIGIN: &str = "http://127.0.0.1";
+
+    fn write_skill(space: &std::path::Path, name: &str) {
+        let dir = space.join("skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: Test skill for {name}\n---\nPrivate instructions\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn configuration_skills_requires_owner_and_update_origin() {
+        let (dir, app, owner, guest) = fixture();
+        for (token, expected) in [
+            ("", StatusCode::UNAUTHORIZED),
+            (guest.as_str(), StatusCode::FORBIDDEN),
+        ] {
+            for input in [None, Some(json!({"selected": null, "revision": ""}))] {
+                assert_eq!(
+                    request_at(SKILLS_PATH, &app, token, input, Some(ORIGIN))
+                        .await
+                        .0,
+                    expected,
+                );
+            }
+        }
+        let (status, doc) = request_at(SKILLS_PATH, &app, &owner, None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        for origin in [None, Some("https://example.com")] {
+            let input = json!({"selected": [], "revision": doc["revision"]});
+            assert_eq!(
+                request_at(SKILLS_PATH, &app, &owner, Some(input), origin)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN,
+            );
+        }
+        for input in [
+            json!({"revision": doc["revision"]}),
+            json!({"selected": "not-an-array", "revision": doc["revision"]}),
+            json!({"selected": ["../invalid"], "revision": doc["revision"]}),
+        ] {
+            assert_eq!(
+                request_at(SKILLS_PATH, &app, &owner, Some(input), Some(ORIGIN))
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST,
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            SOURCE
+        );
+        assert!(!dir.path().join("config.toml.bak").exists());
+    }
+
+    #[tokio::test]
+    async fn configuration_skills_roundtrips_selection_preserving_unrelated_toml() {
+        let (dir, app, owner, _) = fixture();
+        let path = dir.path().join("config.toml");
+        let backup = dir.path().join("config.toml.bak");
+        let owner_section = "[owner]\ninterface='main'\nuser_id=42\n[gateway.main]\ntype='telegram'\ntoken='test'\n";
+        let remote_section = "# remote comment\n[remote]\nserver = 'https://remote.example'\nskills = ['remote-only'] # not the ordinary selection\n";
+        let custom_section = "[custom_section]\nvalue = 7 # keep this too\n";
+        let source = format!("{SOURCE}{owner_section}{remote_section}{custom_section}");
+        let personal_skill = "web-config-test-personal";
+        let data_skill = "web-config-test-data";
+        write_skill(&crate::spaces::personal(dir.path(), 42), personal_skill);
+        write_skill(dir.path(), data_skill);
+
+        let (status, root_doc) = request_at(SKILLS_PATH, &app, &owner, None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let root_skills = root_doc["skills"].as_array().unwrap();
+        assert!(root_skills.iter().any(|skill| skill["name"] == data_skill));
+        assert!(
+            !root_skills
+                .iter()
+                .any(|skill| skill["name"] == personal_skill)
+        );
+        std::fs::write(&path, &source).unwrap();
+
+        let (status, mut doc) = request_at(SKILLS_PATH, &app, &owner, None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(doc["selected"], Value::Null);
+        let (_, raw) = request(&app, &owner, None, None).await;
+        assert_eq!(doc["revision"], raw["revision"]);
+        let catalog = doc["skills"].clone();
+        let entries = catalog.as_array().unwrap();
+        assert!(entries.contains(&json!({"name": personal_skill, "description": format!("Test skill for {personal_skill}")})));
+        assert!(!entries.iter().any(|skill| skill["name"] == data_skill));
+        assert!(
+            entries
+                .iter()
+                .all(|skill| skill.as_object().unwrap().len() == 2)
+        );
+
+        let mut previous_source = source.clone();
+        for selection in [json!([personal_skill]), json!([]), Value::Null] {
+            let payload = json!({"selected": selection, "revision": doc["revision"]});
+            let (status, saved) = request_at(
+                SKILLS_PATH,
+                &app,
+                &owner,
+                Some(payload.clone()),
+                Some(ORIGIN),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(saved["selected"], selection);
+            assert_eq!(saved["skills"], catalog);
+            assert_ne!(saved["revision"], doc["revision"]);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), previous_source);
+            let saved_source = std::fs::read_to_string(&path).unwrap();
+            for section in [SOURCE, owner_section, remote_section, custom_section] {
+                assert!(saved_source.contains(section), "section changed: {section}");
+            }
+            let mut unrelated: toml::Table = toml::from_str(&saved_source).unwrap();
+            assert_eq!(unrelated.remove("skills").is_none(), selection.is_null());
+            assert_eq!(unrelated, toml::from_str::<toml::Table>(&source).unwrap());
+            assert_eq!(
+                request_at(SKILLS_PATH, &app, &owner, Some(payload), Some(ORIGIN))
+                    .await
+                    .0,
+                StatusCode::CONFLICT,
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), saved_source);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), previous_source);
+            assert_eq!(
+                request_at(SKILLS_PATH, &app, &owner, None, None).await.1,
+                saved
+            );
+            previous_source = saved_source;
+            doc = saved;
         }
     }
 

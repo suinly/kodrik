@@ -155,7 +155,8 @@ async fn client_runs_local_effect_once_and_closes_environment_when_socket_drops(
         credential_file: credential,
         label: "fixture".into(),
         allow_shell: true,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };
@@ -305,7 +306,8 @@ async fn aborted_client_future_closes_environment_while_caller_retains_it() {
         credential_file: credential,
         label: "fixture".into(),
         allow_shell: true,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };
@@ -381,7 +383,8 @@ async fn client_missing_heartbeat_ack_revokes_local_environment_after_fifteen_se
         credential_file: credential,
         label: "fixture".into(),
         allow_shell: true,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };
@@ -475,7 +478,8 @@ async fn client_rejects_untrusted_tls_certificate_without_plaintext_fallback() {
         credential_file: credential,
         label: "fixture".into(),
         allow_shell: false,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };
@@ -528,7 +532,8 @@ async fn slow_reader_exhausts_bounded_writer_and_closes_local_authority() {
         credential_file: credential,
         label: "fixture".into(),
         allow_shell: false,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };

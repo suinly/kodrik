@@ -31,7 +31,7 @@ mode, the selected server session and an explicit `--remote-config` path. The
 same session can also be reopened manually:
 
 ```sh
-kodrik --remote --remote-session SESSION_ID --remote-config /path/to/remote.toml
+kodrik --remote --remote-session SESSION_ID --remote-config /path/to/client-config.toml
 ```
 
 Without `--remote-session`, startup opens a new draft as usual. Resuming a session
@@ -56,31 +56,36 @@ enter the eight-character code shown in the terminal, and select **Approve
 connection**. Approve only requests you started yourself. The link contains a
 request ID, not the code or a credential. It expires after five minutes.
 
-After approval, Kodrik saves `~/.kodrik/remote.toml` and a private device
-credential. It never overwrites existing settings or credentials. You can omit
+After approval, Kodrik saves remote settings in `~/.kodrik/config.toml` and a
+private device credential. It never overwrites existing settings or credentials. You can omit
 the URL if the server is already configured. Pairing authorizes the device to
 use your server account, not the agent to access a laptop project; the TUI asks
 for that separately.
 
 ### Manual configuration
 
-To customize the device label, shell access, skills or MCP servers, you can
-also create or edit a separate `~/.kodrik/remote.toml`:
+Remote client settings live in `[remote]` in the default `~/.kodrik/config.toml`.
+Alternatively, pass `--remote-config /path/to/client-config.toml` to use a TOML file
+containing `[remote]`. For example:
 
 ```toml
+[remote]
 server = "https://kodrik.example.com/"
 label = "My laptop"
 credential_file = "remote/device.json"
 allow_shell = true
-skill_roots = []
+skills = []
 optional_mcp = []
 ```
 
-There is no `[provider]` or `[gateway]` in this file. Pairing and remote TUI do
-not load the standalone `config.toml` or require a local LLM key. Unknown remote
-fields are rejected. Values are literal: neither `${VARIABLE}` nor `~` is
-expanded inside paths. Relative credential and skill-root paths resolve from
-the remote configuration's directory, not the project directory.
+In custom files, every remote setting remains nested under `[remote]`, including
+`[remote.mcp.NAME]`. The credential remains separate. If the default config has
+no `[remote]`, a legacy default `remote.toml` is migrated automatically and kept;
+legacy `skill_roots` are discarded and no skills are selected automatically.
+For a custom legacy file, manually move keys into `[remote]` and do not move
+`skill_roots`. Pairing does not load local provider credentials or require a
+local LLM key. Values are literal: neither `${VARIABLE}` nor `~` is expanded
+inside paths. Relative credential paths resolve from the config file's directory.
 
 | Setting | Default / meaning |
 | --- | --- |
@@ -88,8 +93,8 @@ the remote configuration's directory, not the project directory.
 | `label` | System hostname (falls back to `"Device"`); display label, not an identity or permission |
 | `credential_file` | `"remote/device.json"`, relative to the config file |
 | `allow_shell` | `true`; include local shell in the access request. Set `false` to exclude it. |
-| `skill_roots` | `[]`; directories containing selected `<name>/SKILL.md` folders |
-| `mcp` | Empty; selected laptop-side Streamable HTTP MCP servers |
+| `skills` | Empty; skill names allowed for sharing. Empty/absent shares none. |
+| `[remote.mcp.<name>]` | Selected laptop-side Streamable HTTP MCP servers |
 | `optional_mcp` | `[]`; names from `mcp` whose connection failure may be omitted with a warning |
 
 HTTPS is required except for loopback HTTP, such as `http://127.0.0.1:8080/`.
@@ -101,10 +106,10 @@ Protect the configuration, especially if adding MCP headers:
 
 ```sh
 install -d -m 700 ~/.kodrik
-chmod 600 ~/.kodrik/remote.toml
+chmod 600 ~/.kodrik/config.toml
 kodrik connect
 # Or choose a different client configuration:
-kodrik connect --remote-config /absolute/path/to/remote.toml
+kodrik connect --remote-config /absolute/path/to/client-config.toml
 ```
 
 Without a URL argument the terminal prints the server profile URL (`/app/profile`
@@ -131,7 +136,7 @@ Start in the laptop project directory you intend to share:
 cd /path/to/project
 kodrik --remote
 # Or:
-kodrik --remote --remote-config /absolute/path/to/remote.toml
+kodrik --remote --remote-config /absolute/path/to/client-config.toml
 ```
 
 An interactive terminal is required. The TUI opens a new draft unless resuming
@@ -238,32 +243,35 @@ standalone slash command.
 
 ## Local skills, MCP and data disclosure
 
-For example, extend `remote.toml` with selected providers:
+For example, extend the `[remote]` table with selected providers:
 
 ```toml
-skill_roots = ["laptop-skills"]
+skills = ["release-helper"]
 optional_mcp = ["local_docs"]
 
-[mcp.local_docs]
+[remote.mcp.local_docs]
 type = "http"
 url = "http://127.0.0.1:9000/mcp"
 
-[mcp.local_docs.headers]
+[remote.mcp.local_docs.headers]
 Authorization = "Bearer REPLACE_WITH_LOCAL_TOKEN"
 ```
 
-Replace the corresponding top-level settings rather than duplicating them, and
-keep them before the MCP tables. The example skill directory is relative to
-`remote.toml` and must exist; put skills in `laptop-skills/<name>/SKILL.md`.
-To share the laptop's Agent Skills catalog, explicitly set
-`skill_roots = ["~/.agents/skills"]` instead. `~/` is resolved on the laptop;
-home skills are not shared by default. This includes the selected folder and
-its resources in the existing local-access consent, not the entire home directory.
+In `/skills`, move with `j`/`k` or the arrows, press `/` to search, and use Space
+to toggle one skill or `a` to toggle all currently available skills (up to 64).
+From the list, Enter saves and Esc clears the filter or closes the picker.
+Saving a changed selection detaches the local
+environment; use `/attach` to review the updated access. `[remote].skills` is a
+name allowlist; empty or absent shares no skills. Discovery precedence matches
+ordinary skills: the local space's `skills/`,
+`~/.agents/skills`, then built-ins. Scoped readers receive additional
+directories only for selected skills; existing project and shell permissions
+are unaffected.
 Omit `optional_mcp` for a required provider: failure then prevents attachment
-rather than silently dropping it. Reopen the remote TUI after configuration
-changes, then explicitly attach again.
+rather than silently dropping it. For other configuration changes, reopen the
+remote TUI and explicitly attach again.
 
-Local skills and the launch project's `AGENTS.md` form a temporary live context
+Selected local skills and the launch project's `AGENTS.md` form a temporary live context
 layer, not a server installation or a permanent replacement of server skills.
 Local skill names may overlap server names; select by origin and full path.
 The catalog contains metadata and hashes; skill text/resources are read on
@@ -387,7 +395,7 @@ not those separate attachment/auth files. Saved references are not a substitute
 for attachment bytes; do not copy just the database or assume attachment paths
 can be moved to a different root without validation.
 
-On the laptop protect `remote.toml`, its credential and `.grant-*` fingerprints
+On the laptop protect `config.toml` (or the chosen client config), its credential and `.grant-*` fingerprints
 (and the legacy `.grant`, if present),
 plus `~/.kodrik/remote/` receipt state (`receipts.sqlite3`, sidecars and identity
 marker/lock). The receipt journal is not a second conversation store. Losing it

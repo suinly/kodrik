@@ -12,9 +12,11 @@ the [configuration reference](configuration.md).
 
 ## Remote TUI cannot connect or use the laptop
 
-- Check `~/.kodrik/remote.toml` or the explicit `--remote-config`, not the local
-  provider configuration. Use a trailing-slash HTTPS base URL (HTTP only on
-  loopback), without credentials/query/fragment. For a proxy prefix, retain the
+- Check the `[remote]` section in `~/.kodrik/config.toml` or the explicit
+  `--remote-config` TOML file, not the local provider configuration. A legacy
+  default `remote.toml` is migrated when `[remote]` is absent. Use a trailing-slash
+  HTTPS base URL (HTTP only on loopback), without credentials/query/fragment. For
+  a proxy prefix, retain the
   prefix and forward API, SSE and WebSocket routes without redirects.
 - Pair with `kodrik connect`; compare the request UUID/code in the owner's web
   profile within five minutes. Device credentials expire after 30 days. Revoke

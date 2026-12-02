@@ -15,6 +15,7 @@ pub struct App {
     pub remote_connection: Option<&'static str>,
     pub remote_grant: Option<RemoteGrant>,
     pub remote_grant_scroll: usize,
+    pub(super) skill_picker: Option<super::skill_picker::SkillPicker>,
     pub context_tokens: Option<u64>,
     pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
@@ -135,6 +136,7 @@ impl App {
             || self.model_picker.is_some()
             || self.language_choice.is_some()
             || self.sessions.is_some()
+            || self.skill_picker.is_some()
             || self.navigation.selected.is_some()
             || self.navigation.editing.is_some()
         {
@@ -187,6 +189,11 @@ impl App {
                     "Choose tool mode: /audit [allow-all|review|ask|read-only|status] [SESSION_ID]",
                     "Выбор режима: /audit [allow-all|review|ask|read-only|status] [SESSION_ID]",
                 ),
+            ),
+            (
+                "/skills",
+                self.language
+                    .pick("Select local skills", "Выбрать локальные скиллы"),
             ),
         ];
         if self.remote_environment.is_some() {
@@ -632,9 +639,9 @@ impl App {
                         return None;
                     }
                 }
-                KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
+                KeyCode::Up | KeyCode::Down => {
                     let count = self.command_suggestions().len();
-                    self.command_index = if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) {
+                    self.command_index = if key.code == KeyCode::Down {
                         (self.command_index + 1) % count
                     } else {
                         (self.command_index + count - 1) % count
@@ -703,6 +710,7 @@ impl App {
                                 | "/model"
                                 | "/attach"
                                 | "/detach"
+                                | "/skills"
                                 | "/older"
                                 | "/retry"
                         )
@@ -746,7 +754,7 @@ impl App {
                 if matches!(command, "/approve" | "/deny") {
                     return Some("/approvals".into());
                 }
-                if matches!(command, "/new" | "/sessions")
+                if matches!(command, "/new" | "/sessions" | "/skills")
                     || (self.remote_environment.is_some()
                         && matches!(
                             command.split_whitespace().next(),
@@ -1161,7 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn jk_navigates_command_menus_but_remains_text_in_the_composer_and_search() {
+    fn jk_remains_text_in_the_composer_and_session_search() {
         let mut app = App::default();
         key(&mut app, KeyCode::Char('j'));
         key(&mut app, KeyCode::Char('k'));
@@ -1178,13 +1186,6 @@ mod tests {
         assert_eq!(app.session_index, 0);
         assert_eq!(app.sessions_query, "jk");
         assert_eq!(app.input, "jk\n");
-        app.sessions = None;
-        app.input = "/".into();
-        app.input_cursor = 1;
-        key(&mut app, KeyCode::Char('j'));
-        assert_eq!(app.command_suggestion().unwrap().0, "/sessions");
-        key(&mut app, KeyCode::Char('k'));
-        assert_eq!(app.command_suggestion().unwrap().0, "/new");
     }
 
     #[test]
@@ -1347,12 +1348,38 @@ mod tests {
     }
 
     #[test]
+    fn slash_suggestions_do_not_consume_typed_letters() {
+        for remote_environment in [None, Some("laptop".into())] {
+            let mut app = App {
+                remote_environment,
+                ..Default::default()
+            };
+            for c in "/sk".chars() {
+                key(&mut app, KeyCode::Char(c));
+            }
+            assert_eq!(app.input, "/sk");
+            assert_eq!(
+                app.command_suggestion().map(|(name, _)| name),
+                Some("/skills")
+            );
+        }
+        let mut app = App::default();
+        for c in "/sj".chars() {
+            key(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(app.input, "/sj");
+    }
+
+    #[test]
     fn sessions_command_and_picker_navigation() {
         let mut app = App::default();
         app.insert_input("/");
-        assert_eq!(app.command_suggestions().len(), 8);
+        assert_eq!(app.command_suggestions().len(), 9);
         key(&mut app, KeyCode::Down);
         assert_eq!(app.command_suggestion().unwrap().0, "/sessions");
+        key(&mut app, KeyCode::Up);
+        assert_eq!(app.command_suggestion().unwrap().0, "/new");
+        key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Tab);
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("/sessions"));
         assert!(app.messages.is_empty());
@@ -1360,7 +1387,10 @@ mod tests {
         app.insert_input("/s");
         assert_eq!(
             app.command_suggestions(),
-            vec![("/sessions", "Select a session")]
+            vec![
+                ("/sessions", "Select a session"),
+                ("/skills", "Select local skills")
+            ]
         );
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("/sessions"));
         app.status = Status::Working;

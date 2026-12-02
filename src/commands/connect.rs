@@ -1,6 +1,9 @@
 use super::setup;
 use crate::i18n::Language;
-use crate::remote::{client::Credential, config::RemoteConfig};
+use crate::remote::{
+    client::Credential,
+    config::{RemoteConfig, RemoteDocument},
+};
 use anyhow::{Context, ensure};
 use std::{
     io::{self, Write},
@@ -11,16 +14,27 @@ use std::{
 fn config_path(path: Option<&Path>) -> anyhow::Result<PathBuf> {
     match path {
         Some(path) => Ok(path.to_owned()),
-        None => Ok(crate::config::data_dir()?.join("remote.toml")),
+        None => Ok(crate::config::data_dir()?.join("config.toml")),
     }
+}
+
+fn open_config(path: &Path, migrate_legacy: bool) -> anyhow::Result<RemoteDocument> {
+    let mut document = RemoteDocument::open(path)?;
+    if migrate_legacy {
+        document.import_legacy(&path.with_file_name("remote.toml"))?;
+    }
+    Ok(document)
 }
 
 pub async fn run(server: Option<&str>, path: Option<&Path>) -> anyhow::Result<()> {
     let language = Language::from_environment();
+    let migrate_legacy = path.is_none();
     let path = config_path(path)?;
+    let mut document = open_config(&path, migrate_legacy)?;
+    let existing = document.config()?;
     let entered_server;
-    let server = if server.is_none() && setup::missing(&path)? {
-        ensure!(setup::interactive(), "{} {}. {}", language.pick("Remote configuration not found:", "Не найден файл удалённой конфигурации:"), path.display(), language.pick("Run Kodrik in an interactive terminal or use `kodrik connect <server-url>`", "Запустите Kodrik в интерактивном терминале или используйте `kodrik connect <адрес-сервера>`"));
+    let server = if server.is_none() && existing.is_none() {
+        ensure!(setup::interactive(), "{} {}. {}", language.pick("Remote settings [remote] not found in:", "В конфигурации нет секции [remote]:"), path.display(), language.pick("Run Kodrik in an interactive terminal or use `kodrik connect <server-url>`", "Запустите Kodrik в интерактивном терминале или используйте `kodrik connect <адрес-сервера>`"));
         entered_server = setup::prompt(
             language.pick("Kodrik server URL: ", "Адрес сервера Kodrik: "),
             true,
@@ -29,7 +43,7 @@ pub async fn run(server: Option<&str>, path: Option<&Path>) -> anyhow::Result<()
     } else {
         server
     };
-    let mut new_contents = None;
+    let mut save_config = false;
     let config = if let Some(server) = server {
         let mut url = reqwest::Url::parse(server)
             .context(language.pick("Invalid server URL", "Некорректный URL сервера"))?;
@@ -41,32 +55,25 @@ pub async fn run(server: Option<&str>, path: Option<&Path>) -> anyhow::Result<()
                 .push("");
         }
         crate::remote::client::endpoint(&url)?;
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => {
-                let config = RemoteConfig::load(&path)?;
-                ensure!(config.server == url, "{}", language.pick(
-                    "Server URL does not match the existing remote configuration; use kodrik connect to keep its server",
-                    "URL сервера не совпадает с существующей конфигурацией; запустите kodrik connect, чтобы использовать сохранённый сервер"
-                ));
-                config
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let contents = toml::to_string(&std::collections::BTreeMap::from([(
-                    "server",
-                    url.as_str(),
-                )]))?;
-                let config = RemoteConfig::from_toml(&path, &contents)?;
-                new_contents = Some(contents);
-                config
-            }
-            Err(error) => return Err(error.into()),
+        if let Some(config) = existing {
+            ensure!(config.server == url, "{}", language.pick(
+                "Server URL does not match the existing remote configuration; use kodrik connect to keep its server",
+                "URL сервера не совпадает с существующей конфигурацией; запустите kodrik connect, чтобы использовать сохранённый сервер"
+            ));
+            config
+        } else {
+            document.set_server(&url);
+            save_config = true;
+            document
+                .config()?
+                .context("Missing [remote] configuration")?
         }
     } else {
-        RemoteConfig::load(&path)?
+        existing.context("Missing [remote] configuration")?
     };
     let credential = pair(&config, server.is_some()).await?;
-    if let Some(contents) = new_contents {
-        setup::save_new_config(&path, &contents).context(language.pick(
+    if save_config {
+        document.save().context(language.pick(
             "Could not save remote configuration after approval; revoke the new device in your profile before retrying",
             "После подтверждения не удалось сохранить конфигурацию; отзовите новое устройство в профиле перед повторной попыткой",
         ))?;
@@ -89,7 +96,10 @@ pub async fn remote_tui(path: Option<&Path>, session: Option<&str>) -> anyhow::R
             "Для удалённого TUI нужен интерактивный терминал"
         )
     );
-    if setup::missing(&resolved_path)? {
+    if open_config(&resolved_path, path.is_none())?
+        .config()?
+        .is_none()
+    {
         run(None, path).await?;
     }
     let config = RemoteConfig::load(&resolved_path)?;

@@ -80,7 +80,8 @@ async fn fixture(replies: Vec<Response>) -> Fixture {
         credential_file,
         label: "test".into(),
         allow_shell: false,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };

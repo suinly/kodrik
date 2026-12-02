@@ -46,20 +46,20 @@ gateway table allows terminal use without Telegram.
 
 ## Remote client configuration
 
-`kodrik connect` and `kodrik --remote` instead read `remote.toml` from the data
-directory (or the file given by `--remote-config /path/to/remote.toml`), without
-loading a local provider or gateway. Its top-level fields are `server`,
-`credential_file`, `label`,
-`allow_shell`, `skill_roots` and `optional_mcp`, plus selected `[mcp.<name>]`
-HTTP providers. Unknown fields are rejected; do not copy `[provider]`, `[model]` or
-`[gateway]` into it. Paths are literal, and relative credential/skill paths
-resolve from that file's directory. See [Remote TUI](remote-tui.md#configure-and-pair)
-for the complete example, defaults, owner pairing/revocation and HTTPS rules.
+`kodrik connect` and `kodrik --remote` read `[remote]` from the default
+`config.toml`, or from a TOML file supplied with `--remote-config` (which must
+also contain `[remote]`). Settings, including `[remote.mcp.<name>]`, stay nested;
+the device credential remains separate. If `[remote]` is absent, a legacy
+default `remote.toml` migrates automatically; the old file is kept, `skill_roots`
+is discarded and no skills are selected. For custom legacy files, manually move
+keys into `[remote]`, excluding `skill_roots`. See [Remote TUI](remote-tui.md#configure-and-pair)
+for defaults, pairing/revocation and HTTPS rules.
 
-When `remote.toml` is missing, interactive `kodrik connect` and
-`kodrik --remote` ask for the server URL and show the pairing code. If the
-configuration exists but the device credential is missing, interactive
-`kodrik --remote` offers pairing with the configured server.
+When `[remote]` is missing, interactive `kodrik connect` and `kodrik --remote`
+ask for the server URL and show the pairing code (after attempting the legacy
+default-file migration described above). If the configuration exists but the
+device credential is missing, interactive `kodrik --remote` offers pairing
+with the configured server.
 
 ## Providers and models
 

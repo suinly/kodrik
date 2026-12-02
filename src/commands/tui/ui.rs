@@ -118,6 +118,10 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         render_remote_grant(app, frame);
         return;
     }
+    if let Some(picker) = &app.skill_picker {
+        picker.render(frame, language);
+        return;
+    }
     let has_picker = app.approval.is_some()
         || app.audit_picker.is_some()
         || app.model_picker.is_some()
@@ -771,7 +775,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     }
 }
 
-fn literal_text(text: &str) -> String {
+pub(super) fn literal_text(text: &str) -> String {
     text.chars()
         .flat_map(|ch| {
             if matches!(ch, '\n' | '\'' | '"' | '\\') {

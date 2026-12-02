@@ -15,6 +15,18 @@ precedence (highest first):
 
 The home catalog is read in place; Kodrik does not create it or copy skills into
 it. On a server, `~` refers to the server account, not to the connecting device.
+
+Use `/skills` in the ordinary TUI or **Settings → Skills** in the owner's Web
+Chat to choose which skills are offered to the agent in new sessions. Both edit
+the top-level `skills` in `config.toml` on the host where they run. Omit the
+setting to enable all discovered skills (including new ones), use `skills = []`
+for none, or list the skill names to enable. In the TUI, move with `j`/`k` or
+the arrows. Press `/` to filter by name or description, then Enter to move to
+the results. Use Space to toggle one skill and `a` to switch between all and none. In the list, Enter saves
+and Esc clears an active filter or closes the picker. No restart is required.
+This changes the catalog, not tool permissions. It does not change the separate
+`[remote].skills` setting for sharing skills with a server.
+
 Shared skills are not imported into isolated chats. Use `/new`
 after adding, removing or changing skill metadata. Existing sessions keep
 their saved catalog; older sessions without one load it on their next request.
@@ -135,7 +147,7 @@ no download installer or catalog reload within an existing session. This impleme
 
 ## Temporary laptop skills
 
-[Remote TUI](remote-tui.md) can expose selected `skill_roots` and the laptop
+[Remote TUI](remote-tui.md) can expose selected skill names from `[remote].skills` and the laptop
 project's `AGENTS.md` to one explicitly attached server conversation. This is a
 temporary live catalog, not installation into the server's skills directory or
 replacement of its saved catalog. Same-name skills remain distinct by origin
@@ -146,7 +158,7 @@ remain in history after detachment without retaining authority.
 Changed skill or project-instruction contents invalidate the live catalog;
 detach and explicitly attach again to refresh it. Selecting or creating another
 conversation does not transfer access. Disconnect removes the active layer and
-local tools. Local HTTP MCP is selected separately in `remote.toml`; there is
+local tools. Local HTTP MCP is selected separately under `[remote.mcp]`; there is
 no remote stdio MCP support. Shell/MCP privileges are not a folder sandbox.
 
 ## Vision

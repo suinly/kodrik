@@ -52,7 +52,7 @@ fn pairing_for_locale(locale: &str, quick: bool) {
     } else {
         dir.path().to_path_buf()
     };
-    let path = config_dir.join("remote.toml");
+    let path = config_dir.join("config.toml");
     let pending_path = path.clone();
     #[cfg(unix)]
     let hostname = {
@@ -119,7 +119,7 @@ fn pairing_for_locale(locale: &str, quick: bool) {
     } else {
         std::fs::write(
             &path,
-            format!("server = '{server}'\nlabel = 'Test laptop'\n"),
+            format!("[remote]\nserver = '{server}'\nlabel = 'Test laptop'\n"),
         )
         .unwrap();
         command.arg("--remote-config").arg(&path);
@@ -160,7 +160,7 @@ fn pairing_for_locale(locale: &str, quick: bool) {
         let url = format!("{server}app/profile?pair_request={request}#device-connections");
         assert!(text.lines().any(|line| line == url), "{text}");
         let config: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(config["server"].as_str(), Some(server.as_str()));
+        assert_eq!(config["remote"]["server"].as_str(), Some(server.as_str()));
         assert_eq!(config.as_table().unwrap().len(), 1);
         #[cfg(unix)]
         {
@@ -201,7 +201,12 @@ fn pairing_cli_does_not_replace_an_existing_server_configuration() {
     let config_dir = dir.path().join(".kodrik");
     std::fs::create_dir(&config_dir).unwrap();
     let path = config_dir.join("remote.toml");
-    let contents = "server = 'https://previous.example/'\nallow_shell = true\n";
+    let contents = "server = 'https://previous.example/'\nallow_shell = false\nlabel = 'Previous laptop'\ncredential_file = 'device.json'\nskill_roots = ['not-migrated']\n[ mcp.fixture ]\ntype = 'http'\nurl = 'https://mcp.example/'\n";
+    std::fs::write(
+        config_dir.join("config.toml"),
+        "# local settings\n[local_extension]\nvalue = 7\n",
+    )
+    .unwrap();
     std::fs::write(&path, contents).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_kodrik"))
         .args(["connect", "http://localhost:1"])
@@ -216,6 +221,21 @@ fn pairing_cli_does_not_replace_an_existing_server_configuration() {
         output
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+    let source = std::fs::read_to_string(config_dir.join("config.toml")).unwrap();
+    assert!(source.contains("# local settings"));
+    let config: toml::Value = toml::from_str(&source).unwrap();
+    assert_eq!(config["local_extension"]["value"].as_integer(), Some(7));
+    let remote = config["remote"].as_table().unwrap();
+    assert_eq!(remote["server"].as_str(), Some("https://previous.example/"));
+    assert_eq!(remote["label"].as_str(), Some("Previous laptop"));
+    assert_eq!(remote["allow_shell"].as_bool(), Some(false));
+    assert_eq!(remote["credential_file"].as_str(), Some("device.json"));
+    assert_eq!(
+        remote["mcp"]["fixture"]["url"].as_str(),
+        Some("https://mcp.example/")
+    );
+    assert!(!remote.contains_key("skill_roots"));
+    assert!(!remote.contains_key("skills"));
 }
 
 #[test]

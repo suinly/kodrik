@@ -59,14 +59,50 @@ pub(crate) fn save_new_config(path: &Path, contents: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Load local configuration, offering first-run setup only when the file is absent.
+pub(crate) fn save_config(
+    path: &Path,
+    original: Option<&str>,
+    contents: &str,
+) -> anyhow::Result<()> {
+    let Some(original) = original else {
+        return save_new_config(path, contents);
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    crate::platform::set_file_private(file.as_file(), 0o600)?;
+    file.write_all(contents.as_bytes())?;
+    file.as_file().sync_all()?;
+    ensure!(
+        !fs::symlink_metadata(path)?.file_type().is_symlink()
+            && fs::read_to_string(path)? == original,
+        "Configuration changed on disk; reopen it and retry"
+    );
+    file.persist(path)?;
+    crate::platform::sync_directory(parent)?;
+    Ok(())
+}
+
+/// Offer local setup when the configuration is absent or contains only remote settings.
 pub fn load_local(gateway: bool) -> anyhow::Result<Config> {
     let path = crate::config::data_dir()?.join("config.toml");
-    if !missing(&path)? {
-        return Config::load();
-    }
+    let original = if missing(&path)? {
+        None
+    } else {
+        let source = fs::read_to_string(&path)
+            .with_context(|| format!("Cannot read config at {}", path.display()))?;
+        // Parser diagnostics may include configuration values such as API keys.
+        let config: Config = toml::from_str(&source)
+            .map_err(|_| anyhow::anyhow!("Invalid TOML configuration in {}", path.display()))?;
+        if !is_remote_only(&source)? {
+            return Ok(config);
+        }
+        Some(source)
+    };
     let language = Language::from_environment();
-    ensure!(interactive(), "{} {}. {}", language.pick("Configuration not found:", "Не найден файл конфигурации:"), path.display(), language.pick("Run Kodrik in an interactive terminal for setup or create config.toml manually", "Запустите Kodrik в интерактивном терминале для настройки или создайте config.toml вручную"));
+    ensure!(interactive(), "{} {}. {}", language.pick("Local model configuration not found in:", "Не найдены настройки локальной модели в:"), path.display(), language.pick("Run Kodrik in an interactive terminal for setup or configure a local model manually", "Запустите Kodrik в интерактивном терминале для настройки или настройте локальную модель вручную"));
     eprintln!(
         "{} {}",
         language.pick("First-run setup:", "Первоначальная настройка:"),
@@ -126,9 +162,13 @@ pub fn load_local(gateway: bool) -> anyhow::Result<Config> {
     if gateway {
         contents.push_str("\n[web]\nenabled = true\nlisten = \"127.0.0.1:8080\"\nbase_url = \"http://127.0.0.1:8080/\"\n");
     }
+    if let Some(original) = &original {
+        contents = format!("{original}\n\n{contents}");
+    }
     let config: Config = toml::from_str(&contents)?;
     config.model_profiles()?;
-    save_new_config(&path, &contents).with_context(|| format!("Cannot save {}", path.display()))?;
+    save_config(&path, original.as_deref(), &contents)
+        .with_context(|| format!("Cannot save {}", path.display()))?;
     eprintln!(
         "{} {}",
         language.pick("Configuration saved:", "Конфигурация сохранена:"),
@@ -140,9 +180,37 @@ pub fn load_local(gateway: bool) -> anyhow::Result<Config> {
     Ok(config)
 }
 
+fn is_remote_only(source: &str) -> anyhow::Result<bool> {
+    let table: toml::Table =
+        toml::from_str(source).map_err(|_| anyhow::anyhow!("Invalid configuration"))?;
+    Ok(table.len() == 1 && table.contains_key("remote"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_only_config_can_be_extended_with_local_model_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        let original = "[remote]\nserver = 'https://example.com/'\nskills = ['review']\n";
+        save_new_config(&path, original).unwrap();
+        assert!(is_remote_only(original).unwrap());
+        let extended = format!(
+            "{original}\n[provider.openai]\ntype = 'openai'\napi_key = 'test'\n[model.smart]\nprovider = 'openai'\nmodel = 'fixture'\n"
+        );
+        save_config(&path, Some(original), &extended).unwrap();
+        let saved = fs::read_to_string(path).unwrap();
+        assert!(saved.starts_with(original));
+        assert!(!is_remote_only(&saved).unwrap());
+        assert!(
+            toml::from_str::<Config>(&saved)
+                .unwrap()
+                .model_profiles()
+                .is_ok()
+        );
+    }
 
     #[test]
     fn new_config_is_private_and_cannot_replace_a_file() {

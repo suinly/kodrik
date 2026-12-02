@@ -67,7 +67,7 @@ pub(crate) struct LocalEnvironment {
     root: PathBuf,
     config: RemoteConfig,
     directory_requests: std::sync::OnceLock<mpsc::Sender<DirectoryRequest>>,
-    skill_roots: Vec<PathBuf>,
+    skill_directories: Vec<PathBuf>,
     server: String,
     manifest: EnvironmentManifest,
     tools: HashMap<String, Arc<dyn Tool>>,
@@ -78,8 +78,131 @@ pub(crate) struct LocalEnvironment {
     connections: Mutex<Vec<rmcp::service::RunningServiceCancellationToken>>,
 }
 
+pub(crate) fn skill_catalog() -> anyhow::Result<Vec<SkillDescriptor>> {
+    let (space, shared) = skill_locations()?;
+    collect_skills(&space, shared.as_deref(), None)
+}
+
+fn skill_locations() -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
+    let data = crate::config::data_dir()?;
+    #[derive(serde::Deserialize)]
+    struct OwnerSection {
+        owner: Option<crate::config::OwnerConfig>,
+    }
+    let space = super::config::read_source(&data.join("config.toml"))?
+        .map(|source| toml::from_str::<OwnerSection>(&source))
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("Invalid owner configuration"))?
+        .and_then(|section| section.owner)
+        .map_or_else(
+            || data.clone(),
+            |owner| crate::spaces::personal(&data, owner.user_id.get()),
+        );
+    Ok((
+        space.join("skills"),
+        crate::agent::skills::shared_directory(std::env::home_dir()),
+    ))
+}
+
+fn collect_skills(
+    space: &Path,
+    shared: Option<&Path>,
+    selected: Option<&[String]>,
+) -> anyhow::Result<Vec<SkillDescriptor>> {
+    use crate::agent::skills;
+    if selected.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
+    let _lock = skills::install_for_catalog(space)?;
+    let mut catalog = std::collections::BTreeMap::new();
+    for directory in skills::catalog_roots(space, shared) {
+        let is_shared = shared == Some(directory.as_path()) && directory != space;
+        let root = match directory.canonicalize() {
+            Ok(root) => root,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if is_shared => {
+                log::warn!(
+                    "Skipping shared skills at {}: {error:#}",
+                    directory.display()
+                );
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let names = match selected {
+            Some(names) => names.to_vec(),
+            None => match std::fs::read_dir(&root) {
+                Ok(entries) => entries
+                    .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                    .collect(),
+                Err(error) if is_shared => {
+                    log::warn!(
+                        "Skipping shared skills at {}: {error:#}",
+                        directory.display()
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            },
+        };
+        for name in names {
+            if skills::validate_name(&name).is_err() {
+                continue;
+            }
+            let path = root.join(&name).join("SKILL.md");
+            let skill = (|| -> anyhow::Result<_> {
+                let bytes = read_scoped(std::slice::from_ref(&root), &path, 1024 * 1024)?;
+                let metadata = skills::metadata(&path, std::str::from_utf8(&bytes)?)?;
+                Ok(SkillDescriptor {
+                    id: name.clone(),
+                    name: name.clone(),
+                    description: metadata["description"].as_str().unwrap().into(),
+                    path: path.to_str().context("Non-UTF8 skill path")?.into(),
+                    content_hash: hash_bytes(&bytes),
+                })
+            })();
+            match skill {
+                Ok(skill) => {
+                    catalog.insert(name, skill);
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+                Err(error) => log::warn!("Skipping remote skill {}: {error:#}", path.display()),
+            }
+        }
+    }
+    Ok(catalog.into_values().collect())
+}
+
 impl LocalEnvironment {
     pub(crate) async fn open(config: &RemoteConfig, root: &Path) -> anyhow::Result<Arc<Self>> {
+        let skills = if config.skills.is_empty() {
+            Vec::new()
+        } else {
+            let (space, shared) = skill_locations()?;
+            collect_skills(&space, shared.as_deref(), Some(&config.skills))?
+        };
+        Self::open_with_catalog(config, root, skills).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn open_with_skills(
+        config: &RemoteConfig,
+        root: &Path,
+        space: &Path,
+        shared: Option<&Path>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let skills = collect_skills(space, shared, Some(&config.skills))?;
+        Self::open_with_catalog(config, root, skills).await
+    }
+
+    async fn open_with_catalog(
+        config: &RemoteConfig,
+        root: &Path,
+        skills: Vec<SkillDescriptor>,
+    ) -> anyhow::Result<Arc<Self>> {
         let root = root.canonicalize()?;
         ensure!(root.is_dir(), "Project root is not a directory");
         let mut tools: HashMap<String, Arc<dyn Tool>> = HashMap::new();
@@ -135,32 +258,14 @@ impl LocalEnvironment {
             .collect();
         descriptors.push(ToolDescriptor {id:"read_file".into(),kind:ToolKind::ReadFile,description:"Read a UTF-8 file inside the selected project or skill roots, at most 1 MiB. Set save_attachment only to persist a specifically requested text output on the server.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"save_attachment":{"type":"boolean"}},"required":["path"],"additionalProperties":false}),deferred:false});
         descriptors.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut skill_roots = Vec::new();
-        let mut skills = Vec::new();
-        for root in &config.skill_roots {
-            let root = root.canonicalize()?;
-            let mut entries = std::fs::read_dir(&root)?.collect::<Result<Vec<_>, _>>()?;
-            ensure!(entries.len() <= 256, "Too many skill directories");
-            entries.sort_by_key(|entry| entry.file_name());
-            for entry in entries {
-                if !entry.file_type()?.is_dir() {
-                    continue;
-                }
-                let path = entry.path().join("SKILL.md");
-                if !path.try_exists()? {
-                    continue;
-                }
-                let bytes = read_scoped(std::slice::from_ref(&root), &path, 1024 * 1024)?;
-                let metadata = crate::agent::skills::metadata(&path, std::str::from_utf8(&bytes)?)?;
-                skills.push(SkillDescriptor {
-                    id: format!("skill_{}", skills.len()),
-                    name: metadata["name"].as_str().unwrap().into(),
-                    description: metadata["description"].as_str().unwrap().into(),
-                    path: path.to_str().context("Non-UTF8 skill path")?.into(),
-                    content_hash: hash_bytes(&bytes),
-                });
+        let skill_directories = skills
+            .iter()
+            .map(|skill| Path::new(&skill.path).parent().unwrap().to_path_buf())
+            .collect();
+        for name in &config.skills {
+            if !skills.iter().any(|skill| &skill.name == name) {
+                warnings.push(format!("Selected local skill {name} unavailable"));
             }
-            skill_roots.push(root);
         }
         let instructions = root.join("AGENTS.md");
         let project_instructions = if instructions.exists() {
@@ -198,7 +303,7 @@ impl LocalEnvironment {
             root,
             config: config.clone(),
             directory_requests: std::sync::OnceLock::new(),
-            skill_roots,
+            skill_directories,
             server: config.server.to_string(),
             manifest,
             tools,
@@ -258,8 +363,12 @@ impl LocalEnvironment {
     }
 
     fn validate_catalog(&self) -> anyhow::Result<()> {
-        for skill in &self.manifest.skills {
-            let bytes = read_scoped(&self.skill_roots, Path::new(&skill.path), 1024 * 1024)?;
+        for (skill, directory) in self.manifest.skills.iter().zip(&self.skill_directories) {
+            let bytes = read_scoped(
+                std::slice::from_ref(&directory.parent().unwrap().to_path_buf()),
+                Path::new(&skill.path),
+                1024 * 1024,
+            )?;
             ensure!(
                 hash_bytes(&bytes) == skill.content_hash,
                 "Local skill changed; explicitly refresh the environment"
@@ -662,10 +771,18 @@ impl LocalEnvironment {
                 "Environment unavailable"
             );
         }
-        let mut roots = vec![self.root.clone()];
-        roots.extend(self.skill_roots.clone());
         let path = PathBuf::from(path);
-        tokio::task::spawn_blocking(move || read_scoped(&roots, &path, limit)).await?
+        let root = if path.starts_with(&self.root) {
+            self.root.clone()
+        } else {
+            self.skill_directories
+                .iter()
+                .find(|dir| path.starts_with(dir))
+                .and_then(|dir| dir.parent())
+                .context("Path outside selected roots")?
+                .to_path_buf()
+        };
+        tokio::task::spawn_blocking(move || read_scoped(&[root], &path, limit)).await?
     }
 
     pub(crate) async fn cancel(&self, run: &str, call: &str) -> anyhow::Result<()> {
@@ -931,7 +1048,8 @@ mod tests {
                 credential_file: dir.path().join("device"),
                 label: "fixture".into(),
                 allow_shell: true,
-                skill_roots: vec![],
+                skills: vec![],
+                config_file: None,
                 mcp: HashMap::new(),
                 optional_mcp: vec![],
             };
@@ -1013,7 +1131,8 @@ mod tests {
             credential_file: dir.path().join("device"),
             label: "fixture".into(),
             allow_shell: false,
-            skill_roots: vec![],
+            skills: vec![],
+            config_file: None,
             mcp: HashMap::new(),
             optional_mcp: vec![],
         };

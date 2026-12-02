@@ -736,7 +736,8 @@ mod cancellation_tests {
             credential_file: dir.path().join("private/device"),
             label: "directory fixture".into(),
             allow_shell: false,
-            skill_roots: vec![],
+            skills: vec![],
+            config_file: None,
             mcp: HashMap::new(),
             optional_mcp: vec![],
         };
@@ -862,7 +863,8 @@ mod cancellation_tests {
                     credential_file: dir.path().join("private/device"),
                     label: "cancel fixture".into(),
                     allow_shell: true,
-                    skill_roots: vec![],
+                    skills: vec![],
+                    config_file: None,
                     mcp: HashMap::new(),
                     optional_mcp: vec![],
                 };

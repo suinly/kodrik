@@ -276,7 +276,8 @@ async fn fixture_for(account: Option<u64>) -> Fixture {
         credential_file: credential,
         label: "fixture".into(),
         allow_shell: true,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     };

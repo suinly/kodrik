@@ -7,9 +7,12 @@ export type GatewayStatus = {instance_id:string;pid:number;restart_available:boo
 export const settingsAreas=[
   {id:'config',label:'Конфигурация',icon:'i-lucide-sliders-horizontal'},
   {id:'profiles',label:'Профили агентов',icon:'i-lucide-users-round'},
+  {id:'skills',label:'Навыки',icon:'i-lucide-book-open'},
   {id:'gateway',label:'Шлюз',icon:'i-lucide-server'},
 ] as const
 export type SettingsArea = (typeof settingsAreas)[number]['id']
+
+export class StaleSkillsError extends Error {}
 
 // Config errors deliberately do not use the chat-specific checkedFetch messages.
 export async function settingsRequest<T>(base:URL,path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T> {
@@ -19,6 +22,7 @@ export async function settingsRequest<T>(base:URL,path:string,method='GET',body?
   })
   if(!response.ok) {
     if(response.status===409 && path==='gateway/restart') return undefined as T
+    if(response.status===409 && path==='config/skills') throw new StaleSkillsError()
     if(response.status===409 && (path==='config' || path==='config/form')) throw new Error(t('Конфигурация изменилась на сервере. Ваши изменения сохранены в форме. Загрузите актуальную версию, чтобы отбросить их, или перенесите правки вручную.'))
     if(response.status===400 || response.status===422) {
       const detail=await response.json().catch(()=>null)

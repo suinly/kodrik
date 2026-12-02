@@ -230,7 +230,7 @@ impl RemoteConfig {
                 self.server.as_str(),
                 manifest,
                 self.allow_shell,
-                &self.skill_roots,
+                &self.skills,
                 mcp
             ))?)
         ))
@@ -271,44 +271,20 @@ impl RemoteConfig {
     }
 
     pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
-        use std::io::Read;
-        let file = crate::platform::OpenOptions::new()
-            .read(true)
-            .nonblock()
-            .open(path)
-            .context("Cannot read remote configuration")?;
-        ensure!(
-            file.metadata()?.is_file(),
-            "Remote configuration must be a regular file"
-        );
-        let mut bytes = Vec::new();
-        file.take(256 * 1024 + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() <= 256 * 1024,
-            "Remote configuration exceeds limit"
-        );
-        Self::from_toml(path, std::str::from_utf8(&bytes)?)
+        load_document(path)?
+            .context("Cannot read remote configuration")?
+            .config()?
+            .context("Missing [remote] configuration")
     }
 
+    #[cfg(test)]
     pub(crate) fn from_toml(path: &Path, contents: &str) -> anyhow::Result<Self> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Settings {
-            server: String,
-            credential_file: Option<PathBuf>,
-            label: Option<String>,
-            #[serde(default = "crate::config::default_true")]
-            allow_shell: bool,
-            #[serde(default)]
-            skill_roots: Vec<PathBuf>,
-            #[serde(default)]
-            mcp: HashMap<String, McpServerConfig>,
-            #[serde(default)]
-            optional_mcp: Vec<String>,
-        }
-        // TOML diagnostics can include MCP secrets from the offending source line.
-        let settings: Settings = toml::from_str(contents)
-            .map_err(|_| anyhow::anyhow!("Invalid remote configuration"))?;
+        RemoteDocument::parse(path, contents)?
+            .config()?
+            .context("Missing [remote] configuration")
+    }
+
+    fn from_settings(path: &Path, settings: RemoteSettings) -> anyhow::Result<Self> {
         let server = settings
             .server
             .parse()
@@ -320,10 +296,7 @@ impl RemoteConfig {
                 .unwrap_or_else(|| "Device".into())
         });
         ensure!(Self::valid_label(&label), "Invalid device label");
-        ensure!(
-            settings.mcp.len() <= 64 && settings.skill_roots.len() <= 64,
-            "Too many local providers"
-        );
+        ensure!(settings.mcp.len() <= 64, "Too many local providers");
         ensure!(
             settings
                 .optional_mcp
@@ -331,6 +304,7 @@ impl RemoteConfig {
                 .all(|name| settings.mcp.contains_key(name)),
             "Optional MCP must be selected"
         );
+        validate_skill_selection(&settings.skills)?;
         let parent = path.parent().unwrap_or(Path::new("."));
         let resolve = |path: PathBuf| {
             if path.is_absolute() {
@@ -349,19 +323,8 @@ impl RemoteConfig {
             ),
             label,
             allow_shell: settings.allow_shell,
-            skill_roots: settings
-                .skill_roots
-                .into_iter()
-                .map(|path| {
-                    if let Ok(relative) = path.strip_prefix("~") {
-                        Ok(std::env::home_dir()
-                            .context("Cannot resolve home directory for skill_roots")?
-                            .join(relative))
-                    } else {
-                        Ok(resolve(path))
-                    }
-                })
-                .collect::<anyhow::Result<_>>()?,
+            skills: settings.skills,
+            config_file: Some(path.to_owned()),
             mcp: settings.mcp,
             optional_mcp: settings.optional_mcp,
         })
@@ -375,7 +338,171 @@ pub(crate) struct RemoteConfig {
     pub(crate) credential: Option<super::client::Credential>,
     pub label: String,
     pub allow_shell: bool,
-    pub skill_roots: Vec<PathBuf>,
+    pub skills: Vec<String>,
+    pub config_file: Option<PathBuf>,
     pub mcp: HashMap<String, McpServerConfig>,
     pub optional_mcp: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoteSettings {
+    server: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default = "crate::config::default_true")]
+    allow_shell: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    mcp: HashMap<String, McpServerConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    optional_mcp: Vec<String>,
+}
+
+pub(crate) const MAX_REMOTE_SKILLS: usize = 64;
+
+fn validate_skill_selection(names: &[String]) -> anyhow::Result<()> {
+    ensure!(
+        names.len() <= MAX_REMOTE_SKILLS,
+        "Too many selected skills (maximum 64)"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        crate::agent::skills::validate_name(name)?;
+        ensure!(seen.insert(name), "Duplicate selected skill");
+    }
+    Ok(())
+}
+
+pub(crate) struct RemoteDocument {
+    path: PathBuf,
+    original: Option<String>,
+    document: toml_edit::DocumentMut,
+}
+
+impl RemoteDocument {
+    pub(crate) fn parse(path: &Path, contents: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            path: path.to_owned(),
+            original: Some(contents.to_owned()),
+            document: contents
+                .parse()
+                .map_err(|_| anyhow::anyhow!("Invalid remote configuration"))?,
+        })
+    }
+
+    pub(crate) fn open(path: &Path) -> anyhow::Result<Self> {
+        Ok(load_document(path)?.unwrap_or_else(|| Self {
+            path: path.to_owned(),
+            original: None,
+            document: Default::default(),
+        }))
+    }
+
+    pub(crate) fn config(&self) -> anyhow::Result<Option<RemoteConfig>> {
+        #[derive(serde::Deserialize)]
+        struct Section {
+            remote: Option<RemoteSettings>,
+        }
+        let section: Section = toml::from_str(&self.document.to_string())
+            .map_err(|_| anyhow::anyhow!("Invalid remote configuration"))?;
+        section
+            .remote
+            .map(|settings| RemoteConfig::from_settings(&self.path, settings))
+            .transpose()
+    }
+
+    pub(crate) fn set_server(&mut self, server: &reqwest::Url) {
+        let mut table = toml_edit::Table::new();
+        table["server"] = toml_edit::value(server.as_str());
+        self.document["remote"] = toml_edit::Item::Table(table);
+    }
+
+    pub(crate) fn import_legacy(&mut self, legacy: &Path) -> anyhow::Result<bool> {
+        if self.document.contains_key("remote") {
+            return Ok(false);
+        }
+        let Some(mut legacy) = load_document(legacy)? else {
+            return Ok(false);
+        };
+        legacy.document.remove("skill_roots");
+        // Never opt into disclosure during migration.
+        legacy.document.remove("skills");
+        self.document["remote"] = toml_edit::Item::Table(legacy.document.into_table());
+        self.config()?;
+        self.save()?;
+        Ok(true)
+    }
+
+    pub(crate) fn save_skills(&mut self, names: &[String]) -> anyhow::Result<()> {
+        validate_skill_selection(names)?;
+        let remote = self
+            .document
+            .get_mut("remote")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .context("Missing [remote] configuration")?;
+        let mut values = names
+            .iter()
+            .map(String::as_str)
+            .collect::<toml_edit::Array>();
+        if let Some(old) = remote.get("skills").and_then(toml_edit::Item::as_array) {
+            *values.decor_mut() = old.decor().clone();
+        }
+        remote.insert("skills", toml_edit::value(values));
+        self.save()
+    }
+
+    pub(crate) fn save(&mut self) -> anyhow::Result<()> {
+        let contents = self.document.to_string();
+        ensure!(
+            contents.len() <= CONFIG_LIMIT as usize,
+            "Remote configuration exceeds limit"
+        );
+        crate::commands::setup::save_config(&self.path, self.original.as_deref(), &contents)?;
+        self.original = Some(contents);
+        Ok(())
+    }
+}
+
+const CONFIG_LIMIT: u64 = 256 * 1024;
+
+fn load_document(path: &Path) -> anyhow::Result<Option<RemoteDocument>> {
+    read_source(path)?
+        .map(|source| RemoteDocument::parse(path, &source))
+        .transpose()
+}
+
+pub(super) fn read_source(path: &Path) -> anyhow::Result<Option<String>> {
+    use std::io::Read;
+    let file = match crate::platform::OpenOptions::new()
+        .read(true)
+        .nonblock()
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error).context("Cannot read remote configuration"),
+    };
+    ensure!(
+        file.metadata()?.is_file(),
+        "Remote configuration must be a regular file"
+    );
+    let mut bytes = Vec::new();
+    file.take(CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= CONFIG_LIMIT,
+        "Remote configuration exceeds limit"
+    );
+    Ok(Some(String::from_utf8(bytes).map_err(|_| {
+        anyhow::anyhow!("Invalid remote configuration")
+    })?))
 }

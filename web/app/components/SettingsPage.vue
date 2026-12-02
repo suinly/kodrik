@@ -3,6 +3,7 @@ import {base, messageOf} from '../utils/api'
 import {settingsRequest, restartGateway, settingsAreas, type SettingsArea, type ConfigDocument, type GatewayStatus} from '../utils/settings'
 import {t} from '../utils/i18n'
 import AgentProfilesSettings from './AgentProfilesSettings.vue'
+import SkillsSettings from './SkillsSettings.vue'
 import ConfigFieldEditor from './ConfigFieldEditor.vue'
 import {configSchema,type ConfigValues} from '../utils/configForm'
 
@@ -14,9 +15,13 @@ const gateway=ref<GatewayStatus|null>(null)
 const error=ref(''),gatewayError=ref(''),notice=ref(''),restartNotice=ref('')
 const dirty=computed(()=>document.value!==null && JSON.stringify(values.value)!==JSON.stringify(document.value.values))
 const profilesOpened=ref(false),profilesDirty=ref(false)
-const settingsDirty=computed(()=>dirty.value || profilesDirty.value)
+const skillsOpened=ref(false),skillsDirty=ref(false)
+const settingsDirty=computed(()=>dirty.value || profilesDirty.value || skillsDirty.value)
 const area=defineModel<SettingsArea>('area',{default:'config'})
-watch(area,value=>{if(value==='profiles') profilesOpened.value=true},{immediate:true})
+watch(area,value=>{
+  if(value==='profiles') profilesOpened.value=true
+  if(value==='skills') skillsOpened.value=true
+},{immediate:true})
 const selected=ref('provider'),showKeys=ref(false)
 const sections=[
   {id:'provider',label:'Модели',icon:'i-lucide-brain-circuit',description:'Профили моделей и подключения к провайдерам ИИ.',fields:['provider','model']},
@@ -95,6 +100,13 @@ onBeforeUnmount(()=>{controller.abort();window.removeEventListener('beforeunload
               <p>{{ t('Настройте инструкции, модель, навыки и инструменты для лёгких агентов.') }}</p>
             </header>
             <AgentProfilesSettings v-if="profilesOpened" @dirty="profilesDirty=$event" />
+          </section>
+          <section v-show="area==='skills'" class="space-y-4" :aria-label="t('Навыки')">
+            <header class="settings-heading">
+              <h2>{{ t('Навыки') }}</h2>
+              <p>{{ t('Выберите навыки для новых сессий. Перезапуск не требуется.') }}</p>
+            </header>
+            <SkillsSettings v-if="skillsOpened" :disabled="restarting" @dirty="skillsDirty=$event" />
           </section>
           <section v-show="area==='config'" class="space-y-4" :aria-label="t('Конфигурация шлюза')">
             <header class="settings-heading">

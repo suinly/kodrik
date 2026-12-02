@@ -407,7 +407,8 @@ fn crash_config(dir: &std::path::Path) -> super::config::RemoteConfig {
         credential_file: dir.join("device"),
         label: "fixture".into(),
         allow_shell: true,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: Default::default(),
         optional_mcp: vec![],
     }

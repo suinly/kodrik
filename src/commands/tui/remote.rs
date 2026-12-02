@@ -2,8 +2,8 @@ use super::directory_prompt::DirectoryPrompts;
 use super::*;
 use crate::remote::{
     client::{ChatClient, RemoteClient},
-    config::RemoteConfig,
-    local::LocalEnvironment,
+    config::{RemoteConfig, RemoteDocument},
+    local::{LocalEnvironment, skill_catalog},
     protocol::{ChatCommand, EnvironmentManifest, RemoteChatSnapshot, ToolKind},
 };
 use anyhow::{Context, ensure};
@@ -58,8 +58,8 @@ fn local_access_details(
     }));
     if has(ToolKind::ReadFile) && has(ToolKind::Image) {
         lines.push(bullet(language.pick(
-            "Read text files and view images in the project and configured skill folders.",
-            "Читать текстовые файлы и смотреть изображения в проекте и настроенных папках навыков.",
+            "Read text files and view images in the project and selected skill folders.",
+            "Читать текстовые файлы и смотреть изображения в проекте и папках выбранных скиллов.",
         )));
     }
     if has(ToolKind::Patch) {
@@ -407,6 +407,7 @@ fn observe(
 
 struct Remote {
     config: RemoteConfig,
+    attach_manually: bool,
     chat: ChatClient,
     session: SessionId,
     binding: Option<Binding>,
@@ -423,6 +424,43 @@ struct Remote {
     root: PathBuf,
 }
 impl Remote {
+    async fn save_skills(&mut self, app: &mut App, names: Vec<String>) -> anyhow::Result<()> {
+        let picker = app.skill_picker.as_ref().context("No skill picker open")?;
+        let mut original = picker.original.clone();
+        original.sort();
+        if names == original && self.config.skills == picker.original {
+            app.skill_picker = None;
+            return Ok(());
+        }
+        let path = self
+            .config
+            .config_file
+            .as_deref()
+            .context("No remote configuration file")?;
+        let mut document = RemoteDocument::open(path)?;
+        let current = document
+            .config()?
+            .context("Missing [remote] configuration")?;
+        ensure!(
+            current.skills == picker.original,
+            "Skill selection changed on disk; reopen /skills and retry"
+        );
+        // Revoke the old selection before any write, even if persistence fails.
+        self.attach_manually = true;
+        self.detach().await?;
+        app.remote_connection = Some("detached");
+        if names != current.skills {
+            document.save_skills(&names)?;
+        }
+        self.config.skills = names;
+        app.skill_picker = None;
+        app.push_kodrik_message(app.language.pick(
+            "Skill selection saved. Use /attach to connect with this selection.",
+            "Выбор скиллов сохранён. Используй /attach, чтобы подключить окружение с этим выбором.",
+        ).into());
+        Ok(())
+    }
+
     async fn receive_update(
         &mut self,
         app: &mut App,
@@ -599,7 +637,9 @@ impl Remote {
             self.updates.clone(),
         ));
         app.remote_connection = Some("detached");
-        self.attach(app).await?;
+        if !self.attach_manually {
+            self.attach(app).await?;
+        }
         Ok(())
     }
     async fn send(&mut self, app: &mut App, text: String) -> anyhow::Result<()> {
@@ -691,6 +731,25 @@ impl Remote {
             return Ok(());
         }
         match input.trim() {
+            "/skills" => {
+                let path = self
+                    .config
+                    .config_file
+                    .as_deref()
+                    .context("No remote configuration file")?;
+                let config = RemoteConfig::load(path)?;
+                app.skill_picker = Some(
+                    tokio::task::spawn_blocking(move || {
+                        Ok::<_, anyhow::Error>(super::skill_picker::SkillPicker::new(
+                            skill_catalog()?,
+                            &config.skills,
+                        ))
+                    })
+                    .await??,
+                );
+                app.sessions = None;
+                app.view.clear_selection();
+            }
             "/models" => {
                 let catalogue = self
                     .chat
@@ -753,7 +812,15 @@ impl Remote {
                         .into(),
                 );
             }
-            "/attach" | "/attach yes" => self.attach(app).await?,
+            "/attach" | "/attach yes" => {
+                if self.attach_manually
+                    && let Some(path) = &self.config.config_file
+                {
+                    self.config.skills = RemoteConfig::load(path)?.skills;
+                }
+                self.attach(app).await?;
+                self.attach_manually = false;
+            }
             "/attach allow" => self.decide_grant(app, true).await?,
             "/attach deny" => self.decide_grant(app, false).await?,
             "/older" => self.older(app).await?,
@@ -903,6 +970,7 @@ impl Remote {
                             | "/sessions"
                             | "/new"
                             | "/detach"
+                            | "/skills"
                             | "/attach"
                             | "/older"
                             | "/retry"
@@ -960,6 +1028,7 @@ pub(crate) async fn run_with(
     let (tx, mut rx) = mpsc::channel(4);
     let mut remote = Remote {
         config: config.clone(),
+        attach_manually: false,
         observer: Some(observe(chat.clone(), session.clone(), 0, tx.clone())),
         epoch: 0,
         chat,
@@ -1136,6 +1205,27 @@ async fn event_loop(
                     }
                     continue;
                 }
+                if let Some(picker) = app.skill_picker.as_mut() {
+                    if is_exit_key(&event) {
+                        app.should_quit = true;
+                    } else if let Event::Key(key) = event {
+                        use super::skill_picker::Decision;
+                        match picker.key(key) {
+                            Decision::KeepOpen | Decision::SaveAll => {},
+                            Decision::Cancel => app.skill_picker = None,
+                            Decision::Save(names) => {
+                                if let Err(error) = remote.save_skills(app, names).await {
+                                    app.skill_picker = None;
+                                    app.push_kodrik_message(app.language.pick(
+                                        &format!("Could not apply skill selection: {error}"),
+                                        &format!("Не удалось применить выбор скиллов: {error}"),
+                                    ).to_owned());
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 match event {
                 Event::Key(key) if matches!(key.kind,KeyEventKind::Press|KeyEventKind::Repeat)=>{
                     if app.tool_details_key(key) { continue; }
@@ -1250,7 +1340,8 @@ mod binding_tests {
             credential_file: directory.path().join("private/device"),
             label: "test".into(),
             allow_shell: false,
-            skill_roots: vec![],
+            skills: vec![],
+            config_file: None,
             mcp: Default::default(),
             optional_mcp: vec![],
         };
@@ -1334,7 +1425,8 @@ mod binding_tests {
             credential_file: directory.path().join("remote/device.json"),
             label: "test".into(),
             allow_shell: false,
-            skill_roots: vec![],
+            skills: vec![],
+            config_file: None,
             mcp: Default::default(),
             optional_mcp: vec![],
         };
@@ -1375,7 +1467,8 @@ mod binding_tests {
                 credential_file: directory.path().join("private/device"),
                 label: "test".into(),
                 allow_shell,
-                skill_roots: vec![],
+                skills: vec![],
+                config_file: None,
                 mcp: Default::default(),
                 optional_mcp: vec![],
             };
@@ -1392,6 +1485,7 @@ mod binding_tests {
             let (tx, _rx) = mpsc::channel(4);
             let mut remote = Remote {
                 config: config.clone(),
+                attach_manually: false,
                 chat: ChatClient::new(&config).unwrap(),
                 session: SessionId::new("localized"),
                 binding: None,
@@ -1753,7 +1847,8 @@ mod binding_tests {
             credential_file: directory.path().join("remote/device.json"),
             label: "test".into(),
             allow_shell: false,
-            skill_roots: vec![],
+            skills: vec![],
+            config_file: None,
             mcp: Default::default(),
             optional_mcp: vec![],
         };

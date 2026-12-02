@@ -11,7 +11,8 @@ fn config(dir: &std::path::Path, shell: bool) -> RemoteConfig {
         credential_file: dir.join("device"),
         label: "Test laptop".into(),
         allow_shell: shell,
-        skill_roots: vec![],
+        skills: vec![],
+        config_file: None,
         mcp: HashMap::new(),
         optional_mcp: vec![],
     }
@@ -104,6 +105,66 @@ async fn selected_text_artifact_requires_scoped_invocation_and_current_generatio
 }
 
 #[tokio::test]
+async fn only_selected_skills_and_their_own_resources_are_exposed() {
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let local = data.path().join("skills");
+    let shared = data.path().join("home");
+    for (root, name, description) in [
+        (&local, "review", "personal"),
+        (&shared, "review", "shared"),
+        (&shared, "other", "not selected"),
+    ] {
+        let skill = root.join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {description}\n---\n"),
+        )
+        .unwrap();
+        std::fs::write(skill.join("notes.txt"), description).unwrap();
+    }
+    let mut cfg = config(data.path(), false);
+    let env = LocalEnvironment::open_with_skills(&cfg, project.path(), &local, Some(&shared))
+        .await
+        .unwrap();
+    assert!(env.manifest().unwrap().skills.is_empty());
+    env.close().await.unwrap();
+    cfg.skills = vec!["review".into(), "self-update".into()];
+    let env = LocalEnvironment::open_with_skills(&cfg, project.path(), &local, Some(&shared))
+        .await
+        .unwrap();
+    let manifest = env.manifest().unwrap();
+    assert_eq!(
+        manifest
+            .skills
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["review", "self-update"]
+    );
+    assert_eq!(manifest.skills[0].description, "personal");
+    let mut call = invocation(
+        "read_file",
+        json!({"path": local.canonicalize().unwrap().join("review/notes.txt")}),
+    );
+    env.attach(
+        Uuid::new_v4(),
+        call.environment.clone(),
+        call.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let result = env.execute(call.clone()).await.unwrap().result.unwrap();
+    assert_eq!(result.output["text"], "personal");
+    call.call_id = "other".into();
+    call.arguments["path"] = json!(shared.canonicalize().unwrap().join("other/notes.txt"));
+    let result = env.execute(call).await.unwrap().result.unwrap();
+    assert_eq!(result.output["error"], "Path outside selected roots");
+    env.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn skills_are_read_on_laptop_and_changed_catalog_requires_explicit_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let skills = dir.path().join("skills");
@@ -116,8 +177,10 @@ async fn skills_are_read_on_laptop_and_changed_catalog_requires_explicit_refresh
     .unwrap();
     std::fs::write(dir.path().join("resource.txt"), "laptop resource").unwrap();
     let mut cfg = config(dir.path(), true);
-    cfg.skill_roots = vec![skills];
-    let env = LocalEnvironment::open(&cfg, dir.path()).await.unwrap();
+    cfg.skills = vec!["review".into()];
+    let env = LocalEnvironment::open_with_skills(&cfg, dir.path(), &skills, None)
+        .await
+        .unwrap();
     let call = invocation("read_file", json!({"path":"resource.txt"}));
     env.attach(
         Uuid::new_v4(),
@@ -156,7 +219,9 @@ async fn skills_are_read_on_laptop_and_changed_catalog_requires_explicit_refresh
     )
     .unwrap();
     std::fs::write(dir.path().join("AGENTS.md"), "New laptop instructions").unwrap();
-    let refreshed = LocalEnvironment::open(&cfg, dir.path()).await.unwrap();
+    let refreshed = LocalEnvironment::open_with_skills(&cfg, dir.path(), &skills, None)
+        .await
+        .unwrap();
     assert_ne!(
         env.manifest().unwrap().skills[0].content_hash,
         refreshed.manifest().unwrap().skills[0].content_hash
@@ -852,8 +917,10 @@ async fn skill_metadata_does_not_follow_an_external_symlink() {
     )
     .unwrap();
     let mut cfg = config(dir.path(), false);
-    cfg.skill_roots = vec![dir.path().join("skills")];
-    let opened = LocalEnvironment::open(&cfg, dir.path()).await;
+    cfg.skills = vec!["secret".into()];
+    let opened =
+        LocalEnvironment::open_with_skills(&cfg, dir.path(), &dir.path().join("skills"), None)
+            .await;
     assert!(
         opened.is_err()
             || opened
@@ -923,8 +990,10 @@ async fn skill_fifo_worker() {
     };
     let root = std::path::Path::new(&dir);
     let mut cfg = config(root, false);
-    cfg.skill_roots = vec![root.join("skills")];
-    if let Ok(env) = LocalEnvironment::open(&cfg, root).await {
+    cfg.skills = vec!["stalled".into()];
+    if let Ok(env) =
+        LocalEnvironment::open_with_skills(&cfg, root, &root.join("skills"), None).await
+    {
         env.close().await.unwrap();
     }
 }

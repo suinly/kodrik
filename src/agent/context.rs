@@ -9,7 +9,7 @@ use crate::agent::{
     memory::MemoryStore,
     message::{Message, truncate_tool_outputs},
     session::Session,
-    skills::load_catalog,
+    skills::{load_selected_catalog, read_selection},
 };
 
 pub struct LlmContext<'a> {
@@ -30,6 +30,7 @@ pub struct ContextBuilder {
     system_prompt: String,
     agents_path: Option<PathBuf>,
     skills_directory: Option<PathBuf>,
+    skill_config: Option<PathBuf>,
     shared_skills_directory: Option<PathBuf>,
     memory: Option<MemoryStore>,
     soul_path: Option<PathBuf>,
@@ -43,6 +44,7 @@ impl ContextBuilder {
             system_prompt: system_prompt.into(),
             agents_path: None,
             skills_directory: None,
+            skill_config: None,
             shared_skills_directory: None,
             memory: None,
             soul_path: None,
@@ -59,6 +61,22 @@ impl ContextBuilder {
     pub fn with_skills(mut self, directory: &Path) -> Self {
         self.skills_directory = Some(directory.to_path_buf());
         self
+    }
+
+    pub(crate) fn with_skill_config(mut self, path: PathBuf) -> Self {
+        self.skill_config = Some(path);
+        self
+    }
+
+    fn skill_selection(&self) -> anyhow::Result<Option<Vec<String>>> {
+        let Some(path) = &self.skill_config else {
+            return Ok(None);
+        };
+        match std::fs::read_to_string(path) {
+            Ok(source) => read_selection(&source),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(crate) fn with_shared_skills(mut self, directory: Option<PathBuf>) -> Self {
@@ -94,9 +112,10 @@ impl ContextBuilder {
         if session.skills_catalog().is_none()
             && let Some(directory) = &self.skills_directory
         {
-            session.initialize_skills_catalog(load_catalog(
+            session.initialize_skills_catalog(load_selected_catalog(
                 directory,
                 self.shared_skills_directory.as_deref(),
+                self.skill_selection()?.as_deref(),
             )?);
         }
         if session.companion_snapshot().is_none()
@@ -988,6 +1007,30 @@ mod tests {
         std::fs::write(path, "valid fact").unwrap();
         builder.initialize_session(&mut session).unwrap();
         assert!(builder.build(&session).instructions.contains("valid fact"));
+    }
+
+    #[test]
+    fn ordinary_selection_changes_only_new_catalogs() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("config.toml");
+        let builder = ContextBuilder::new("base")
+            .with_skills(&data.path().join("skills"))
+            .with_skill_config(path.clone());
+        std::fs::write(&path, "[remote]\nskills = []\n").unwrap();
+        let mut original = Session::new(SessionId::new("original"));
+        builder.initialize_session(&mut original).unwrap();
+        assert!(original.skills_catalog().unwrap().contains("web-pages"));
+        std::fs::write(&path, "skills = ['skill-creator']\n[remote]\nskills = []\n").unwrap();
+        let mut selected = Session::new(SessionId::new("selected"));
+        builder.initialize_session(&mut selected).unwrap();
+        assert!(selected.skills_catalog().unwrap().contains("skill-creator"));
+        assert!(!selected.skills_catalog().unwrap().contains("web-pages"));
+        std::fs::write(&path, "skills = []\n").unwrap();
+        let mut empty = Session::new(SessionId::new("empty"));
+        builder.initialize_session(&mut empty).unwrap();
+        assert_eq!(empty.skills_catalog(), Some(""));
+        builder.initialize_session(&mut original).unwrap();
+        assert!(original.skills_catalog().unwrap().contains("web-pages"));
     }
 
     #[test]

@@ -43,7 +43,7 @@ fn missing_config_without_a_terminal_exits_with_setup_instructions() {
 fn broken_existing_config_is_not_replaced() {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().join("config.toml");
-    let contents = "[not valid TOML\n";
+    let contents = "api_key = \"fixture-secret\n";
     fs::write(&path, contents).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_kodrik"))
         .args(["ask", "hello", "--data-dir"])
@@ -52,6 +52,8 @@ fn broken_existing_config_is_not_replaced() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("TOML"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("TOML"), "{stderr}");
+    assert!(!stderr.contains("fixture-secret"));
     assert_eq!(fs::read_to_string(path).unwrap(), contents);
 }

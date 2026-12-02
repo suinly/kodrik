@@ -214,7 +214,7 @@ async fn local_worker() {
         return;
     };
     let root = PathBuf::from(root);
-    let mut config = RemoteConfig::load(&root.join("remote.toml")).unwrap();
+    let mut config = RemoteConfig::load(&root.join("config.toml")).unwrap();
     let (mcp_url, _mcp) = local_mcp(&root).await;
     config.mcp.insert(
         "laptop".into(),
@@ -459,15 +459,15 @@ async fn close_tui_revokes_but_keeps_server_alive() {
         .save(&credential_file)
         .unwrap();
     std::fs::write(
-        local_dir.path().join("remote.toml"),
+        local_dir.path().join("config.toml"),
         format!(
-            "server = {:?}\ncredential_file = {:?}\nlabel = 'e2e laptop'\nallow_shell = true\n",
+            "[remote]\nserver = {:?}\ncredential_file = {:?}\nlabel = 'e2e laptop'\nallow_shell = true\n",
             base.as_str(),
             credential_file.display().to_string()
         ),
     )
     .unwrap();
-    let config = RemoteConfig::load(&local_dir.path().join("remote.toml")).unwrap();
+    let config = RemoteConfig::load(&local_dir.path().join("config.toml")).unwrap();
     let native = ChatClient::new(&config).unwrap();
     let created = native
         .command(&SessionId::new("new"), ChatCommand::New)

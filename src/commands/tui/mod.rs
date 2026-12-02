@@ -12,6 +12,7 @@ pub(crate) mod remote;
 #[cfg(test)]
 mod remote_tests;
 mod session_picker;
+mod skill_picker;
 #[cfg(all(test, unix))]
 mod startup_tests;
 mod terminal;
@@ -267,6 +268,29 @@ async fn run_session_inner(
                         if matches!(key.code, KeyCode::Enter | KeyCode::Esc) && key.kind != KeyEventKind::Press {
                             continue;
                         }
+                        if let Some(picker) = app.skill_picker.as_mut() {
+                            use skill_picker::Decision;
+                            if matches!(key.code, KeyCode::Char('c' | 'C' | 'с' | 'С')) && key.modifiers.contains(KeyModifiers::CONTROL) {
+                                app.should_quit = true;
+                            } else {
+                                match picker.key(key) {
+                                    Decision::KeepOpen => {},
+                                    Decision::Cancel => app.skill_picker = None,
+                                    decision => {
+                                        let names = match &decision { Decision::Save(names) => Some(names.as_slice()), _ => None };
+                                        let result = picker.save_ordinary(&crate::config::data_dir()?.join("config.toml"), names);
+                                        app.skill_picker = None;
+                                        let message = match result {
+                                            Ok(()) => app.language.pick("Skill selection saved for new sessions.", "Выбор скиллов сохранён для новых сеансов.").into(),
+                                            Err(error) => format!("{}: {error}", app.language.pick("Could not save skills", "Не удалось сохранить скиллы")),
+                                        };
+                                        app.push_kodrik_message(message);
+                                    }
+                                }
+                            }
+                            redraw = true;
+                            continue;
+                        }
                         if app.tool_details_key(key) { redraw = true; continue; }
                         if images::key(key) { images::clipboard(&mut app).await; redraw = true; continue; }
                         match selection_command(&mut app, key) {
@@ -368,6 +392,15 @@ async fn run_session_inner(
                                         app.push_kodrik_message(message);
                                         app.status = Status::Error;
                                     }
+                                }
+                                redraw = true;
+                                continue;
+                            }
+                            if input == "/skills" {
+                                let path = crate::config::data_dir()?.join("config.toml");
+                                match tokio::task::spawn_blocking(move || skill_picker::SkillPicker::open_ordinary(&path)).await? {
+                                    Ok(picker) => app.skill_picker = Some(picker),
+                                    Err(error) => app.push_kodrik_message(format!("{}: {error}", app.language.pick("Could not load skills", "Не удалось загрузить скиллы"))),
                                 }
                                 redraw = true;
                                 continue;

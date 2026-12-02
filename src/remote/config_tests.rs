@@ -1,20 +1,20 @@
-use super::config::RemoteConfig;
+use super::config::{RemoteConfig, RemoteDocument};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
 fn remote_config_needs_no_provider_defaults_to_shell_and_preserves_prefix() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("remote.toml");
+    let path = dir.path().join("config.toml");
     std::fs::write(
         &path,
-        "server = 'https://example.com/kodrik/'\nlabel = 'Laptop'\n",
+        "[remote]\nserver = 'https://example.com/kodrik/'\nlabel = 'Laptop'\n",
     )
     .unwrap();
     let config = RemoteConfig::load(&path).unwrap();
     assert!(config.allow_shell);
     assert!(config.mcp.is_empty());
-    assert!(config.skill_roots.is_empty());
+    assert!(config.skills.is_empty());
     assert_eq!(config.server.as_str(), "https://example.com/kodrik/");
     assert_eq!(
         config.credential_file,
@@ -23,40 +23,43 @@ fn remote_config_needs_no_provider_defaults_to_shell_and_preserves_prefix() {
 }
 
 #[test]
-fn remote_skill_roots_expand_home_only_when_explicitly_configured() {
+fn skill_selection_roundtrips_without_rewriting_unrelated_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("remote.toml");
-    std::fs::write(
-        &path,
-        "server = 'https://example.com/'\nskill_roots = ['~/.agents/skills', 'laptop-skills']\n",
-    )
-    .unwrap();
-    let home = std::env::home_dir().unwrap();
-    assert_eq!(
-        RemoteConfig::load(&path).unwrap().skill_roots,
-        [
-            home.join(".agents/skills"),
-            dir.path().join("laptop-skills")
-        ]
-    );
+    let path = dir.path().join("config.toml");
+    let source = "# keep this\n[local_extension]\noption = 'untouched' # comment\n\n[remote]\nserver = 'https://example.com/'\nskills = ['old'] # list comment\n\n[remote.mcp.test]\ntype = 'http'\nurl = 'https://mcp.example/'\n";
+    std::fs::write(&path, source).unwrap();
+    let mut document = RemoteDocument::open(&path).unwrap();
+    assert!(document.save_skills(&["../not-a-name".into()]).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    document.save_skills(&["review".into()]).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("# keep this\n[local_extension]\noption = 'untouched' # comment"));
+    assert!(saved.contains("# list comment"));
+    assert_eq!(RemoteConfig::load(&path).unwrap().skills, ["review"]);
+    assert!(RemoteConfig::load(&path).unwrap().mcp.contains_key("test"));
+    document.save_skills(&[]).unwrap();
+    assert!(RemoteConfig::load(&path).unwrap().skills.is_empty());
+    std::fs::write(&path, source).unwrap();
+    assert!(document.save_skills(&["review".into()]).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 }
 
 #[test]
 fn remote_config_rejects_insecure_urls_unknown_options_and_unselected_optional_mcp() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("remote.toml");
+    let path = dir.path().join("config.toml");
     for text in [
-        "server = 'http://example.com/'",
-        "server = 'https://user:secret@example.com/'",
-        "server = 'https://example.com/?token=secret'",
-        "server = 'https://example.com/'\nallow_shel = true",
-        "server = 'https://example.com/'\noptional_mcp = ['missing']",
-        "server = 'https://example.com/'\nlabel = \"bad\\nlabel\"",
+        "[remote]\nserver = 'http://example.com/'",
+        "[remote]\nserver = 'https://user:secret@example.com/'",
+        "[remote]\nserver = 'https://example.com/?token=secret'",
+        "[remote]\nserver = 'https://example.com/'\nallow_shel = true",
+        "[remote]\nserver = 'https://example.com/'\noptional_mcp = ['missing']",
+        "[remote]\nserver = 'https://example.com/'\nlabel = \"bad\\nlabel\"",
     ] {
         std::fs::write(&path, text).unwrap();
         assert!(RemoteConfig::load(&path).is_err(), "accepted {text}");
     }
-    std::fs::write(&path, "server = 'http://127.0.0.1:1234/'").unwrap();
+    std::fs::write(&path, "[remote]\nserver = 'http://127.0.0.1:1234/'").unwrap();
     assert!(RemoteConfig::load(&path).is_ok());
 }
 
@@ -100,8 +103,8 @@ fn credential_save_is_private_one_shot_and_rejects_symlinks_or_public_files() {
 fn local_access_grant_is_bound_to_server_root_and_manifest_and_denial_saves_nothing() {
     use super::protocol::EnvironmentManifest;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("remote.toml");
-    std::fs::write(&path, "server = 'https://example.com/'").unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[remote]\nserver = 'https://example.com/'").unwrap();
     let mut config = RemoteConfig::load(&path).unwrap();
     let mut manifest = EnvironmentManifest {
         label: "Laptop".into(),
@@ -135,10 +138,10 @@ fn grant_fixture() -> (
     super::protocol::EnvironmentManifest,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("remote.toml");
+    let path = dir.path().join("config.toml");
     std::fs::write(
         &path,
-        "server = 'https://example.com/'\nallow_shell = false\n",
+        "[remote]\nserver = 'https://example.com/'\nallow_shell = false\n",
     )
     .unwrap();
     let config = RemoteConfig::load(&path).unwrap();
@@ -164,7 +167,7 @@ fn approving_another_project_does_not_replace_the_first_grant() {
     assert!(!config.manifest_authorized(&second).unwrap());
     config.authorize_manifest(&second, || Ok(true)).unwrap();
 
-    let config = RemoteConfig::load(&dir.path().join("remote.toml")).unwrap();
+    let config = RemoteConfig::load(&dir.path().join("config.toml")).unwrap();
     assert!(config.manifest_authorized(&first).unwrap());
     assert!(config.manifest_authorized(&second).unwrap());
 }
@@ -232,8 +235,8 @@ fn manifest_authorized_requires_exact_manifest_and_config() {
     changed.server = "https://other.example/".parse().unwrap();
     assert!(!changed.manifest_authorized(&manifest).unwrap());
     let changed = RemoteConfig::from_toml(
-        &dir.path().join("remote.toml"),
-        "server = 'https://example.com/'",
+        &dir.path().join("config.toml"),
+        "[remote]\nserver = 'https://example.com/'",
     )
     .unwrap();
     assert!(!changed.manifest_authorized(&manifest).unwrap());
@@ -387,7 +390,7 @@ fn directory_grants_persist_independently_and_can_be_revoked_with_their_markers(
     );
 
     config.authorize_directory(root, &other).unwrap();
-    let reloaded = RemoteConfig::load(&root.join("remote.toml")).unwrap();
+    let reloaded = RemoteConfig::load(&root.join("config.toml")).unwrap();
     assert!(reloaded.directory_authorized(root, &requested).unwrap());
     assert!(reloaded.directory_authorized(root, &other).unwrap());
     std::fs::remove_file(marker.path()).unwrap();
