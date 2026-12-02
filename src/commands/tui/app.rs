@@ -12,6 +12,7 @@ pub struct App {
     pub model_override: Option<String>,
     pub model_picker: Option<super::models::ModelPicker>,
     pub remote_environment: Option<String>,
+    pub(super) remote_server: Option<String>,
     pub remote_connection: Option<&'static str>,
     pub remote_grant: Option<RemoteGrant>,
     pub remote_grant_scroll: usize,

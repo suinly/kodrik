@@ -1047,6 +1047,7 @@ pub(crate) async fn run_with(
     };
     let mut app = App {
         language,
+        remote_server: Some(config.server.to_string()),
         ..Default::default()
     };
     remote.projection.accept(&mut app, &remote.snapshot)?;

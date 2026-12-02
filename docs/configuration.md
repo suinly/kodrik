@@ -46,6 +46,10 @@ gateway table allows terminal use without Telegram.
 
 ## Remote client configuration
 
+Running `kodrik` without flags opens the remote TUI when `[remote]` is set in
+`config.toml`. Use `kodrik --local` to force local TUI. A legacy `remote.toml`
+on its own does not change the default mode; use `kodrik --remote` to migrate it.
+
 `kodrik connect` and `kodrik --remote` read `[remote]` from the default
 `config.toml`, or from a TOML file supplied with `--remote-config` (which must
 also contain `[remote]`). Settings, including `[remote.mcp.<name>]`, stay nested;

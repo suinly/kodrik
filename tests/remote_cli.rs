@@ -17,6 +17,33 @@ fn pairing_cli_accepts_server_url_and_saves_default_configuration() {
 }
 
 #[test]
+fn bare_launch_uses_remote_only_with_remote_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let launch = |flags: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kodrik"))
+            .arg("--data-dir")
+            .arg(dir.path())
+            .args(flags)
+            .env("LC_ALL", "en_US.UTF-8")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(!launch(&[]).contains("Remote TUI requires"));
+    std::fs::write(&config, "[remote]\nserver = 'https://example.com/'\n").unwrap();
+    assert!(launch(&[]).contains("Remote TUI requires"));
+    for flags in [&["--local"][..], &["--tui-slot", "2"], &["ask", "hello"]] {
+        let error = launch(flags);
+        assert!(!error.contains("Remote TUI requires"), "{error}");
+        assert!(!error.contains("unexpected argument"), "{error}");
+    }
+    assert!(launch(&["--local", "--remote"]).contains("cannot be used with"));
+}
+
+#[test]
 fn custom_data_dir_supplies_the_default_remote_config() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("custom data");

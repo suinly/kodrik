@@ -10,6 +10,9 @@ struct Cli {
     /// Connect to the server agent instead of starting a local agent
     #[arg(long, conflicts_with = "tui_slot")]
     remote: bool,
+    /// Start a local agent even when remote is configured
+    #[arg(long, conflicts_with = "remote")]
+    local: bool,
     /// Config file containing [remote] (default config.toml in the data directory)
     #[arg(long, requires = "remote")]
     remote_config: Option<std::path::PathBuf>,
@@ -25,10 +28,10 @@ struct Cli {
 
 impl Cli {
     fn validate(self) -> Result<Self, clap::Error> {
-        if self.command.is_some() && (self.remote || self.tui_slot.is_some()) {
+        if self.command.is_some() && (self.remote || self.local || self.tui_slot.is_some()) {
             return Err(Self::command().error(
                 ErrorKind::ArgumentConflict,
-                "--remote and --tui-slot are only supported without a subcommand",
+                "--remote, --local and --tui-slot are only supported without a subcommand",
             ));
         }
         Ok(self)
@@ -133,7 +136,12 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
             .await
             .map(|_| false);
     }
-    if cli.remote {
+    if cli.remote
+        || (cli.command.is_none()
+            && !cli.local
+            && cli.tui_slot.is_none()
+            && commands::connect::remote_configured()?)
+    {
         return commands::connect::remote_tui(
             cli.remote_config.as_deref(),
             cli.remote_session.as_deref(),

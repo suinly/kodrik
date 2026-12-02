@@ -54,10 +54,15 @@ pub fn render_logo(buf: &mut Buffer) {
     } else {
         Paragraph::new("kodrik")
             .style(Style::default().fg(LOGO_COLORS[0]).bold())
-            .render(
-                Rect::new(area.x, area.y + area.height / 2, area.width, 1),
-                buf,
-            );
+            .render(Rect::new(area.x, area.y, area.width, 1), buf);
+    }
+}
+
+pub(super) fn render_connection_line(buf: &mut Buffer, y: u16, text: &str) {
+    if !text.is_empty() && buf.area.width > 1 {
+        Paragraph::new(text)
+            .style(Style::default().fg(Color::Yellow))
+            .render(Rect::new(1, y, buf.area.width - 1, 1), buf);
     }
 }
 
@@ -269,6 +274,18 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         content: text.clone(),
     }));
     let history = &messages;
+    app.view.connection_line = app.remote_server.as_deref().map(|server| {
+        let status = match app.remote_connection {
+            Some("connected") => language.pick("connected", "подключено"),
+            Some("disconnected") => language.pick("disconnected", "нет связи"),
+            _ => language.pick("local access detached", "локальный доступ отключён"),
+        };
+        format!(
+            "{} · {status} · {}",
+            language.pick("Remote", "Сервер"),
+            literal_text(server)
+        )
+    });
     app.view
         .prepare(history, area, history_height, &mut app.scroll, false);
     if let Some(index) = app.navigation.focus.take() {

@@ -26,6 +26,13 @@ fn open_config(path: &Path, migrate_legacy: bool) -> anyhow::Result<RemoteDocume
     Ok(document)
 }
 
+/// Inspect the default config without pairing or migrating legacy files.
+pub fn remote_configured() -> anyhow::Result<bool> {
+    Ok(RemoteDocument::open(&config_path(None)?)?
+        .config()?
+        .is_some())
+}
+
 pub async fn run(server: Option<&str>, path: Option<&Path>) -> anyhow::Result<()> {
     let language = Language::from_environment();
     let migrate_legacy = path.is_none();

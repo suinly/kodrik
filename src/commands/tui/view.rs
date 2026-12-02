@@ -333,6 +333,7 @@ pub struct View {
     padding: u16,
     last_scroll: usize,
     cached_width: u16,
+    pub(super) connection_line: Option<String>,
     picker: bool,
 }
 
@@ -379,15 +380,28 @@ impl View {
             }
             self.cached_width = area.width;
             if !picker && area.width > 0 {
-                if self.document.blocks.is_empty() {
-                    let height = ui::logo_height(area.width);
+                let connection = self.connection_line.as_deref().unwrap_or_default();
+                if self
+                    .document
+                    .blocks
+                    .first()
+                    .is_none_or(|block| block.content != connection)
+                {
+                    let logo_height = ui::logo_height(area.width);
+                    let height = logo_height + u16::from(!connection.is_empty());
                     let mut logo = Buffer::empty(Rect::new(0, 0, area.width, height));
                     ui::render_logo(&mut logo);
-                    self.document.blocks.push(Arc::new(Block {
-                        content: String::new(),
+                    ui::render_connection_line(&mut logo, logo_height - 1, connection);
+                    let block = Arc::new(Block {
+                        content: connection.to_string(),
                         role: None,
                         rows: (0..height).map(|y| Row::capture(&logo, y)).collect(),
-                    }));
+                    });
+                    if let Some(first) = self.document.blocks.first_mut() {
+                        *first = block;
+                    } else {
+                        self.document.blocks.push(block);
+                    }
                 }
                 for (index, message) in messages.iter().enumerate() {
                     let cached = self.document.blocks.get(index + 1);
@@ -928,6 +942,29 @@ mod tests {
             view.prepare(&[], Rect::new(0, 0, width, 24), 17, &mut scroll, false);
             assert_eq!(view.document.blocks[0].rows.len(), expected_height);
             assert_eq!(view.document.history_len(), expected_height);
+        }
+    }
+
+    #[test]
+    fn remote_logo_shows_connection_and_updates_without_rebuilding_history() {
+        let mut view = View::default();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut scroll = 0;
+        let messages = [AppMessage {
+            role: AppMessageRole::User,
+            content: "keep this block".into(),
+        }];
+        view.prepare(&messages, area, 17, &mut scroll, false);
+        let message = Arc::clone(&view.document.blocks[1]);
+        for status in ["connected", "disconnected"] {
+            let line = format!("Remote · {status} · https://example.com/");
+            view.connection_line = Some(line.clone());
+            view.prepare(&messages, area, 17, &mut scroll, false);
+            let logo = &view.document.blocks[0];
+            assert_eq!(logo.rows.len(), 5);
+            assert_eq!(logo.rows[3].source.trim(), line);
+            assert!(logo.rows[4].source.trim().is_empty());
+            assert!(Arc::ptr_eq(&message, &view.document.blocks[1]));
         }
     }
 

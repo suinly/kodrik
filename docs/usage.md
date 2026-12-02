@@ -7,7 +7,8 @@ substitute `./target/release/kodrik`.
 
 | Command | Behavior |
 | --- | --- |
-| `kodrik` | Open the terminal UI |
+| `kodrik` | Open remote TUI if `[remote]` is configured, otherwise open local TUI |
+| `kodrik --local` | Open local TUI even when `[remote]` is configured |
 | `kodrik connect [--remote-config /path/to/client-config.toml]` | Pair a device through the owner's server web profile |
 | `kodrik --remote [--remote-config /path/to/client-config.toml]` | Open server chat with laptop access initially detached |
 | `kodrik ask "prompt"` | Run a one-shot conversation and save it on success |

@@ -134,13 +134,14 @@ Start in the laptop project directory you intend to share:
 
 ```sh
 cd /path/to/project
-kodrik --remote
+kodrik  # uses [remote] from config.toml
 # Or:
 kodrik --remote --remote-config /absolute/path/to/client-config.toml
 ```
 
-An interactive terminal is required. The TUI opens a new draft unless resuming
-an explicitly selected server conversation.
+An interactive terminal is required. The TUI shows the server and connection
+status below the logo and opens a new draft unless resuming an explicitly selected
+server conversation.
 The launch project attaches automatically. For a new or changed environment
 grant, the TUI first shows the server, project and capabilities with an
 **Allow / Reject** keyboard picker, like a command approval. Use arrows and
@@ -235,8 +236,9 @@ generation. After detaching or closing TUI, the account holder can continue the
 conversation in web/Telegram, **without access to the laptop**. Server tasks
 remain on the server; local operations never silently fall back to server shell.
 
-`kodrik` without `--remote`, `kodrik --tui-slot N`, `kodrik ask "…"` and
-`kodrik gateway` retain their standalone behavior. `--remote` cannot be combined
+`kodrik --local`, `kodrik --tui-slot N`, `kodrik ask "…"` and
+`kodrik gateway` use standalone mode. Without `[remote]`, bare `kodrik` also uses
+standalone mode. `--remote` cannot be combined
 with those subcommands or `--tui-slot`; there is no remote `ask` mode. Remote TUI
 supports the commands above and local interface-language commands, not every
 standalone slash command.
