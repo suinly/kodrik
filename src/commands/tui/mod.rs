@@ -1583,6 +1583,20 @@ fn append_tool_details(content: &mut String, details: &str) {
     }
 }
 
+fn tool_argument_icon(tool: &str) -> char {
+    match tool {
+        "exec_command" => '$',
+        "apply_patch" => 'Δ',
+        "read_file" | "context_read" | "web_read" => '≡',
+        "view_image" => '◉',
+        "list_agents" | "spawn_agent" | "send_message" | "wait_agent" | "stop_agent" => '↳',
+        "show_ui" | "publish_page" | "ui_components" => '▣',
+        "wakeups" => '◷',
+        tool if tool.ends_with("_search") => '⌕',
+        _ => '›',
+    }
+}
+
 fn tool_call_display(name: &str, args: &serde_json::Value, language: Language) -> (String, String) {
     use serde_json::Value;
 
@@ -1686,12 +1700,8 @@ fn tool_call_display(name: &str, args: &serde_json::Value, language: Language) -
         if pairs.peek().is_some() {
             let preview = pairs.by_ref().take(4).collect::<Vec<_>>().join(" · ");
             header.push_str(&format!(
-                "\n{}{}{}",
-                if patch && args["patch"].is_string() {
-                    "Δ "
-                } else {
-                    "  "
-                },
+                "\n{} {}{}",
+                tool_argument_icon(tool),
                 short(&preview, 160),
                 if pairs.next().is_some() {
                     " · …"
@@ -1700,7 +1710,7 @@ fn tool_call_display(name: &str, args: &serde_json::Value, language: Language) -
                 }
             ));
         } else if !args.is_null() && !args.is_object() {
-            header.push_str("\n  …");
+            header.push_str(&format!("\n{} …", tool_argument_icon(tool)));
         }
         if patch && let Some(text) = args["patch"].as_str() {
             text.to_owned()
@@ -2627,7 +2637,7 @@ mod tests {
         );
         assert_eq!(
             app.messages[0].content,
-            "mcp__example__search · laptop — running\n  filter: {…} · limit: 3 · query: first second"
+            "mcp__example__search · laptop — running\n⌕ filter: {…} · limit: 3 · query: first second"
         );
         show_progress(
             &mut app,
@@ -2639,7 +2649,7 @@ mod tests {
         );
         assert_eq!(
             app.messages[0].content,
-            "mcp__example__search · laptop — done\n  filter: {…} · limit: 3 · query: first second\n│ {\n│ \"results\": [\n│ \"result sentinel\"\n│ ]\n+ 1 line (Ctrl+T to expand)"
+            "mcp__example__search · laptop — done\n⌕ filter: {…} · limit: 3 · query: first second\n│ {\n│ \"results\": [\n│ \"result sentinel\"\n│ ]\n+ 1 line (Ctrl+T to expand)"
         );
         app.tools_expanded = true;
         let expanded = &app.display_messages()[0].content;
@@ -2669,7 +2679,7 @@ mod tests {
         );
         assert_eq!(
             app.messages[0].content,
-            "view_image · laptop — failed\n  path: screenshot.png\n│ Image not found"
+            "view_image · laptop — failed\n◉ path: screenshot.png\n│ Image not found"
         );
         assert!(matches!(
             app.messages[0].role,
@@ -2710,7 +2720,7 @@ mod tests {
         );
         assert_eq!(
             app.messages[1].content,
-            "wait_agent — running\n  agent_id: reviewer · timeout: 10s"
+            "wait_agent — running\n↳ agent_id: reviewer · timeout: 10s"
         );
         show_progress(
             &mut app,
@@ -2721,7 +2731,7 @@ mod tests {
             },
         );
         assert!(app.messages[1].content.starts_with(
-            "wait_agent — completed\n  agent_id: reviewer · timeout: 10s\n│ {\n│ \"agents\": ["
+            "wait_agent — completed\n↳ agent_id: reviewer · timeout: 10s\n│ {\n│ \"agents\": ["
         ));
         assert!(app.full_tools[&1].contains("raw sentinel"));
     }

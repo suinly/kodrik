@@ -431,7 +431,7 @@ fn remote_tool_projection_uses_the_same_header_and_argument_rows() {
         .unwrap();
     assert_eq!(
         row.content,
-        "view_image · macbook-pro — done\n  path: screenshot.png\n│ {\n│ \"height\": 120,\n│ \"width\": 100\n│ }"
+        "view_image · macbook-pro — done\n◉ path: screenshot.png\n│ {\n│ \"height\": 120,\n│ \"width\": 100\n│ }"
     );
 }
 
