@@ -114,6 +114,7 @@ struct Block {
     content: String,
     role: Option<AppMessageRole>,
     rows: Vec<Row>,
+    previews: Vec<(usize, u16, u16)>,
 }
 
 // Tool output may exceed u16::MAX rows. Build semantic rows directly, never a full buffer.
@@ -208,6 +209,7 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
         content: message.content.clone(),
         role: Some(message.role),
         rows,
+        previews: Vec::new(),
     }
 }
 
@@ -272,6 +274,7 @@ fn message_block(message: &AppMessage, width: u16) -> Block {
         content: message.content.clone(),
         role: Some(message.role),
         rows,
+        previews: Vec::new(),
     }
 }
 
@@ -334,6 +337,8 @@ pub struct View {
     last_scroll: usize,
     cached_width: u16,
     pub(super) connection_line: Option<String>,
+    pub(super) image_cell: Option<(u32, u32)>,
+    pub(super) preview_sizes: std::collections::HashMap<usize, Vec<(usize, u16, u16)>>,
     picker: bool,
 }
 
@@ -396,6 +401,7 @@ impl View {
                         content: connection.to_string(),
                         role: None,
                         rows: (0..height).map(|y| Row::capture(&logo, y)).collect(),
+                        previews: Vec::new(),
                     });
                     if let Some(first) = self.document.blocks.first_mut() {
                         *first = block;
@@ -404,13 +410,26 @@ impl View {
                     }
                 }
                 for (index, message) in messages.iter().enumerate() {
+                    let previews = self
+                        .preview_sizes
+                        .get(&index)
+                        .map_or(&[][..], Vec::as_slice);
                     let cached = self.document.blocks.get(index + 1);
                     if cached.is_some_and(|entry| {
-                        entry.role == Some(message.role) && entry.content == message.content
+                        entry.role == Some(message.role)
+                            && entry.content == message.content
+                            && entry.previews == previews
                     }) {
                         continue;
                     }
-                    let entry = Arc::new(message_block(message, area.width));
+                    let mut entry = message_block(message, area.width);
+                    entry.previews.extend_from_slice(previews);
+                    for &(_, _, height) in previews {
+                        entry
+                            .rows
+                            .extend((0..height).map(|_| Row::blank(0, Color::Reset)));
+                    }
+                    let entry = Arc::new(entry);
                     if index + 1 < self.document.blocks.len() {
                         self.document.blocks[index + 1] = entry;
                     } else {
@@ -440,6 +459,35 @@ impl View {
         self.selection
             .as_ref()
             .map_or(&self.document, |selection| &selection.document)
+    }
+
+    pub(super) fn visible_previews(&self) -> Vec<(usize, usize, Rect)> {
+        if self.picker || self.history_height == 0 {
+            return Vec::new();
+        }
+        let document = self.active_document();
+        let bottom = self.top + usize::from(self.history_height - self.padding);
+        let mut visible = Vec::new();
+        let first = document.ends.partition_point(|end| *end <= self.top).max(1);
+        for (index, block) in document.blocks.iter().enumerate().skip(first) {
+            if document.ends[index - 1] >= bottom {
+                break;
+            }
+            let mut end = document.ends[index];
+            for &(image, width, height) in block.previews.iter().rev() {
+                let start = end - usize::from(height);
+                if start >= self.top && end <= bottom {
+                    let y = self.area.y + self.padding + (start - self.top) as u16;
+                    visible.push((
+                        index - 1,
+                        image,
+                        Rect::new(self.area.x + 3, y, width, height),
+                    ));
+                }
+                end = start;
+            }
+        }
+        visible
     }
 
     fn position(&mut self, scroll: &mut usize) {
@@ -738,6 +786,26 @@ fn ordered(a: Point, b: Point) -> (Point, Point) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn image_preview_reserves_rows_and_disappears_when_clipped_or_in_picker() {
+        let mut view = View::default();
+        let messages = [AppMessage {
+            role: AppMessageRole::User,
+            content: "photo".into(),
+        }];
+        let area = Rect::new(0, 0, 40, 20);
+        assert!(view.visible_previews().is_empty());
+        view.preview_sizes.insert(0, vec![(0, 4, 3)]);
+        view.prepare(&messages, area, 15, &mut 0, false);
+        assert_eq!(
+            view.visible_previews(),
+            vec![(0, 0, Rect::new(3, 12, 4, 3))]
+        );
+        view.prepare(&messages, area, 2, &mut 0, false);
+        assert!(view.visible_previews().is_empty());
+        view.prepare(&messages, area, 0, &mut 0, true);
+        assert!(view.visible_previews().is_empty());
+    }
     use super::super::{app::App, ui::render};
     use super::*;
     use crossterm::event::KeyModifiers;

@@ -23,10 +23,11 @@ mod view;
 mod wrap;
 
 use std::{
+    collections::HashMap,
     io::{self, IsTerminal, Write},
     num::NonZeroU64,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -53,6 +54,8 @@ use crate::{
 };
 use app::{App, AppMessageRole, Status, ToolState};
 use terminal::Tui;
+
+type LiveToolImages = Arc<Mutex<HashMap<String, Vec<crate::agent::Image>>>>;
 
 pub async fn run(config: &Config, slot: Option<NonZeroU64>) -> anyhow::Result<()> {
     let language_path = crate::config::data_dir()?.join("tui-language");
@@ -145,6 +148,7 @@ async fn run_session_inner(
     let mut approval_tick = tokio::time::interval(Duration::from_secs(1));
     approval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (progress_tx, mut progress_rx) = mpsc::channel(32);
+    let live_tool_images = LiveToolImages::default();
     let mut requests = JoinSet::new();
     let mut copies = JoinSet::new();
     let (input_tx, input_rx) = mpsc::unbounded_channel::<IncomingMessage>();
@@ -182,6 +186,7 @@ async fn run_session_inner(
             let runner = runner.clone();
             let session_id = session_id.clone();
             let progress = progress_tx.clone();
+            let images = live_tool_images.clone();
             let (cancel, cancelled) = oneshot::channel();
             cancel_request = Some(cancel);
             app.compacting = false;
@@ -192,9 +197,17 @@ async fn run_session_inner(
             redraw = true;
             requests.spawn(async move {
                 let message = input;
-                let result = runner
-                    .run_with_cancel(session_id, message, Some(progress), Some(cancelled), None)
-                    .await;
+                let result = AgentEvent::with_tool_images(
+                    images,
+                    runner.run_with_cancel(
+                        session_id,
+                        message,
+                        Some(progress),
+                        Some(cancelled),
+                        None,
+                    ),
+                )
+                .await;
                 (result, inputs)
             });
         }
@@ -240,6 +253,7 @@ async fn run_session_inner(
                 }
                 let session = runner.load_session(session_id.clone()).await?;
                 app.messages.clear();
+                app.history_images.clear();
                 app.full_tools.clear();
                 app.shown_approvals.clear();
                 app.pending_tools.clear();
@@ -484,20 +498,7 @@ async fn run_session_inner(
                 }
             }
             Some(event) = progress_rx.recv() => {
-                let queue_changed = matches!(&event, AgentEvent::InputConsumed | AgentEvent::SessionChanged { .. });
-                let switched = match &event { AgentEvent::SessionChanged { session_id, .. } => Some(session_id.clone()), _ => None };
-                show_progress(&mut app, event);
-                if let Some(id) = switched {
-                    match runner.load_session(id).await {
-                        Ok(session) => {
-                            refresh_history(&mut app, &session);
-                            models::refresh(&mut app, &runner, &session)?;
-                            refresh_session_cost(&mut app, &runner, &session).await;
-                        },
-                        Err(error) => log::warn!("Could not reload switched TUI session: {error:#}"),
-                    }
-                }
-                if queue_changed { refresh_waiting(&mut app, &runner, &session_id).await; }
+                show_local_progress(&mut app, &runner, &session_id, &live_tool_images, event).await?;
                 redraw = true;
             }
             Some(result) = copies.join_next(), if !copies.is_empty() => {
@@ -518,11 +519,18 @@ async fn run_session_inner(
                     result
                 });
                 while let Ok(event) = progress_rx.try_recv() {
-                    show_progress(&mut app, event);
+                    show_local_progress(&mut app, &runner, &session_id, &live_tool_images, event).await?;
                 }
+                let mut restored = false;
                 if runner.sqlite_store().is_some() {
                     match runner.load_session(session_id.clone()).await {
-                        Ok(session) => { refresh_session_cost(&mut app, &runner, &session).await; }
+                        Ok(session) => {
+                            // Live events are best effort; reconcile the complete durable transcript.
+                            refresh_history(&mut app, &session);
+                            app.streaming_message = None;
+                            restored = true;
+                            refresh_session_cost(&mut app, &runner, &session).await;
+                        }
                         Err(error) => log::warn!("Could not reload TUI session cost: {error:#}"),
                     }
                 }
@@ -548,7 +556,9 @@ async fn run_session_inner(
                 }
                 match result {
                     Ok(Ok(message)) => {
-                        app.finish_stream(message.content);
+                        if !restored {
+                            app.finish_stream(message.content);
+                        }
                         app.status = Status::Done;
                     }
                     Ok(Err(error)) => {
@@ -763,10 +773,13 @@ fn inline_image_count(text: &str) -> usize {
 
 fn waiting_summary(text: &str, images: usize) -> String {
     if inline_image_count(text) >= images {
-        text.to_owned()
-    } else {
-        format!("{text}\n[Images: {images}]")
+        return text.to_owned();
     }
+    let fallback = format!("[Images: {images}]");
+    if text.lines().any(|line| line == fallback) {
+        return text.to_owned();
+    }
+    format!("{text}\n{fallback}")
 }
 
 fn reconcile_waiting(app: &mut App, queued: &[serde_json::Value]) -> bool {
@@ -837,7 +850,7 @@ async fn refresh_waiting(
                 })
                 .skip(shown)
             {
-                app.push_user_message(waiting_summary(&user.content, user.images.len()));
+                app.push_user_with_images(&user.content, user.images.clone());
                 changed = true;
             }
             reconcile_waiting(app, &view.queued) | changed
@@ -930,12 +943,18 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
         &runner.load_session(conversation.clone()).await.unwrap(),
     );
     assert!(store.list().await.unwrap().is_empty());
+    let image = crate::agent::Image::from_bytes(&crate::agent::image::tests::sample(
+        image::ImageFormat::Png,
+    ))
+    .unwrap();
+    app.input_images.push(image.clone());
     app.insert_input("first question");
     app.update(crossterm::event::KeyEvent::new(
         KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     ));
-    let message = IncomingMessage::new(InterfaceId("cli".into()), "main", "first question");
+    let message = images::message(&app, conversation.as_str(), "first question".into());
+    app.clear_input_images();
     runner
         .submit(crate::agent::inbox::SubmissionRequest::new(
             &conversation,
@@ -945,7 +964,8 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
         .await
         .unwrap();
     refresh_waiting(&mut app, &runner, &conversation).await;
-    assert_eq!(app.waiting_messages, ["first question"]);
+    assert_eq!(app.waiting_messages, ["first question\n[Images: 1]"]);
+    assert!(app.history_images.is_empty());
     let (cancel, cancelled) = oneshot::channel();
     let task = tokio::spawn({
         let runner = runner.clone();
@@ -967,8 +987,9 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
             .filter(|m| m.role == AppMessageRole::User)
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>(),
-        ["first question"]
+        ["first question\n[Images: 1]"]
     );
+    assert_eq!(app.history_images[&0][0].data_url, image.data_url);
     assert!(matches!(app.status, Status::Working));
     show_progress(&mut app, AgentEvent::TextDelta("partial answer".into()));
     refresh_waiting(&mut app, &runner, &conversation).await;
@@ -980,6 +1001,7 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
     assert_eq!(app.messages[1].content, "partial answer continues");
     app.session = Some(SessionId::new("routing-target"));
     app.messages.clear();
+    app.history_images.clear();
     app.waiting_messages.push("new topic".into());
     assert!(!refresh_waiting(&mut app, &runner, &conversation).await);
     assert!(
@@ -1047,7 +1069,7 @@ async fn submit_edit(
     };
     reset_session(app);
     restore_history(app, &branch);
-    app.push_user_message(message.text.clone());
+    app.push_user_with_images(&message.text, message.images.clone());
     app.status = Status::Working;
     if let Err(error) = refresh_versions(app, runner, &branch).await {
         log::warn!("Could not refresh message versions after editing: {error:#}");
@@ -1120,7 +1142,7 @@ fn restore_history(app: &mut App, session: &Session) {
     for message in session.messages() {
         match message {
             Message::User(message) => {
-                app.push_user_message(waiting_summary(&message.content, message.images.len()))
+                app.push_user_with_images(&message.content, message.images.clone())
             }
             Message::Assistant(message) => app.push_kodrik_message(message.content.clone()),
             Message::ToolCall(call) => {
@@ -1134,7 +1156,7 @@ fn restore_history(app: &mut App, session: &Session) {
                 );
             }
             Message::ToolResult(result) => {
-                show_progress(
+                project_progress(
                     app,
                     AgentEvent::ToolFinished {
                         call_id: result.call_id.clone(),
@@ -1145,6 +1167,8 @@ fn restore_history(app: &mut App, session: &Session) {
                             .is_some_and(|error| !error.is_null()),
                         output: result.content.output.clone(),
                     },
+                    false,
+                    result.content.images.clone(),
                 );
             }
         }
@@ -1185,6 +1209,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     let source_changed = app.session != saved.session;
     if !source_changed
         && app.full_tools == saved.full_tools
+        && transcript::same_images(&app.history_images, &saved.history_images)
         && app.plan == saved.plan
         && app.plan_details == saved.plan_details
         && app.plan_completed == saved.plan_completed
@@ -1216,6 +1241,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
         app.compaction_progress = None;
     }
     app.messages = saved.messages;
+    app.history_images = saved.history_images;
     app.full_tools = saved.full_tools;
     if source_changed {
         app.tools_expanded = false;
@@ -1343,6 +1369,63 @@ async fn next_terminal_event() -> std::io::Result<Event> {
 }
 
 fn show_progress(app: &mut App, event: AgentEvent) -> bool {
+    project_progress(app, event, true, Vec::new())
+}
+
+async fn show_local_progress(
+    app: &mut App,
+    runner: &crate::agent::AgentRunner,
+    conversation: &SessionId,
+    live_tool_images: &LiveToolImages,
+    event: AgentEvent,
+) -> anyhow::Result<()> {
+    let images = match &event {
+        AgentEvent::ToolFinished { call_id, .. } => live_tool_images
+            .lock()
+            .unwrap()
+            .remove(call_id)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    if runner.sqlite_store().is_none() {
+        project_progress(app, event, true, images);
+        return Ok(());
+    }
+    let consumed = matches!(&event, AgentEvent::InputConsumed);
+    let switched = match &event {
+        AgentEvent::SessionChanged { session_id, .. } => Some(session_id.clone()),
+        _ => None,
+    };
+    if !app.waiting_messages.is_empty()
+        && (matches!(&event, AgentEvent::ToolStarted { .. })
+            || (app.streaming_message.is_none()
+                && matches!(&event, AgentEvent::TextDelta(_) | AgentEvent::Message(_))))
+    {
+        refresh_waiting(app, runner, conversation).await;
+    }
+    project_progress(app, event, false, images);
+    if let Some(id) = switched.as_ref() {
+        match runner.load_session(id.clone()).await {
+            Ok(session) => {
+                refresh_history(app, &session);
+                models::refresh(app, runner, &session)?;
+                refresh_session_cost(app, runner, &session).await;
+            }
+            Err(error) => log::warn!("Could not reload switched TUI session: {error:#}"),
+        }
+    }
+    if consumed || switched.is_some() {
+        refresh_waiting(app, runner, conversation).await;
+    }
+    Ok(())
+}
+
+fn project_progress(
+    app: &mut App,
+    event: AgentEvent,
+    optimistic_inputs: bool,
+    images: Vec<crate::agent::Image>,
+) -> bool {
     match event {
         AgentEvent::InputConsumed => {
             if let Some(index) = app.streaming_message.take() {
@@ -1353,10 +1436,12 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                         *pending -= 1;
                     }
                 }
-                app.consume_pending_inputs();
+                if optimistic_inputs {
+                    app.consume_pending_inputs();
+                }
                 return true;
             }
-            return app.consume_pending_inputs();
+            return optimistic_inputs && app.consume_pending_inputs();
         }
         AgentEvent::SessionChanged {
             session_id,
@@ -1380,10 +1465,8 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 .map(|(i, _)| i)
                 .unwrap_or(app.messages.len());
             app.messages = app.messages.split_off(boundary);
-            app.full_tools = std::mem::take(&mut app.full_tools)
-                .into_iter()
-                .filter_map(|(i, value)| i.checked_sub(boundary).map(|i| (i, value)))
-                .collect();
+            transcript::keep_suffix(&mut app.full_tools, boundary);
+            transcript::keep_suffix(&mut app.history_images, boundary);
             app.tools_expanded = false;
             app.context_tokens = None;
             app.session_cost = None;
@@ -1397,7 +1480,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
         }
         AgentEvent::PlanUpdated(plan) => app.update_plan(plan),
         AgentEvent::TextDelta(delta) => {
-            if app.streaming_message.is_none() {
+            if optimistic_inputs && app.streaming_message.is_none() {
                 app.consume_pending_inputs();
             }
             let index = match app.streaming_message {
@@ -1412,7 +1495,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             app.messages[index].content.push_str(&delta);
         }
         AgentEvent::Message(message) => {
-            if app.streaming_message.is_none() {
+            if optimistic_inputs && app.streaming_message.is_none() {
                 app.consume_pending_inputs();
             }
             app.finish_stream(message.content);
@@ -1463,7 +1546,11 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
             failed,
             output,
         } => {
-            if !failed && output == "Plan updated" && !app.pending_tools.contains_key(&call_id) {
+            if images.is_empty()
+                && !failed
+                && output == "Plan updated"
+                && !app.pending_tools.contains_key(&call_id)
+            {
                 return false;
             }
             let full_index = app
@@ -1491,7 +1578,7 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 transcript::result_payload(&output, failed)
             };
             let preview = || transcript::result_preview(&result, app.language);
-            let (failed, status, details) = if failed {
+            let (failed, status, mut details) = if failed {
                 (
                     true,
                     app.language.pick("failed", "ошибка").into(),
@@ -1553,6 +1640,22 @@ fn show_progress(app: &mut App, event: AgentEvent) -> bool {
                 transcript::expanded_result(&result)
             };
             append_tool_details(full, &expanded);
+            if !images.is_empty() {
+                let fallback = format!("[Images: {}]", images.len());
+                if !details
+                    .lines()
+                    .any(|line| line.trim_start_matches("│ ") == fallback)
+                {
+                    append_tool_details(&mut details, &fallback);
+                }
+                if !full
+                    .lines()
+                    .any(|line| line.trim_start_matches("│ ") == fallback)
+                {
+                    append_tool_details(full, &fallback);
+                }
+                app.history_images.insert(full_index, images);
+            }
             if let Some(index) = app.pending_tools.remove(&call_id) {
                 let message = &mut app.messages[index];
                 message.role = AppMessageRole::Tool(state);
@@ -1866,6 +1969,153 @@ fn command_output(output: &serde_json::Value, language: crate::i18n::Language) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_image(format: image::ImageFormat) -> crate::agent::Image {
+        crate::agent::Image::from_bytes(&crate::agent::image::tests::sample(format)).unwrap()
+    }
+
+    #[test]
+    fn transcript_images_use_display_indices_and_refresh_when_only_bytes_change() {
+        use crate::agent::message::{ToolCall, ToolOutput, ToolResult};
+        let history = |image: crate::agent::Image| {
+            let mut session = Session::new(SessionId::new("images"));
+            session.push(Message::User(crate::agent::UserMessage {
+                content: "Question\n[Images: 1]".into(),
+                images: vec![image.clone()],
+                files: vec![],
+                browser_client_id: None,
+                browser_context: None,
+            }));
+            session.push(Message::ToolCall(ToolCall {
+                call_id: "view".into(),
+                name: "view_image".into(),
+                arguments: serde_json::json!({"path":"screen.png"}),
+            }));
+            session.push(Message::ToolResult(ToolResult {
+                call_id: "view".into(),
+                content: ToolOutput {
+                    output: serde_json::json!({"text":"Image ready\n[Images: 1]"}),
+                    images: vec![image],
+                },
+            }));
+            session
+        };
+        let png = sample_image(image::ImageFormat::Png);
+        let jpeg = sample_image(image::ImageFormat::Jpeg);
+        let mut app = App::default();
+        restore_history(&mut app, &history(png.clone()));
+        assert_eq!(app.messages.len(), 2);
+        for index in 0..2 {
+            assert_eq!(app.history_images[&index][0].data_url, png.data_url);
+            for expanded in [false, true] {
+                app.tools_expanded = expanded;
+                assert_eq!(
+                    app.display_messages()[index]
+                        .content
+                        .matches("[Images: 1]")
+                        .count(),
+                    1
+                );
+            }
+        }
+        assert!(refresh_history(&mut app, &history(jpeg.clone())));
+        assert_eq!(app.history_images[&1][0].data_url, jpeg.data_url);
+        assert!(!refresh_history(&mut app, &history(jpeg)));
+        assert!(refresh_history(
+            &mut app,
+            &Session::new(SessionId::new("other"))
+        ));
+        assert!(app.history_images.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_tool_images_are_projected_on_the_call_row_and_survive_stream_removal() {
+        use crate::agent::{
+            Agent, AgentRunner, ContextBuilder,
+            message::ToolCall,
+            session::SqliteSessionStore,
+            tools::{ToolRegistry, ViewImageTool},
+        };
+        struct Model(std::path::PathBuf);
+        #[async_trait::async_trait]
+        impl crate::agent::llm::LlmProvider for Model {
+            async fn generate(
+                &self,
+                ctx: &crate::agent::LlmContext<'_>,
+                _: &[&dyn crate::agent::tools::Tool],
+                _: Option<&mpsc::Sender<AgentEvent>>,
+            ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                let message = if matches!(ctx.messages.last(), Some(Message::ToolResult(_))) {
+                    Message::Assistant(crate::agent::AssistantMessage {
+                        content: "Done".into(),
+                    })
+                } else {
+                    Message::ToolCall(ToolCall {
+                        call_id: "view".into(),
+                        name: "view_image".into(),
+                        arguments: serde_json::json!({"path": self.0}),
+                    })
+                };
+                Ok((vec![message], None))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("screen.png");
+        let bytes = crate::agent::image::tests::sample(image::ImageFormat::Png);
+        std::fs::write(&path, &bytes).unwrap();
+        let image = crate::agent::Image::from_bytes(&bytes).unwrap();
+        let store = Arc::new(SqliteSessionStore::open(dir.path().join("sessions")).unwrap());
+        let runner = AgentRunner::new(
+            Arc::new(Agent::new(
+                Arc::new(Model(path)),
+                ToolRegistry::default().register(Arc::new(ViewImageTool)),
+                ContextBuilder::new("test"),
+            )),
+            store,
+        );
+        let id = SessionId::new("cli:live-images");
+        runner.prepare_session(&id).await.unwrap();
+        let (progress, mut events) = mpsc::channel(16);
+        let live_images = LiveToolImages::default();
+        let message = IncomingMessage::new(InterfaceId("cli".into()), "live-images", "look");
+        AgentEvent::with_tool_images(
+            live_images.clone(),
+            runner.run(id.clone(), message, Some(progress)),
+        )
+        .await
+        .unwrap();
+
+        let mut app = App::default();
+        restore_history(&mut app, &Session::new(id.clone()));
+        app.push_user_message("look".into());
+        show_progress(&mut app, AgentEvent::TextDelta("obsolete".into()));
+        while let Some(event) = events.recv().await {
+            show_local_progress(&mut app, &runner, &id, &live_images, event)
+                .await
+                .unwrap();
+        }
+        assert_eq!(app.history_images[&2][0].data_url, image.data_url);
+        assert!(app.messages[2].content.contains("[Images: 1]"));
+        assert!(live_images.lock().unwrap().is_empty());
+        show_local_progress(
+            &mut app,
+            &runner,
+            &id,
+            &live_images,
+            AgentEvent::InputConsumed,
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.history_images[&1][0].data_url, image.data_url);
+        assert!(!app.history_images.contains_key(&2));
+        app.push_kodrik_message("Done".into());
+        let saved = runner.load_session(id).await.unwrap();
+        refresh_history(&mut app, &saved);
+        assert_eq!(app.history_images.len(), 1);
+        assert_eq!(app.history_images[&1][0].data_url, image.data_url);
+        assert!(!refresh_history(&mut app, &saved));
+    }
 
     #[test]
     fn transcript_refresh_changes_full_data_with_identical_compact_preview() {

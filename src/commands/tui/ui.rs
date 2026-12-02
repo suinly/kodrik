@@ -269,11 +269,32 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let history_height = area.height.saturating_sub(footer_height + plan_height);
     // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
     let mut messages = app.display_messages();
+    let history_messages = messages.len();
     messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
         role: AppMessageRole::PendingUser,
         content: text.clone(),
     }));
     let history = &messages;
+    app.view.preview_sizes.clear();
+    if let Some(cell) = app.view.image_cell {
+        for (&message, images) in &app.history_images {
+            if message >= history_messages {
+                continue;
+            }
+            let sizes = images
+                .iter()
+                .enumerate()
+                .filter_map(|(index, image)| {
+                    let (width, height) =
+                        super::terminal::preview_size(image, cell, area.width, history_height)?;
+                    Some((index, width, height))
+                })
+                .collect::<Vec<_>>();
+            if !sizes.is_empty() {
+                app.view.preview_sizes.insert(message, sizes);
+            }
+        }
+    }
     app.view.connection_line = app.remote_server.as_deref().map(|server| {
         let status = match app.remote_connection {
             Some("connected") => language.pick("connected", "подключено"),

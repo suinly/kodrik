@@ -1,13 +1,17 @@
 use super::directory_prompt::DirectoryPrompts;
 use super::*;
 use crate::remote::{
+    chat_sync::{ImageAttachment, ImageClient, MAX_PREVIEW_BYTES, message_index},
     client::{ChatClient, RemoteClient},
     config::{RemoteConfig, RemoteDocument},
     local::{LocalEnvironment, skill_catalog},
     protocol::{ChatCommand, EnvironmentManifest, RemoteChatSnapshot, ToolKind},
 };
 use anyhow::{Context, ensure};
-use std::path::PathBuf;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 fn local_access_details(
     language: Language,
@@ -419,6 +423,7 @@ struct Remote {
     updates: mpsc::Sender<(u64, Update)>,
     epoch: u64,
     projection: Projection,
+    previews: Option<PreviewLoader>,
     snapshot: RemoteChatSnapshot,
     uncertain: Option<ChatCommand>,
     root: PathBuf,
@@ -485,16 +490,20 @@ impl Remote {
         };
         self.server_connected = true;
         let snapshot = with_scrollback(&self.snapshot, snapshot);
-        let accepted = if resynchronized {
-            self.projection.resynchronize(app, &snapshot)?
-        } else {
-            self.projection.accept(app, &snapshot)?
-        };
-        if !accepted {
+        if !self.projection.accepts(&snapshot, resynchronized) {
             return Ok(());
         }
         self.snapshot = snapshot;
+        self.update_preview_targets();
+        self.projection
+            .apply(app, &self.snapshot, resynchronized, self.previews.as_ref())?;
         Ok(())
+    }
+
+    fn update_preview_targets(&mut self) {
+        if let Some(previews) = &mut self.previews {
+            previews.update_targets(&self.session, self.epoch, &self.snapshot);
+        }
     }
     fn connection_status(&self, app: &mut App) {
         app.remote_environment = Some(
@@ -597,7 +606,8 @@ impl Remote {
             older.environment = self.snapshot.environment.clone();
             older.environment_revision = self.snapshot.environment_revision;
             self.snapshot = older;
-            project(app, &self.snapshot)?;
+            self.update_preview_targets();
+            project_with_previews(app, &self.snapshot, self.previews.as_ref())?;
         }
         Ok(())
     }
@@ -630,6 +640,7 @@ impl Remote {
         app.sessions = None;
         app.clear_input_images();
         self.projection.accept(app, &self.snapshot)?;
+        self.update_preview_targets();
         self.observer = Some(observe(
             self.chat.clone(),
             self.session.clone(),
@@ -883,7 +894,9 @@ impl Remote {
                 app.input_cursor = 0;
             }
             "/approvals" => {
-                project(app, &self.chat.snapshot(&self.session).await?)?;
+                let snapshot = self.chat.snapshot(&self.session).await?;
+                self.receive_update(app, self.epoch, Update::Resynchronized(snapshot))
+                    .await?;
             }
             input if input.starts_with("/approve ") || input.starts_with("/deny ") => {
                 let mut parts = input.split_whitespace();
@@ -1040,6 +1053,7 @@ pub(crate) async fn run_with(
         binding_failed: false,
         updates: tx,
         projection: Projection::default(),
+        previews: None,
         snapshot,
         uncertain: None,
 
@@ -1052,6 +1066,15 @@ pub(crate) async fn run_with(
     };
     remote.projection.accept(&mut app, &remote.snapshot)?;
     let mut tui = Tui::enter_remote()?;
+    if tui.supports_images() {
+        match ImageClient::new(config) {
+            Ok(client) => {
+                remote.previews = Some(PreviewLoader::new(client));
+                remote.update_preview_targets();
+            }
+            Err(_) => log::debug!("Remote image previews are unavailable"),
+        }
+    }
     let mut reporter = herdr::Reporter::start_remote(config_path);
     let result = event_loop(&mut remote, &mut app, &mut tui, &mut rx, &mut reporter).await;
     remote.observer.take();
@@ -1189,6 +1212,14 @@ async fn event_loop(
             },
             Some((epoch,update))=updates.recv()=>{
                 remote.receive_update(app,epoch,update).await?;
+            },
+            changed=async { match &mut remote.previews {
+                Some(previews) => previews.next().await,
+                None => std::future::pending().await,
+            }}=>{
+                if changed {
+                    project_with_previews(app, &remote.snapshot, remote.previews.as_ref())?;
+                }
             },
             Some(copy)=copies.join_next(),if !copies.is_empty()=>{
                 if let Ok((id,result))=copy {complete_copy(app,id,result,|sequence|tui.copy_to_terminal(sequence));}
@@ -1498,6 +1529,7 @@ mod binding_tests {
                 updates: tx,
                 epoch: 0,
                 projection: Projection::default(),
+                previews: None,
                 snapshot,
                 uncertain: None,
 
@@ -1656,6 +1688,86 @@ mod binding_tests {
             assert!(notice.contains(language.pick("Server disconnected:", "Сервер отключён:")));
             assert!(notice.contains("raw server reason"));
         }
+    }
+
+    #[test]
+    fn remote_image_projection_attaches_to_user_and_matching_result_with_text_fallback() {
+        use serde_json::json;
+        let photo = "./api/remote/chat/sessions/pics/attachments/5/images/0";
+        let tool = "./api/remote/chat/sessions/pics/attachments/7/tool_images/0";
+        let snapshot: RemoteChatSnapshot = serde_json::from_value(json!({
+            "session_id":"pics", "revision":1, "environment_revision":0,
+            "messages":[
+                {"id":"pics:5","role":"user","parts":[
+                    {"type":"text","text":"Look at this"},
+                    {"type":"file","genericLabel":"photo","genericIndex":1,"mediaType":"image/png","url":photo},
+                    {"type":"file","genericLabel":"photo","genericIndex":2,"mediaType":"image/png","url":photo.replace("/5/images/0", "/4/images/1")}
+                ]},
+                {"id":"pics:6","role":"assistant","parts":[
+                    {"type":"dynamic-tool","toolName":"view_image","state":"output-available","toolCallId":"call","call_message":6,"result_message":7,"output":{}},
+                    {"type":"file","genericLabel":"tool-image","genericIndex":1,"mediaType":"image/png","toolCallId":"call","url":tool},
+                    {"type":"file","genericLabel":"tool-image","genericIndex":2,"mediaType":"image/png","toolCallId":"other","url":tool.replace("/0", "/1")},
+                    {"type":"file","genericLabel":"tool-image","genericIndex":3,"mediaType":"image/png","toolCallId":"call","url":tool.replace("/7/tool_images/0", "/8/tool_images/2")}
+                ]}
+            ],"previous_cursor":null,"versions":null,"environment":null,"run":null
+        })).unwrap();
+        let keys: Vec<_> = snapshot
+            .messages
+            .iter()
+            .flat_map(|row| preview_parts(row, &snapshot.session_id))
+            .map(|(_, key)| key)
+            .collect();
+        assert_eq!(keys.len(), 2);
+        let image = crate::agent::Image::from_bytes(&crate::agent::image::tests::sample(
+            image::ImageFormat::Png,
+        ))
+        .unwrap();
+        let config = RemoteConfig {
+            server: "http://localhost/".parse().unwrap(),
+            credential: Some(crate::remote::client::Credential {
+                token: "fixture".into(),
+                device_id: uuid::Uuid::new_v4(),
+            }),
+            credential_file: Default::default(),
+            label: "test".into(),
+            allow_shell: false,
+            skills: vec![],
+            config_file: None,
+            mcp: Default::default(),
+            optional_mcp: vec![],
+        };
+        let mut previews = PreviewLoader::new(ImageClient::new(&config).unwrap());
+        previews.scope = Some((snapshot.session_id.clone(), 0));
+        previews
+            .cache
+            .extend(keys.iter().map(|key| (*key, Some(image.clone()))));
+        let (history, _) = projected_history(&snapshot, Language::En, Some(&previews));
+        let Message::User(user) = &history.messages()[0] else {
+            panic!("expected user");
+        };
+        assert_eq!(user.images.len(), 1);
+        assert!(user.content.contains("Attachment: Photo 2"));
+        assert!(!user.content.contains("Attachment: Photo 1"));
+        let Message::ToolResult(result) = &history.messages()[2] else {
+            panic!("expected tool result");
+        };
+        assert_eq!(result.call_id, "call");
+        assert_eq!(result.content.images.len(), 1);
+        assert_eq!(result.content.images[0].data_url, image.data_url);
+        let mut app = App::default();
+        project(&mut app, &snapshot).unwrap();
+        assert!(app.history_images.is_empty());
+        project_with_previews(&mut app, &snapshot, Some(&previews)).unwrap();
+        assert_eq!(app.history_images.values().map(Vec::len).sum::<usize>(), 2);
+
+        // A newly selected/rejoined session must not reuse previews from the old epoch.
+        let empty = RemoteChatSnapshot {
+            messages: vec![],
+            ..snapshot.clone()
+        };
+        previews.update_targets(&snapshot.session_id, 1, &empty);
+        assert!(previews.cache.is_empty());
+        assert!(previews.jobs.is_empty());
     }
 
     #[test]
@@ -1894,46 +2006,235 @@ pub(super) struct Projection {
     revision: Option<(i64, u64)>,
 }
 impl Projection {
+    #[cfg(test)]
     pub(super) fn resynchronize(
         &mut self,
         app: &mut App,
         snapshot: &RemoteChatSnapshot,
     ) -> anyhow::Result<bool> {
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|id| id != &snapshot.session_id)
-            || self
-                .revision
-                .is_some_and(|(history, _)| snapshot.revision < history)
-        {
-            return Ok(false);
-        }
-        self.revision = None;
-        self.accept(app, snapshot)
+        self.apply(app, snapshot, true, None)
     }
     pub(super) fn accept(
         &mut self,
         app: &mut App,
         snapshot: &RemoteChatSnapshot,
     ) -> anyhow::Result<bool> {
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|id| id != &snapshot.session_id)
-            || self.revision.is_some_and(|(history, environment)| {
-                snapshot.revision < history
-                    || (snapshot.revision == history
-                        && snapshot.environment_revision <= environment)
-            })
-        {
+        self.apply(app, snapshot, false, None)
+    }
+
+    fn apply(
+        &mut self,
+        app: &mut App,
+        snapshot: &RemoteChatSnapshot,
+        resynchronized: bool,
+        previews: Option<&PreviewLoader>,
+    ) -> anyhow::Result<bool> {
+        if !self.accepts(snapshot, resynchronized) {
             return Ok(false);
         }
-        project(app, snapshot)?;
+        match previews {
+            Some(previews) => project_with_previews(app, snapshot, Some(previews))?,
+            None => project(app, snapshot)?,
+        }
         self.session = Some(snapshot.session_id.clone());
         self.revision = Some((snapshot.revision, snapshot.environment_revision));
         Ok(true)
     }
+
+    fn accepts(&self, snapshot: &RemoteChatSnapshot, resynchronized: bool) -> bool {
+        self.session
+            .as_ref()
+            .is_none_or(|id| id == &snapshot.session_id)
+            && !self.revision.is_some_and(|(history, environment)| {
+                snapshot.revision < history
+                    || (snapshot.revision == history
+                        && !resynchronized
+                        && snapshot.environment_revision <= environment)
+            })
+    }
+}
+
+// Prefer recent history; older images remain available in server history. Failed or over-budget
+// targets are remembered while in this window, so run/environment updates cannot cause retries.
+const MAX_PREVIEWS: usize = 12;
+const MAX_CACHED_PREVIEW_BYTES: usize = 24 * 1024 * 1024;
+
+struct PreviewLoader {
+    client: ImageClient,
+    scope: Option<(SessionId, u64)>,
+    targets: Vec<ImageAttachment>,
+    cache: HashMap<ImageAttachment, Option<crate::agent::Image>>,
+    jobs: JoinSet<(ImageAttachment, Option<crate::agent::Image>)>,
+}
+
+impl PreviewLoader {
+    fn new(client: ImageClient) -> Self {
+        Self {
+            client,
+            scope: None,
+            targets: Vec::new(),
+            cache: HashMap::new(),
+            jobs: JoinSet::new(),
+        }
+    }
+
+    fn update_targets(&mut self, session: &SessionId, epoch: u64, snapshot: &RemoteChatSnapshot) {
+        if self
+            .scope
+            .as_ref()
+            .is_none_or(|(id, generation)| id != session || *generation != epoch)
+        {
+            self.jobs = JoinSet::new();
+            self.scope = Some((session.clone(), epoch));
+            self.cache.clear();
+        }
+        self.targets.clear();
+        if &snapshot.session_id == session {
+            'rows: for row in snapshot.messages.iter().rev() {
+                for (_, attachment) in preview_parts(row, session) {
+                    if !self.targets.contains(&attachment) {
+                        self.targets.push(attachment);
+                    }
+                    if self.targets.len() == MAX_PREVIEWS {
+                        break 'rows;
+                    }
+                }
+            }
+        }
+        self.cache.retain(|key, _| self.targets.contains(key));
+        self.start_next();
+    }
+
+    fn start_next(&mut self) {
+        if !self.jobs.is_empty() {
+            return;
+        }
+        let Some((session, _)) = &self.scope else {
+            return;
+        };
+        let mut available = MAX_CACHED_PREVIEW_BYTES;
+        for &key in &self.targets {
+            match self.cache.get(&key) {
+                Some(image) => {
+                    available -= image.as_ref().map_or(0, |image| image.data_url.len());
+                }
+                None => {
+                    // Base64 expands the image by 4/3; reserve room for the data URL header.
+                    let budget = (available.saturating_sub(32) / 4 * 3).min(MAX_PREVIEW_BYTES);
+                    if budget == 0 {
+                        break;
+                    }
+                    let client = self.client.clone();
+                    let session = session.clone();
+                    self.jobs.spawn(async move {
+                        (key, client.fetch(&session, key, budget).await.ok())
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    fn remember(&mut self, key: ImageAttachment, image: Option<crate::agent::Image>) -> bool {
+        let mut changed = image.is_some();
+        self.cache.insert(key, image);
+        let mut available = MAX_CACHED_PREVIEW_BYTES;
+        for key in &self.targets {
+            if let Some(entry @ Some(_)) = self.cache.get_mut(key) {
+                let bytes = entry.as_ref().unwrap().data_url.len();
+                if bytes <= available {
+                    available -= bytes;
+                } else {
+                    // Don't let old previews exhaust the budget for a newly sent image.
+                    *entry = None;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    async fn next(&mut self) -> bool {
+        if self.jobs.is_empty() {
+            return std::future::pending().await;
+        }
+        let mut changed = false;
+        if let Some(Ok((key, image))) = self.jobs.join_next().await
+            && self.targets.contains(&key)
+        {
+            changed = self.remember(key, image);
+        }
+        self.start_next();
+        changed
+    }
+}
+
+fn row_parts(row: &serde_json::Value) -> &[serde_json::Value] {
+    row["parts"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+fn preview_parts<'a>(
+    row: &'a serde_json::Value,
+    session: &SessionId,
+) -> impl Iterator<Item = (usize, ImageAttachment)> + 'a {
+    let start = row["id"].as_str().and_then(|id| {
+        let (id, index) = id.rsplit_once(':')?;
+        (id == session.as_str())
+            .then(|| message_index(index))
+            .flatten()
+    });
+    let parts = row_parts(row);
+    let user = row["role"] == "user";
+    let tools: HashMap<_, _> = if row["role"] == "assistant" && start.is_some() {
+        parts
+            .iter()
+            .filter_map(|part| {
+                if part["type"] != "dynamic-tool"
+                    || !matches!(
+                        part["state"].as_str(),
+                        Some("output-available" | "output-error")
+                    )
+                {
+                    return None;
+                }
+                let call = usize::try_from(part["call_message"].as_u64()?).ok()?;
+                let result = usize::try_from(part["result_message"].as_u64()?).ok()?;
+                (call >= start? && result > call).then_some((result, part["toolCallId"].as_str()?))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let session = session.clone();
+    parts
+        .iter()
+        .enumerate()
+        .filter_map(move |(position, part)| {
+            let start = start?;
+            if part["type"] != "file" {
+                return None;
+            }
+            let key = ImageAttachment::parse(
+                &session,
+                part["url"].as_str()?,
+                part["mediaType"].as_str()?,
+            )?;
+            let index = usize::try_from(part["genericIndex"].as_u64()?).ok()?;
+            if key.index.checked_add(1) != Some(index) {
+                return None;
+            }
+            let matches = if user {
+                !key.tool
+                    && key.message == start
+                    && part["genericLabel"] == "photo"
+                    && part["toolCallId"].is_null()
+            } else {
+                key.tool
+                    && part["genericLabel"] == "tool-image"
+                    && tools.get(&key.message).copied() == Some(part["toolCallId"].as_str()?)
+            };
+            matches.then_some((position, key))
+        })
 }
 
 fn attachment_label(part: &serde_json::Value, language: Language) -> String {
@@ -1955,15 +2256,67 @@ fn attachment_label(part: &serde_json::Value, language: Language) -> String {
         .to_owned()
 }
 
+fn attachment_notice(part: &serde_json::Value, language: Language) -> String {
+    let label = attachment_label(part, language);
+    language
+        .pick(
+            &format!("[Attachment: {label} — available in server history]"),
+            &format!("[Вложение: {label} — доступно в истории на сервере]"),
+        )
+        .to_owned()
+}
+
 pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::Result<()> {
+    project_with_previews(app, snapshot, None)
+}
+
+fn project_with_previews(
+    app: &mut App,
+    snapshot: &RemoteChatSnapshot,
+    previews: Option<&PreviewLoader>,
+) -> anyhow::Result<()> {
+    let (session, versions) = projected_history(snapshot, app.language, previews);
+    project_snapshot(app, snapshot, &session, versions)
+}
+
+type Versions = HashMap<usize, crate::agent::session::branches::MessageVersions>;
+
+fn projected_history(
+    snapshot: &RemoteChatSnapshot,
+    language: Language,
+    previews: Option<&PreviewLoader>,
+) -> (Session, Versions) {
     use crate::agent::{
         AssistantMessage, UserMessage,
-        message::{ToolCall, ToolResult},
+        message::{ToolCall, ToolOutput, ToolResult},
     };
     let mut session = Session::new(snapshot.session_id.clone());
-    let mut versions = std::collections::HashMap::new();
+    let mut versions = Versions::new();
     let mut user_turn = 0;
+    let mut seen = HashSet::new();
+    let cache = previews
+        .filter(|previews| {
+            !previews.cache.is_empty()
+                && previews
+                    .scope
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &snapshot.session_id)
+        })
+        .map(|previews| &previews.cache);
     for row in &snapshot.messages {
+        let parts = row_parts(row);
+        let mut loaded = HashSet::new();
+        let mut images: HashMap<usize, Vec<crate::agent::Image>> = HashMap::new();
+        if let Some(cache) = cache {
+            for (position, key) in preview_parts(row, &snapshot.session_id) {
+                if let Some(Some(image)) = cache.get(&key) {
+                    loaded.insert(position);
+                    if seen.insert(key) {
+                        images.entry(key.message).or_default().push(image.clone());
+                    }
+                }
+            }
+        }
         if row["role"] == "user" {
             if let (Some(ids), Some(current)) =
                 (row["versions"].as_array(), row["version"].as_u64())
@@ -1980,7 +2333,6 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
                 );
             }
             user_turn += 1;
-            let parts = row["parts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
             let inline_images: usize = parts
                 .iter()
                 .filter(|part| part["type"] == "text")
@@ -1996,12 +2348,13 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
                 && inline_images >= parts.iter().filter(|part| is_photo(part)).count();
             let content = parts
                 .iter()
-                .filter_map(|part| match part["type"].as_str() {
+                .enumerate()
+                .filter_map(|(position, part)| match part["type"].as_str() {
                     Some("text") => Some(format!(
                         "{}{}",
                         part["text"].as_str().unwrap_or(""),
                         if part["truncated"] == true {
-                            app.language.pick(
+                            language.pick(
                                 "\n[Full message remains in server history]",
                                 "\n[Полное сообщение остаётся в истории на сервере]",
                             )
@@ -2009,20 +2362,12 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
                             ""
                         }
                     )),
-                    Some("file") if !(photos_have_markers && is_photo(part)) => Some(
-                        app.language
-                            .pick(
-                                &format!(
-                                    "[Attachment: {} — available in server history]",
-                                    attachment_label(part, app.language)
-                                ),
-                                &format!(
-                                    "[Вложение: {} — доступно в истории на сервере]",
-                                    attachment_label(part, app.language)
-                                ),
-                            )
-                            .to_owned(),
-                    ),
+                    Some("file")
+                        if !loaded.contains(&position)
+                            && !(photos_have_markers && is_photo(part)) =>
+                    {
+                        Some(attachment_notice(part, language))
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -2032,31 +2377,21 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
                 browser_context: None,
                 content,
                 files: vec![],
-                images: vec![],
+                images: images.into_values().next().unwrap_or_default(),
             }));
             continue;
         }
-        for part in row["parts"].as_array().into_iter().flatten() {
+        for (position, part) in parts.iter().enumerate() {
             match part["type"].as_str() {
                 Some("text") => {
                     let mut text = part["text"].as_str().unwrap_or("").to_owned();
                     if part["truncated"] == true {
-                        text.push_str(app.language.pick(
+                        text.push_str(language.pick(
                             "\n[Full message remains in server history]",
                             "\n[Полное сообщение остаётся в истории на сервере]",
                         ));
                     }
-                    session.push(if row["role"] == "user" {
-                        Message::User(UserMessage {
-                            browser_client_id: None,
-                            browser_context: None,
-                            content: text,
-                            files: vec![],
-                            images: vec![],
-                        })
-                    } else {
-                        Message::Assistant(AssistantMessage { content: text })
-                    });
+                    session.push(Message::Assistant(AssistantMessage { content: text }));
                 }
                 Some("dynamic-tool") => {
                     let mut name = part["toolName"].as_str().unwrap_or("tool").to_owned();
@@ -2080,12 +2415,12 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
                                     })
                             });
                             let text = if connected {
-                                app.language.pick(
+                                language.pick(
                                     "[Local file is not saved on the server]",
                                     "[Локальный файл не сохранён на сервере]",
                                 )
                             } else {
-                                app.language.pick(
+                                language.pick(
                                     "[The file remains on the disconnected device]",
                                     "[Файл остаётся на отключённом устройстве]",
                                 )
@@ -2112,30 +2447,35 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
                         };
                         session.push(Message::ToolResult(ToolResult {
                             call_id,
-                            content: output.into(),
+                            content: ToolOutput {
+                                output,
+                                images: part["result_message"]
+                                    .as_u64()
+                                    .and_then(|index| usize::try_from(index).ok())
+                                    .and_then(|index| images.remove(&index))
+                                    .unwrap_or_default(),
+                            },
                         }));
                     }
                 }
-                Some("file") => {
-                    let text = app
-                        .language
-                        .pick(
-                            &format!(
-                                "[Attachment: {} — available in server history]",
-                                attachment_label(part, app.language)
-                            ),
-                            &format!(
-                                "[Вложение: {} — доступно в истории на сервере]",
-                                attachment_label(part, app.language)
-                            ),
-                        )
-                        .to_owned();
-                    session.push(Message::Assistant(AssistantMessage { content: text }));
+                Some("file") if !loaded.contains(&position) => {
+                    session.push(Message::Assistant(AssistantMessage {
+                        content: attachment_notice(part, language),
+                    }));
                 }
                 _ => (),
             }
         }
     }
+    (session, versions)
+}
+
+fn project_snapshot(
+    app: &mut App,
+    snapshot: &RemoteChatSnapshot,
+    session: &Session,
+    versions: Versions,
+) -> anyhow::Result<()> {
     if let Some(index) = app
         .streaming_message
         .take()
@@ -2147,7 +2487,7 @@ pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::R
     app.messages
         .retain(|row| row.role != AppMessageRole::Approval);
     app.full_tools.clear();
-    refresh_history(app, &session);
+    refresh_history(app, session);
     app.versions = versions;
     let run = snapshot.run.as_ref().unwrap_or(&serde_json::Value::Null);
     reconcile_waiting(

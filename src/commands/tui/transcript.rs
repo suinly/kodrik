@@ -1,5 +1,37 @@
 use super::app::{App, AppMessage};
+use crate::agent::Image;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::collections::HashMap;
+
+pub(super) fn same_images(a: &HashMap<usize, Vec<Image>>, b: &HashMap<usize, Vec<Image>>) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|(index, images)| {
+            b.get(index).is_some_and(|other| {
+                images.len() == other.len()
+                    && images.iter().zip(other).all(|(a, b)| {
+                        a.width == b.width && a.height == b.height && a.data_url == b.data_url
+                    })
+            })
+        })
+}
+
+pub(super) fn remove_row<T>(map: &mut HashMap<usize, T>, index: usize) {
+    *map = std::mem::take(map)
+        .into_iter()
+        .filter_map(|(i, value)| match i.cmp(&index) {
+            std::cmp::Ordering::Less => Some((i, value)),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some((i - 1, value)),
+        })
+        .collect();
+}
+
+pub(super) fn keep_suffix<T>(map: &mut HashMap<usize, T>, boundary: usize) {
+    *map = std::mem::take(map)
+        .into_iter()
+        .filter_map(|(i, value)| i.checked_sub(boundary).map(|i| (i, value)))
+        .collect();
+}
 
 pub(super) fn expand_hint(language: crate::i18n::Language) -> &'static str {
     language.pick("Ctrl+T to expand", "Ctrl+T — развернуть")
@@ -96,16 +128,8 @@ pub(super) fn result_preview(text: &str, language: crate::i18n::Language) -> Str
 
 impl App {
     pub fn remove_full_tool(&mut self, index: usize) {
-        self.full_tools = std::mem::take(&mut self.full_tools)
-            .into_iter()
-            .filter_map(|(i, text)| {
-                if i == index {
-                    None
-                } else {
-                    Some((if i > index { i - 1 } else { i }, text))
-                }
-            })
-            .collect();
+        remove_row(&mut self.full_tools, index);
+        remove_row(&mut self.history_images, index);
     }
 
     pub fn tool_details_key(&mut self, key: KeyEvent) -> bool {

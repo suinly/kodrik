@@ -1,6 +1,9 @@
 use super::llm::charge::{self, Charge};
 use super::run_state::{Checkpoint, RunPhase, ToolExecution};
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use tokio::sync::mpsc;
 
@@ -64,6 +67,22 @@ pub enum AgentEvent {
         failed: bool,
         output: serde_json::Value,
     },
+}
+
+type ToolImagePayloads = Arc<Mutex<HashMap<String, Vec<super::Image>>>>;
+
+tokio::task_local! {
+    static LIVE_TOOL_IMAGES: ToolImagePayloads;
+}
+
+impl AgentEvent {
+    /// Opt in to live tool images for one run without changing progress events for other consumers.
+    pub(crate) async fn with_tool_images<F: std::future::Future>(
+        images: ToolImagePayloads,
+        run: F,
+    ) -> F::Output {
+        LIVE_TOOL_IMAGES.scope(images, run).await
+    }
 }
 
 pub(crate) fn session_change_notice(
@@ -645,6 +664,9 @@ impl Agent {
                 turn_model = None;
                 if let Some(cp) = checkpoint.as_deref_mut() {
                     cp.record.turn_model = None;
+                    // Progress consumers can now reconcile the consumed queue with the
+                    // saved user messages, including their attachments.
+                    cp.save(session, RunPhase::NeedModel, None).await?;
                 }
                 if let Some(tx) = progress {
                     let _ = tx.send(AgentEvent::InputConsumed).await;
@@ -1449,8 +1471,18 @@ impl Agent {
                             let plan = TaskPlan::parse(call.arguments.clone())?;
                             let _ = tx.try_send(AgentEvent::PlanUpdated(plan));
                         }
-                        if let Some(tx) = progress {
-                            let _ = tx.try_send(AgentEvent::ToolFinished {
+                        if let Some(tx) = progress
+                            && let Ok(event) = tx.try_reserve()
+                        {
+                            if !output.images.is_empty() {
+                                let _ = LIVE_TOOL_IMAGES.try_with(|images| {
+                                    images
+                                        .lock()
+                                        .unwrap()
+                                        .insert(call.call_id.clone(), output.images);
+                                });
+                            }
+                            event.send(AgentEvent::ToolFinished {
                                 call_id: call.call_id.clone(),
                                 failed,
                                 output: output.output.clone(),

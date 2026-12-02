@@ -352,9 +352,14 @@ not permission to re-execute a tool or a claim of exactly-once external effects.
 ## Attachments, migration and backups
 
 Remote TUI currently has **no attachment-upload UI**. It renders saved file
-references as “available in server history”, not as a local download/preview.
-Open Web Chat to view/download a saved server attachment. A laptop pathname is
-not a server URL and a disconnected file cannot be reopened from that path.
+references as “available in server history” when no inline preview is available.
+On Unix, terminals that answer the Kitty graphics probe (such as Ghostty and
+Kitty) can display compact previews of photos and tool images in the transcript.
+Remote previews prioritize the 12 most recent attachments (up to 8 MiB each,
+subject to the cache budget). Other terminals and unavailable previews keep
+the text labels. Open Web Chat to view/download the full
+attachment. A laptop pathname is not a server URL and a disconnected file
+cannot be reopened from that path.
 
 A requested UTF-8 `read_file` result (up to 1 MiB) may be saved separately when
 the tool is called with `save_attachment = true`. Only a completed result with

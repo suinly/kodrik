@@ -20,6 +20,9 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use super::{app::App, directory_prompt::DirectoryPrompt, ui};
 use crate::i18n::Language;
 
+mod graphics;
+pub(super) use graphics::preview_size;
+
 #[cfg(windows)]
 type TerminalOutput = FrameOutput<io::Stderr>;
 #[cfg(not(windows))]
@@ -89,17 +92,16 @@ fn draw_frame<W: io::Write>(
 
 impl Tui {
     fn render_frame(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> io::Result<()> {
-        io::stderr().sync_update(|_| {
-            #[cfg(windows)]
-            return draw_frame(&mut self.terminal, render);
-            #[cfg(not(windows))]
-            self.terminal.draw(render).map(|_| ())
-        })?
+        #[cfg(windows)]
+        return draw_frame(&mut self.terminal, render);
+        #[cfg(not(windows))]
+        self.terminal.draw(render).map(|_| ())
     }
 }
 
 pub struct Tui {
     terminal: Terminal<CrosstermBackend<TerminalOutput>>,
+    graphics: graphics::Graphics,
 }
 
 impl Tui {
@@ -120,13 +122,14 @@ impl Tui {
         terminal::enable_raw_mode()?;
         let result = (|| {
             execute!(io::stderr(), EnterAlternateScreen)?;
+            let graphics = graphics::Graphics::detect();
             enable_input_modes(io::stderr(), report_key_events)?;
             let output = io::stderr();
             #[cfg(windows)]
             let output = FrameOutput::new(output);
             let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
             terminal.hide_cursor()?;
-            Ok(Self { terminal })
+            Ok(Self { terminal, graphics })
         })();
         if result.is_err() {
             let _ = reset();
@@ -134,7 +137,12 @@ impl Tui {
         result
     }
 
+    pub(super) fn supports_images(&self) -> bool {
+        self.graphics.enabled()
+    }
+
     pub fn draw(&mut self, app: &mut App) -> anyhow::Result<()> {
+        app.view.image_cell = self.graphics.cell_size();
         if app.approval.is_some()
             || app.audit_picker.is_some()
             || app.model_picker.is_some()
@@ -144,7 +152,30 @@ impl Tui {
         {
             self.terminal.hide_cursor()?;
         }
+        let selection = app.view.selection_id();
+        io::stderr().sync_update(|_| self.draw_transcript(app, selection.is_some()))??;
+        Ok(())
+    }
+
+    fn draw_transcript(&mut self, app: &mut App, selecting: bool) -> io::Result<()> {
         self.render_frame(|frame| ui::render(app, frame))?;
+        let visible = if app.approval.is_some()
+            || app.audit_picker.is_some()
+            || app.model_picker.is_some()
+            || app.language_choice.is_some()
+            || app.remote_grant.is_some()
+            || app.skill_picker.is_some()
+            || app.sessions.is_some()
+            || selecting
+        {
+            Vec::new()
+        } else {
+            app.view.visible_previews()
+        };
+        self.graphics
+            .sync(visible.into_iter().filter_map(|(message, index, rect)| {
+                Some((app.history_images.get(&message)?.get(index)?, rect))
+            }))?;
         Ok(())
     }
 
@@ -153,18 +184,23 @@ impl Tui {
         prompt: &DirectoryPrompt,
         language: Language,
     ) -> anyhow::Result<bool> {
-        self.terminal.hide_cursor()?;
         let mut can_allow = false;
-        self.render_frame(|frame| can_allow = prompt.render(frame, language))?;
+        io::stderr().sync_update(|_| -> io::Result<()> {
+            self.graphics.sync(std::iter::empty())?;
+            self.terminal.hide_cursor()?;
+            self.render_frame(|frame| can_allow = prompt.render(frame, language))
+        })??;
         Ok(can_allow)
     }
 
     pub fn clear(&mut self) -> anyhow::Result<()> {
+        self.graphics.sync(std::iter::empty())?;
         self.terminal.clear()?;
         Ok(())
     }
 
     pub fn exit(&mut self) -> anyhow::Result<()> {
+        let _ = self.graphics.sync(std::iter::empty());
         reset()?;
         Ok(())
     }
@@ -238,6 +274,7 @@ fn disable_input_modes(mut output: impl io::Write) -> io::Result<()> {
 
 impl Drop for Tui {
     fn drop(&mut self) {
+        let _ = self.graphics.sync(std::iter::empty());
         let _ = reset();
     }
 }

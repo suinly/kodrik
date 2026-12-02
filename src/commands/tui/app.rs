@@ -43,6 +43,8 @@ pub struct App {
     pub versions: HashMap<usize, crate::agent::session::branches::MessageVersions>,
     pub navigation: super::navigation::Navigation,
     pub messages: Vec<AppMessage>,
+    /// Images in confirmed transcript rows, keyed by index in `messages`.
+    pub history_images: HashMap<usize, Vec<crate::agent::Image>>,
     pub full_tools: HashMap<usize, String>,
     pub tools_expanded: bool,
     pub plan: Option<String>,
@@ -423,6 +425,14 @@ impl App {
             role: AppMessageRole::User,
             content,
         });
+    }
+
+    pub(super) fn push_user_with_images(&mut self, text: &str, images: Vec<crate::agent::Image>) {
+        let index = self.messages.len();
+        self.push_user_message(super::waiting_summary(text, images.len()));
+        if !images.is_empty() {
+            self.history_images.insert(index, images);
+        }
     }
 
     pub fn update_plan(&mut self, plan: crate::agent::tools::TaskPlan) {
