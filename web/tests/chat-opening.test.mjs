@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { componentPage } from './devices.test.mjs';
 
-const snapshot = (text, revision = 1) => ({
-  type:'snapshot', session_id:'one', run_id:null, revision, busy:false, cancel_requested:false,
+const snapshot = (text, revision = 1, id = 'one') => ({
+  type:'snapshot', session_id:id, run_id:null, revision, busy:false, cancel_requested:false,
   phase:null, blocked_reason:null, live:{current:null,interrupted:null}, queued:[], plan:null,
   messages:[{id:'message',role:'user',parts:[{type:'text',text}]}],
 });
@@ -106,6 +106,126 @@ test('a canonical 404 after SSE failure removes the conversation', async t => {
   await page.evaluate(()=>{props.onRemoved=()=>{window.wasRemoved=true}});
   await mount();
   await expect.poll(()=>page.evaluate(()=>window.wasRemoved)).toBe(true);
+});
+
+test('warm sidebar, version and history navigation swap only to the latest authorized snapshot', async t => {
+  const {page,browser,mount}=await componentPage('ChatDashboard');
+  t.after(()=>browser.close());
+  const sessions=['one','two','three','missing'].map(id=>({id,title:id,busy:false,unread:false,updated_at:null}));
+  const runs=[];
+  const reads=[];
+  const pending=new Map();
+  let edit;
+  await page.route('**/api/profile',route=>route.fulfill({json:{owner:false}}));
+  await page.route('**/api/chat/sessions?*',route=>route.fulfill({json:sessions}));
+  await page.route('**/api/chat/activity',route=>route.fulfill({json:{busy:false,unread:false}}));
+  await page.route('**/sessions/*/select',route=>route.fulfill({status:204}));
+  await page.route('**/sessions/branch',route=>route.fulfill({json:{...sessions[0],id:'branch',root_id:'one'}}));
+  await page.route('**/sessions/*/messages/*/edit',route=>{edit=route});
+  await page.route('**/sessions/*/read',route=>{
+    reads.push([route.request().url().split('/').at(-2),route.request().postDataJSON().revision]);
+    return route.fulfill({status:204});
+  });
+  await page.route('**/sessions/*/run',async route=>{
+    const id=route.request().url().split('/').at(-2);
+    runs.push(id);
+    const result=await new Promise(resolve=>pending.set(id,resolve));
+    await route.fulfill(result).catch(()=>{});
+  });
+  t.after(()=>{for(const respond of pending.values()) respond({status:404})});
+  await page.evaluate(()=>{
+    history.replaceState(null,'','/nested/app/chat/one');
+    sessionStorage.setItem('kodrik.draft.one',JSON.stringify({text:'Draft one'}));
+    sessionStorage.setItem('kodrik.draft.three',JSON.stringify({text:'Draft three'}));
+    window.useColorMode=()=>({value:'light'});
+    window.useHead=()=>{};
+    window.EventSource=class {
+      constructor() {setTimeout(()=>this.onmessage?.({data:JSON.stringify({activity:{busy:false,unread:false}})}),0)}
+      close() {}
+    };
+    const {h}=VueForTests;
+    for(const name of ['UDashboardGroup','UDashboardPanel','UDashboardSidebar']) {
+      app.component(name,{setup:(_,{slots})=>()=>h('div',[slots.header?.(),slots.default?.(),slots.body?.()])});
+    }
+    app.component('UChatPrompt',{props:['modelValue'],setup:p=>()=>h('textarea',{value:p.modelValue})});
+    app.component('ChatItem',{props:['message'],emits:['version','edit'],setup:(p,{emit})=>()=>h('article',[
+      p.message.parts[0].text,...(p.message.versions??[]).map(id=>h('button',{onClick:()=>emit('version',id)},`Version ${id}`)),
+      ...(p.message.canEdit?[h('button',{onClick:()=>emit('edit','Edited')},'Edit message')]:[]),
+    ])});
+    const fetchOriginal=window.fetch;
+    window.fetch=(url,init)=>{
+      if(!url.endsWith('/events')) return fetchOriginal(url,init);
+      const id=url.split('/').at(-2);
+      return Promise.resolve(new Response(new ReadableStream({start(stream){
+        // After handoff the same revision must not replace the prefetched transcript.
+        const view={type:'snapshot',session_id:id,revision:1,busy:false,live:{},queued:[],messages:[{
+          id:'message',role:'user',parts:[{type:'text',text:id==='one'?'Transcript one':'Duplicate stream frame'}],
+          versions:id==='one'?['branch']:[],canEdit:id==='one',
+        }]};
+        stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(view)}\n\n`));
+        init.signal.addEventListener('abort',()=>stream.error(init.signal.reason),{once:true});
+      }})));
+    };
+    window.historyFrames=[];
+    new MutationObserver(()=>{
+      const view=document.querySelector('[aria-label="Conversation with Kodrik"]');
+      if(view) historyFrames.push([view.querySelector('article')?.firstChild?.textContent,view.textContent.includes('Loading history…')]);
+    }).observe(document.querySelector('#app'),{subtree:true,childList:true,characterData:true});
+  });
+  const row=id=>page.locator(`[data-conversation-id="${id}"]`);
+  const transcript=page.locator('article');
+  const draft=page.locator('textarea');
+  const respond=async (id,result)=>{
+    await expect.poll(()=>pending.has(id)).toBe(true);
+    pending.get(id)(result);
+    pending.delete(id);
+  };
+  const frame=(id,text)=>({json:{...snapshot(text,1,id),read_revision:`revision-${id}`}});
+  await mount();
+  await expect(transcript).toContainText('Transcript one');
+  await expect(draft).toHaveValue('Draft one');
+  await page.evaluate(()=>{historyFrames.length=0;history.pushState(null,'','/nested/app/chat/one')});
+  await page.getByRole('button',{name:'Edit message'}).click();
+  await expect.poll(()=>edit?.request().url()).toMatch(/\/sessions\/one\/messages\/message\/edit$/);
+  await page.getByRole('button',{name:'Version branch'}).click();
+  await expect.poll(()=>pending.has('branch')).toBe(true);
+  await expect(transcript).toContainText('Transcript one');
+  await expect(page).toHaveURL(/\/chat\/one$/);
+  await row('two').click();
+  await expect.poll(()=>pending.has('two')).toBe(true);
+  await row('three').click();
+  await expect.poll(()=>pending.has('three')).toBe(true);
+  // An edit started on the old transcript must not steal the newer navigation.
+  await edit.fulfill({json:{id:'edited'}});
+  await respond('three',frame('three','Transcript three'));
+  await expect(transcript).toHaveText('Transcript three');
+  await expect(draft).toHaveValue('Draft three');
+  await expect(page).toHaveURL(/\/chat\/three$/);
+  await respond('two',frame('two','Stale sidebar response'));
+  await respond('branch',frame('branch','Stale version response'));
+  await expect.poll(()=>reads).toEqual([['three','revision-three']]);
+  await row('missing').click();
+  await respond('missing',{status:404});
+  await expect(page.getByRole('alert')).toContainText('Conversation was deleted or could not be found');
+  await expect(transcript).toHaveText('Transcript three');
+  await expect(page).toHaveURL(/\/chat\/three$/);
+  await page.evaluate(()=>history.back());
+  await expect.poll(()=>pending.has('one')).toBe(true);
+  await expect(transcript).toHaveText('Transcript three');
+  const restored=frame('one','Transcript one');
+  restored.json.messages[0].versions=['branch'];
+  await respond('one',restored);
+  await expect(transcript).toContainText('Transcript one');
+  await expect(draft).toHaveValue('Draft one');
+  await page.getByRole('button',{name:'Version branch'}).click();
+  await respond('branch',frame('branch','Transcript branch'));
+  await expect(transcript).toHaveText('Transcript branch');
+  await expect(draft).toHaveValue('');
+  await expect(page).toHaveURL(/\/chat\/branch$/);
+  const frames=await page.evaluate(()=>historyFrames);
+  assert.ok(frames.length>0);
+  assert.ok(frames.every(([text,loading])=>!loading && ['Transcript one','Transcript three','Transcript branch'].includes(text)),JSON.stringify(frames));
+  assert.deepEqual(runs,['branch','two','three','missing','one','branch']);
 });
 
 test('model pickers share pending and recent catalogs across remounts, without caching failures', async t => {

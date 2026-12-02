@@ -106,6 +106,12 @@ pub(super) fn project_group(row: &mut Value, id: &str) {
                 if part["result_message"].is_u64() {
                     projection["result_message"] = part["result_message"].clone();
                 }
+                if part["call_message"].is_u64() {
+                    projection["call_message"] = part["call_message"].clone();
+                }
+                if part["origin"].is_object() {
+                    projection["origin"] = part["origin"].clone();
+                }
                 for key in [
                     "type",
                     "toolCallId",
@@ -176,6 +182,9 @@ impl Chat {
                 Some((
                     part["toolCallId"].as_str()?.to_owned(),
                     part["toolName"].as_str()?.to_owned(),
+                    part["call_message"]
+                        .as_u64()
+                        .and_then(|index| usize::try_from(index).ok()),
                 ))
             })
             .collect();
@@ -186,6 +195,9 @@ impl Chat {
         for row in snapshot["messages"].as_array_mut().into_iter().flatten() {
             let mut files = Vec::new();
             for part in row["parts"].as_array_mut().into_iter().flatten() {
+                if let Some(part) = part.as_object_mut() {
+                    part.remove("call_message");
+                }
                 if let Some(origin) = part["toolCallId"]
                     .as_str()
                     .and_then(|call| origins.get(call))

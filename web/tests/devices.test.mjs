@@ -9,12 +9,15 @@ import {chromium,expect} from '@playwright/test';
 // Compile the real SFCs in memory: no app server, generated assets or Rust fixture needed.
 export async function componentPage(name,props={},savedLanguage) {
   const root=fileURLToPath(new URL('../',import.meta.url));
-  const child=name==='ProfilePage'?'DeviceConnections':null;
+  const child={ProfilePage:'DeviceConnections',ChatDashboard:'ChatConversation'}[name];
   const result=await build({stdin:{contents:`import * as VueForTests from 'vue';import {createApp,h,reactive} from 'vue';import Component from './app/components/${name}.vue';${child?`import Child from './app/components/${child}.vue';`:''}window.VueForTests=VueForTests;window.props=reactive(${JSON.stringify(props)});window.app=createApp({render:()=>h(Component,window.props)});${child?`app.component('${child}',Child);`:''}`,resolveDir:root},bundle:true,write:false,format:'iife',plugins:[{
-    name:'vue-test',setup(builder){builder.onLoad({filter:/\.vue$/},async({path})=>{
+    name:'vue-test',setup(builder){
+      builder.onResolve({filter:/\.svg\?raw$/},({path,resolveDir})=>({path:fileURLToPath(new URL(path.slice(0,-4),`file://${resolveDir}/`)),namespace:'raw-svg'}));
+      builder.onLoad({filter:/.*/,namespace:'raw-svg'},async({path})=>({contents:await readFile(path,'utf8'),loader:'text'}));
+      builder.onLoad({filter:/\.vue$/},async({path})=>{
       const {descriptor}=parse(await readFile(path,'utf8'),{filename:path});
       const compiled=compileScript(descriptor,{id:path,inlineTemplate:true});
-      return {contents:`import {ref,shallowRef,reactive,computed,onMounted,onUnmounted,onBeforeUnmount,watch,toRef,useTemplateRef,nextTick} from 'vue';${compiled.content}`,loader:'ts'};
+      return {contents:`import {ref,shallowRef,reactive,computed,onMounted,onUnmounted,onBeforeUnmount,watch,watchEffect,toRef,useTemplateRef,nextTick} from 'vue';${compiled.content}`,loader:'ts'};
     })},
   }]});
   const browser=await chromium.launch({headless:true});

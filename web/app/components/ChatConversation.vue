@@ -10,7 +10,7 @@ import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { Slice } from '@tiptap/pm/model'
 import {useDocumentVisibility, useWindowFocus} from '@vueuse/core'
 
-const props = defineProps<{ conversation: Conversation; draftState: ConversationDraft; blocked: boolean;browserSidebar?:boolean;active?:boolean;initialSearch?:string;searchOpen?:boolean;start?:()=>Promise<Conversation|undefined> }>()
+const props = defineProps<{ conversation: Conversation; draftState: ConversationDraft; blocked: boolean;browserSidebar?:boolean;active?:boolean;initialSnapshot?:Snapshot;navigationRevision?:number;initialSearch?:string;searchOpen?:boolean;start?:()=>Promise<Conversation|undefined> }>()
 const home = computed(() => !!props.start)
 const homeView = !!props.start
 const tabBridge = createTabBridge(window)
@@ -97,7 +97,7 @@ let readRevision:string|undefined
 let markingRead=false
 let opening=true
 async function markRead() {
-  if(markingRead || !props.active || visibility.value!=='visible' || !snapshot.value || (!opening && !focused.value)) return
+  if(!mounted || markingRead || !props.active || visibility.value!=='visible' || !snapshot.value || (!opening && !focused.value)) return
   const revision=snapshot.value?.read_revision
   if(!revision || revision===readRevision) {
     opening=false
@@ -108,7 +108,7 @@ async function markRead() {
     await api(`sessions/${props.conversation.id}/read`,'POST',{revision})
     opening=false
     readRevision=revision
-    emit('read')
+    if(mounted) emit('read')
   } catch { /* Retry on the next snapshot or focus change. */ }
   finally {
     markingRead=false
@@ -192,6 +192,7 @@ function closeSearch() {search.value='';emit('close-search')}
 
 async function editMessage(message:ChatMessage,text:string) {
   if(locked.value || busy.value || snapshot.value?.queued.length || editingMessage.value) return
+  const navigation=props.navigationRevision
   editingMessage.value=message.id
   const key=`kodrik.edit.${message.id}`
   try {
@@ -202,7 +203,7 @@ async function editMessage(message:ChatMessage,text:string) {
     const index=message.id.split(':').at(-1)
     const branch=await api<{id:string}>(`sessions/${props.conversation.id}/messages/${index}/edit`,'POST',pendingEdit)
     sessionStorage.removeItem(key)
-    if(mounted) emit('navigate',branch.id)
+    if(mounted && props.active && navigation===props.navigationRevision) emit('navigate',branch.id)
   } catch(reason) {if(mounted) problem.value=messageOf(reason)}
   finally {editingMessage.value=null}
 }
@@ -242,7 +243,7 @@ function clearPending() {
   if(props.draftState.pendingFiles?.id===id) props.draftState.pendingFiles=undefined
 }
 
-function receive(view: Snapshot) {
+function receive(view: Snapshot, initial=false) {
   if (!mounted || view.session_id !== props.conversation.id) return
   connection.value = ''
   loading.value = false
@@ -268,7 +269,7 @@ function receive(view: Snapshot) {
     typeof view.phase === 'object' && view.phase?.Failed ? t("Агент не смог завершить ответ. История сохранена.") :
     typeof view.phase === 'object' && view.phase?.EnvironmentPaused ? t("Связь с устройством потеряна. История сохранена; для продолжения отправьте новое сообщение.") :
     typeof view.phase === 'object' && view.phase?.Parked ? t("Запуск приостановлен после повторных сбоев.") : ''
-  if ((lastBusy && !view.busy) || titleChanged) emit('saved')
+  if (!initial && ((lastBusy && !view.busy) || titleChanged)) emit('saved')
   lastBusy = view.busy
 }
 
@@ -667,6 +668,10 @@ watch([compacting,()=>snapshot.value?.compaction?.progress?.started_at],([active
   if(active && snapshot.value?.compaction?.progress) compactionTimer=setInterval(()=>{compactionNow.value=Date.now()},1000)
 },{immediate:true})
 onBeforeUnmount(()=>clearInterval(compactionTimer))
+
+// Apply the seed before the first render, with the same revision watermark as
+// live snapshots. The observer still subscribes to catch changes after the GET.
+if(props.initialSnapshot) receive(props.initialSnapshot,true)
 </script>
 
 <template>

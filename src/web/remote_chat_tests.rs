@@ -1468,6 +1468,39 @@ async fn historical_remote_origins_cover_older_pages_after_new_run() {
             .unwrap()
             .contains("data:image")
     );
+
+    let branch_id = SessionId::new(uuid::Uuid::new_v4().to_string());
+    let fork = session
+        .messages()
+        .iter()
+        .position(|message| matches!(message, Message::User(user) if user.content == "turn 1"))
+        .unwrap();
+    let branch = session.fork_before(branch_id.clone(), fork).unwrap();
+    chat.sessions.save(&branch).await.unwrap();
+    let parent = id.as_str().to_owned();
+    let branch_key = branch_id.as_str().to_owned();
+    chat.sessions
+        .with_connection(move |db| {
+            db.execute(
+                "INSERT INTO web_chat_branches VALUES (?1,?2,?2,?3)",
+                rusqlite::params![branch_key, parent, fork as i64],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let projected = chat.remote_snapshot(&branch_id).await.unwrap();
+    let tool = projected
+        .messages
+        .iter()
+        .find_map(|row| {
+            row["parts"]
+                .as_array()?
+                .iter()
+                .find(|part| part["toolCallId"] == "image-0")
+        })
+        .unwrap();
+    assert_eq!(tool["origin"], expected);
 }
 
 #[tokio::test]

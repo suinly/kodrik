@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {createReusableTemplate, useDocumentVisibility, useIntervalFn, useMediaQuery} from '@vueuse/core'
 import {locale, t} from '../utils/i18n'
-import { api, base, checkedFetch, endpoint, login, messageOf, type Conversation, type ConversationDraft, type PublishedPage } from '../utils/api'
+import { api, base, checkedFetch, endpoint, login, messageOf, type Conversation, type ConversationDraft, type PublishedPage, type Snapshot } from '../utils/api'
 import {conversationTitle,shortConversationTitle,conversationRows,conversationPageSize} from '../utils/chat-presentation'
 import {useWebhooks} from '../utils/webhooks'
 import {useWakeups, wakeupStatus} from '../utils/wakeups'
@@ -15,6 +15,7 @@ const sessions = ref<Conversation[]>([])
 const selected = ref<Conversation | null>(null)
 const homeConversation: Conversation = {id:'new',title:'',busy:false,unread:false,unread_session_id:null,updated_at:null}
 const conversationKey = ref(0)
+const conversationSeed = shallowRef<Snapshot>()
 const initializing = ref(true)
 const activity=ref<ChatActivity>({busy:false,unread:false})
 const faviconFrame=ref(0)
@@ -68,11 +69,14 @@ function canLeaveSettings() {
 // Avoid mounting the usage page before its initial location is restored.
 const restoring = ref(section.value==='users')
 const locationError = ref(false)
-let navigationRevision=0
+const navigationRevision=ref(0)
+let openingConversation:AbortController|undefined
+const selectionFailure=shallowRef<{message:string;retry:()=>void}>()
 const webhookTab = ref(new URLSearchParams(window.location.search).get('view')==='events'?'events':'hooks')
 const showEvents = computed(()=>section.value==='webhooks' && webhookTab.value==='events')
 const viewingConversation = computed(()=>section.value==='chat' || showEvents.value && !!selected.value?.webhook)
-const pushConversation = computed(()=>viewingConversation.value && !restoring.value && !locationError.value ? selected.value?.id ?? null : null)
+const conversationVisible = computed(()=>viewingConversation.value && !restoring.value && !locationError.value)
+const pushConversation = computed(()=>conversationVisible.value ? selected.value?.id ?? null : null)
 const reportPushPresence = () => { refreshPushPermission(); void updatePushPresence(pushConversation.value) }
 const reportWindowPresence = () => {
   reportPushPresence()
@@ -198,7 +202,7 @@ watch([search,showEvents,unreadOnly],()=>{
   sessions.value=[];nextOffset=0;hasMore.value=false
   searchTimer=setTimeout(()=>{void loadSessions(true)},200)
 })
-onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);listRevision++;navigationRevision++})
+onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);listRevision++;beginNavigation()})
 const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))
 const chatUrl = new URL('app/chat', base).pathname
 const browserSidebar = new URLSearchParams(window.location.search).get('browser_sidebar')==='1'
@@ -212,8 +216,37 @@ function notifySidebarLocation(url:URL) {
   }
 }
 
+function beginNavigation() {
+  openingConversation?.abort()
+  openingConversation=undefined
+  selectionFailure.value=undefined
+  return ++navigationRevision.value
+}
+
+function replaceConversation(conversation:Conversation|null, seed?:Snapshot) {
+  if(selected.value?.id!==conversation?.id) {
+    conversationSeed.value=seed
+    conversationKey.value++
+  }
+  selected.value=conversation && seed ? {
+    ...conversation,busy:seed.busy,title:seed.title || conversation.title,
+    title_default:seed.title_default ?? conversation.title_default,
+    title_pending:seed.title_pending ?? conversation.title_pending,
+  } : conversation
+}
+
+async function loadConversationSeed(id:string,signal:AbortSignal):Promise<Snapshot> {
+  const response=await checkedFetch(endpoint(`sessions/${encodeURIComponent(id)}/run`),{signal,cache:'no-store'})
+  const view:Snapshot=await response.json()
+  if(view?.type!=='snapshot' || view.session_id!==id || !Number.isSafeInteger(view.revision) || view.revision<0 ||
+    !Array.isArray(view.messages) || !Array.isArray(view.queued) || !view.live) {
+    throw new Error(t('Не удалось подключиться к серверу.'))
+  }
+  return view
+}
+
 function writeLocation(push=false) {
-  navigationRevision++;restoring.value=false;locationError.value=false;error.value=''
+  beginNavigation();restoring.value=false;locationError.value=false;error.value=''
   const event=showEvents.value && selected.value?.webhook ? selected.value : null
   const id=event?.id ?? (section.value==='users'?usersAccount.value:section.value==='wakeups'?wakeups.selected:section.value==='chat'?selected.value?.id:section.value==='pages'?selectedPage.value?.slug:section.value==='webhooks' && !showEvents.value?webhooks.selected:null)
   const url=new URL(window.location.href)
@@ -229,27 +262,32 @@ function writeLocation(push=false) {
 
 async function restoreLocation() {
   if(!canLeaveSettings()) {writeLocation();return}
-  const revision=++navigationRevision
+  const revision=beginNavigation()
   const target=readLocation()
-  restoring.value=true;locationError.value=false;error.value='';menu.value=false;focusAfterMenu=false
-  section.value=target.section
+  const keepConversation=target.section==='chat' && !!selected.value && conversationVisible.value
+  const request=target.section==='chat' ? openingConversation=new AbortController() : undefined
+  restoring.value=!keepConversation;locationError.value=false;error.value='';menu.value=false;focusAfterMenu=false
+  if(!keepConversation) section.value=target.section
   usersAccount.value=target.section==='users'?target.id:null
   try {
     if(target.section==='chat') {
-      const previous=selected.value?.id
-      if(previous!==target.id) {selected.value=null;conversationKey.value++;conversationSearchOpen.value=false;conversationSearch.value=''}
-      const conversation=target.id ? sessions.value.find(item=>item.id===target.id) ?? await api<Conversation>(`sessions/${encodeURIComponent(target.id)}`) : null
-      if(revision!==navigationRevision) return
-      if(selected.value?.id!==conversation?.id) conversationKey.value++
-      selected.value=conversation
-      if(conversation?.webhook) {section.value='webhooks';webhookTab.value='events'}
+      const id=target.id
+      const signal=request!.signal
+      const conversation=id ? sessions.value.find(item=>item.id===id) ?? await loadConversation(id,signal) : null
+      if(revision!==navigationRevision.value) return
+      const seed=id && keepConversation && selected.value?.id!==id ? await loadConversationSeed(id,signal) : undefined
+      if(revision!==navigationRevision.value) return
+      if(selected.value?.id!==conversation?.id) {conversationSearchOpen.value=false;conversationSearch.value=''}
+      replaceConversation(conversation,seed)
+      section.value=conversation?.webhook?'webhooks':'chat'
+      if(conversation?.webhook) webhookTab.value='events'
       if(conversation) rememberBranch(conversation)
     } else if(target.section==='pages') {
       selectedPage.value=null
       if(target.id) {
         const response=await checkedFetch(new URL('api/pages',base))
         const pages:PublishedPage[]=await response.json()
-        if(revision!==navigationRevision) return
+        if(revision!==navigationRevision.value) return
         const page=pages.find(page=>page.slug===target.id)
         if(!page) throw new Error(t('Страница удалена или не найдена.'))
         selectedPage.value=page;pageRevision.value++
@@ -261,7 +299,7 @@ async function restoreLocation() {
       webhookTab.value=!target.id && new URLSearchParams(window.location.search).get('view')==='events'?'events':'hooks'
       webhooks.clear()
       await webhooks.load()
-      if(revision!==navigationRevision) return
+      if(revision!==navigationRevision.value) return
       if(webhooks.error) throw new Error(webhooks.error)
       if(!webhooks.allowed) throw new Error(t('Вебхуки доступны только владельцу.'))
       if(target.id) {
@@ -271,13 +309,18 @@ async function restoreLocation() {
       }
     }
   } catch(reason) {
-    if(revision===navigationRevision) {
-      locationError.value=true;error.value=messageOf(reason)
-      if(target.section==='chat') {selected.value=null;conversationKey.value++}
+    if(revision===navigationRevision.value) {
+      if(keepConversation && selected.value) {
+        selectionFailure.value={message:messageOf(reason),retry:()=>void restoreLocation()}
+      } else {
+        locationError.value=true;error.value=messageOf(reason)
+        if(target.section==='chat') {section.value='chat';replaceConversation(null)}
+      }
     }
   } finally {
     await nextTick()
-    if(revision===navigationRevision) {
+    if(revision===navigationRevision.value) {
+      if(openingConversation===request) openingConversation=undefined
       restoring.value=false
       if(!locationError.value) notifySidebarLocation(new URL(window.location.href))
     }
@@ -289,7 +332,10 @@ watch(()=>wakeups.selected,()=>{
 watch(()=>webhooks.selected,()=>{
   if(section.value==='webhooks' && !showEvents.value && !restoring.value) writeLocation()
 },{flush:'post'})
-watch(webhookTab,()=>{if(section.value==='webhooks' && !restoring.value) writeLocation()})
+function chooseWebhookTab(value:'hooks'|'events') {
+  webhookTab.value=value
+  writeLocation()
+}
 
 function draftFor(id:string):ConversationDraft {
   if(!drafts[id]) {
@@ -306,17 +352,19 @@ function draftFor(id:string):ConversationDraft {
 }
 
 async function refresh() {
+  const revision=navigationRevision.value
   try {
     if(!await loadSessions(true)) return
-    if(section.value==='chat') error.value = ''
+    if(revision!==navigationRevision.value) return
+    if(section.value==='chat' && !locationError.value) error.value = ''
     if(selected.value) {
       const current=selected.value
       const item=sessions.value.find(item=>(item.root_id ?? item.id)===(current.root_id ?? current.id)) ?? await api<Conversation>(`sessions/${current.id}`)
-      if(selected.value?.id===current.id) selected.value={...current,...item,id:current.id}
-    } else if(section.value==='chat' && readLocation().id && !creating.value) {
+      if(revision===navigationRevision.value && selected.value?.id===current.id) selected.value={...current,...item,id:current.id}
+    } else if(section.value==='chat' && readLocation().id && !creating.value && !openingConversation && !locationError.value) {
       await restoreLocation()
     }
-  } catch (reason) { error.value = messageOf(reason) }
+  } catch (reason) {if(revision===navigationRevision.value) error.value = messageOf(reason)}
 }
 
 function refreshSidebar() {
@@ -354,22 +402,46 @@ async function markAllRead() {
 }
 
 async function openWebhookConversation(id:string) {
-  const revision=navigationRevision
-  try {
-    const conversation=await api<Conversation>(`sessions/${id}`)
-    if(revision!==navigationRevision) return
-    select(conversation);await refresh()
-  } catch(reason) {if(revision===navigationRevision) error.value=messageOf(reason)}
+  if(await select(id)) await refresh()
+}
+
+async function loadConversation(id:string, signal:AbortSignal):Promise<Conversation> {
+  const response=await checkedFetch(endpoint(`sessions/${encodeURIComponent(id)}`),{signal})
+  return response.json()
 }
 
 function rememberBranch(conversation:Conversation) {
-  const revision=navigationRevision
-  if(!conversation.subagent) api(`sessions/${encodeURIComponent(conversation.id)}/select`,'POST').catch(reason=>{if(revision===navigationRevision) error.value=messageOf(reason)})
+  const revision=navigationRevision.value
+  if(!conversation.subagent) api(`sessions/${encodeURIComponent(conversation.id)}/select`,'POST').catch(reason=>{if(revision===navigationRevision.value) error.value=messageOf(reason)})
 }
 
-function select(conversation: Conversation, preserveView = false) {
+async function select(target:Conversation|string) {
   if(!canLeaveSettings()) return
-  if(!preserveView && selected.value?.id !== conversation.id) conversationKey.value++
+  const revision=beginNavigation()
+  const request=openingConversation=new AbortController()
+  const query=search.value.trim()
+  const interruptedRestore=restoring.value
+  const previousId=selected.value?.id
+  // Leave the displayed component (including its operations and draft) on the
+  // old session until the target's authorized snapshot can replace it in one render.
+  try {
+    const conversation=typeof target==='string' ? await loadConversation(target,request.signal) : target
+    if(revision!==navigationRevision.value) return
+    const seed=selected.value?.id!==conversation.id ? await loadConversationSeed(conversation.id,request.signal) : undefined
+    if(revision!==navigationRevision.value) return
+    commitSelection(conversation,seed,false,query)
+    return true
+  } catch(reason) {
+    if(revision===navigationRevision.value) {
+      if(interruptedRestore || previousId!==selected.value?.id || readLocation().section==='chat' && readLocation().id!==(selected.value?.id ?? null)) writeLocation()
+      selectionFailure.value={message:messageOf(reason),retry:()=>void select(target)}
+    }
+  } finally {
+    if(openingConversation===request) openingConversation=undefined
+  }
+}
+
+function commitSelection(conversation:Conversation, seed?:Snapshot, preserveView=false, query='') {
   section.value = conversation.webhook ? 'webhooks' : 'chat'
   if(conversation.webhook) webhookTab.value='events'
   focusAfterMenu=menu.value
@@ -379,9 +451,10 @@ function select(conversation: Conversation, preserveView = false) {
     const ids=JSON.parse(sessionStorage.getItem(key)||'[]')
     sessionStorage.setItem(key,JSON.stringify([...new Set([...ids,conversation.id])]))
   } catch {}
-  selected.value = conversation
+  if(preserveView) selected.value=conversation // The home composer is submitting on this same instance.
+  else replaceConversation(conversation,seed)
   writeLocation()
-  conversationSearch.value=conversation.snippet ? search.value.trim() : ''
+  conversationSearch.value=conversation.snippet ? query : ''
   conversationSearchOpen.value=!!conversationSearch.value
   menu.value = false
   if(!focusAfterMenu) void nextTick(()=>conversationView.value?.focusInput())
@@ -500,7 +573,7 @@ function followUser(event:MouseEvent,account:string|null) {
 function openSection(next:Section) {
   if(next==='users') {openUsers(null);return}
   if(next===section.value || !canLeaveSettings()) return
-  if(next==='chat' && selected.value?.webhook) {selected.value=null;conversationKey.value++}
+  if(next==='chat' && selected.value?.webhook) replaceConversation(null)
   section.value=next
   writeLocation()
   focusAfterMenu=false
@@ -542,8 +615,7 @@ async function saveManagement() {
     if(management.value==='delete') {
       const root=session.root_id ?? session.id
       if((selected.value?.root_id ?? selected.value?.id)===root) {
-        selected.value=null
-        conversationKey.value++
+        replaceConversation(null)
         writeLocation()
       }
       try {
@@ -560,16 +632,14 @@ async function saveManagement() {
   finally {saving.value=false}
 }
 
-function openVersion(id:string) {
+async function openVersion(id:string) {
   if(!selected.value) return
-  select({...selected.value,id,snippet:null,match_message:null})
-  refresh()
+  if(await select({...selected.value,id,snippet:null,match_message:null})) await refresh()
 }
 function removed() {
-  selected.value=null
-  conversationKey.value++
-  writeLocation()
-  refresh()
+  replaceConversation(null)
+  // A 404 from an old observer must not cancel a newer open intent.
+  if(!openingConversation) {writeLocation();void refresh()}
 }
 
 function newDraft() {
@@ -577,6 +647,7 @@ function newDraft() {
   if(creating.value) return
   section.value='chat'
   selected.value=null
+  conversationSeed.value=undefined
   conversationKey.value++
   conversationSearch.value=''
   conversationSearchOpen.value=false
@@ -590,19 +661,19 @@ function newDraft() {
 
 async function create(fromHome = false) {
   if (creating.value) return
-  const revision=navigationRevision
+  const revision=navigationRevision.value
   creating.value = true
   try {
     const conversation = await api<Conversation>('sessions', 'POST')
-    if(revision!==navigationRevision) return
+    if(revision!==navigationRevision.value) return
     if(fromHome) {
       drafts[conversation.id] = draftFor('new')
       delete drafts.new
     }
-    select(conversation, fromHome)
+    commitSelection(conversation,undefined,fromHome)
     await refresh()
     return conversation
-  } catch (reason) {if(revision===navigationRevision) error.value=messageOf(reason)}
+  } catch (reason) {if(revision===navigationRevision.value) error.value=messageOf(reason)}
   finally { creating.value = false }
 }
 
@@ -719,7 +790,7 @@ onMounted(() => {
             <UButton icon="i-lucide-check-check" :aria-label="t('Пометить всё прочитанным')" :title="t('Пометить всё прочитанным')" color="neutral" variant="ghost" size="sm" class="sidebar-action shrink-0 max-lg:size-[44px]" :loading="markingRead" :disabled="!(showEvents?activity.unread_events:activity.unread_chats) && !sessions.some(session=>session.unread)" @click="markAllRead" />
           </template>
           <template v-if="showEvents" #title>
-            <UTabs v-model="webhookTab" :items="webhookViews" :content="false" color="neutral" size="sm"
+            <UTabs :model-value="webhookTab" @update:model-value="value=>chooseWebhookTab(value==='events'?'events':'hooks')" :items="webhookViews" :content="false" color="neutral" size="sm"
               :ui="{list:'p-0.5',trigger:'h-7 flex-1 px-2 py-0',indicator:'inset-y-0.5'}" class="w-full" />
           </template>
           <UButton v-if="!showEvents" :label="t('Новый диалог')" icon="i-lucide-plus" :color="readingRoom?'primary':'neutral'" :variant="readingRoom?'solid':'soft'" size="lg" block class="reading-new" :loading="creating" @click="newDraft()" />
@@ -727,7 +798,7 @@ onMounted(() => {
       <SidebarSearch v-else-if="section==='wakeups'" v-model="wakeupSearch" :title="sectionTitle" :label="t('Поиск пробуждений')" :placeholder="t('Поиск пробуждений…')" />
       <SidebarSearch v-else-if="section==='webhooks' && webhooks.allowed" v-model="webhookSearch" :title="sectionTitle" :label="t('Поиск вебхуков')" :placeholder="t('Поиск вебхуков…')">
           <template #title>
-            <UTabs v-model="webhookTab" :items="webhookViews" :content="false" color="neutral" size="sm"
+            <UTabs :model-value="webhookTab" @update:model-value="value=>chooseWebhookTab(value==='events'?'events':'hooks')" :items="webhookViews" :content="false" color="neutral" size="sm"
               :ui="{list:'p-0.5',trigger:'h-7 flex-1 px-2 py-0',indicator:'inset-y-0.5'}" class="w-full" />
           </template>
           <UButton :label="t('Создать вебхук')" icon="i-lucide-plus" color="primary" size="lg" block class="workspace-action justify-start" :disabled="webhooks.saving" @click="chooseWebhook()" />
@@ -873,6 +944,11 @@ onMounted(() => {
       </template>
       <template #body>
         <p v-if="restoring" role="status" class="p-4 text-sm text-muted">{{ t('Открываю ссылку…') }}</p>
+        <div v-if="selectionFailure" class="m-4 space-y-1">
+          <p role="alert" class="text-sm text-error break-words">{{ selectionFailure.message }}</p>
+          <UButton :label="t('Повторить')" color="neutral" variant="link" size="sm" @click="selectionFailure.retry()" />
+          <UButton :label="t('Войти')" :to="login()" external color="neutral" variant="link" size="sm" />
+        </div>
         <div v-if="error" class="m-4 space-y-1">
           <p role="alert" class="text-sm text-error break-words">{{ t(error) }}</p>
           <div class="flex flex-wrap gap-2">
@@ -913,7 +989,7 @@ onMounted(() => {
           <p v-else-if="checkingOwner" role="status" class="p-4 text-sm text-muted">{{ t('Загрузка статистики…') }}</p>
           <p v-else role="alert" class="p-4 text-sm text-error">{{ t('Пользователи доступны только владельцу.') }}</p>
         </div>
-        <ChatConversation v-if="selected || !initializing" v-show="viewingConversation && !restoring && !locationError" ref="conversationView" :key="conversationKey" :browser-sidebar="browserSidebar" :conversation="selected ?? homeConversation" :draft-state="draftFor(selected?.id ?? 'new')" :start="selected ? undefined : () => create(true)" :active="viewingConversation && !restoring && !locationError" :blocked="creating" :initial-search="conversationSearch" :search-open="conversationSearchOpen" @close-search="conversationSearchOpen=false;conversationSearch=''" @read="refreshAfterConversationChange" @saved="refreshAfterConversationChange" @navigate="openVersion" @removed="removed" @new="newDraft" />
+        <ChatConversation v-if="selected || !initializing" v-show="conversationVisible" ref="conversationView" :key="conversationKey" :browser-sidebar="browserSidebar" :conversation="selected ?? homeConversation" :draft-state="draftFor(selected?.id ?? 'new')" :start="selected ? undefined : () => create(true)" :active="conversationVisible" :blocked="creating" :initial-snapshot="conversationSeed" :navigation-revision="navigationRevision" :initial-search="conversationSearch" :search-open="conversationSearchOpen" @close-search="conversationSearchOpen=false;conversationSearch=''" @read="refreshAfterConversationChange" @saved="refreshAfterConversationChange" @navigate="openVersion" @removed="removed" @new="newDraft" />
       </template>
     </UDashboardPanel>
   </UDashboardGroup>

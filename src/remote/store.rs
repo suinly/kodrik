@@ -325,15 +325,22 @@ impl SqliteSessionStore {
     pub(crate) async fn remote_history_origins(
         &self,
         session: &SessionId,
-        calls: Vec<(String, String)>,
+        calls: Vec<(String, String, Option<usize>)>,
     ) -> anyhow::Result<std::collections::HashMap<String, serde_json::Value>> {
+        use crate::agent::session::branches::{anchor, read_branches};
+        if calls.is_empty() {
+            return Ok(Default::default());
+        }
         let session = session.as_str().to_owned();
         self.with_connection(move |db| {
             let mut origins = std::collections::HashMap::new();
             let mut query = db.prepare(REMOTE_HISTORY_ORIGINS_SQL)?;
+            let branches = read_branches(db)?;
             // Bound the query to displayed call IDs, not the latest run or receipt window.
-            for (call, name) in calls {
-                for row in query.query_map(params![session,call], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)))? {
+            for (call, name, index) in calls {
+                // The edited turn is replaced; only a strict prefix belongs to the parent.
+                let source = index.map_or_else(|| session.clone(), |index| anchor(session.clone(), index.saturating_add(1), &branches));
+                for row in query.query_map(params![source,call], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)))? {
                     let (connection,generation,payload,manifest) = row?;
                     let key = EnvironmentKey { connection_id: connection.parse()?, generation: generation.parse()? };
                     let receipt: OperationReceipt = serde_json::from_slice(&payload)?;

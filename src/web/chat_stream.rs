@@ -75,7 +75,7 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
             }
             Message::ToolCall(call) => parts
                 .push(json!({"type":"dynamic-tool", "toolCallId":call.call_id,
-                "toolName":call.name, "input":call.arguments, "state":"input-available"})),
+                "toolName":call.name, "input":call.arguments, "state":"input-available", "call_message":index})),
             Message::ToolResult(result) => {
                 if let Some(part) = parts.iter_mut().find(|p| p["toolCallId"] == result.call_id) {
                     part["result_message"] = json!(index);
