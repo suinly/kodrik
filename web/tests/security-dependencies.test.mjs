@@ -40,10 +40,9 @@ test('deepmerge rejects prototype keys in targets, sources, and nested values', 
 });
 
 test('minimatch bounds globstar preprocessing', () => {
-  const matcher = new Minimatch(Array(12).fill('**/../a/b').join('/'), {
+  assert.throws(() => new Minimatch(Array(12).fill('**/../a/b').join('/'), {
     optimizationLevel: 2, braceExpandMax: 64,
-  });
-  assert.equal(matcher.set.length, 64);
+  }), { name: 'RangeError', message: /too many patterns/ });
   assert.equal(new Minimatch('**/*.txt').match('nested/example.txt'), true);
 });
 
