@@ -1,15 +1,35 @@
 <script setup lang="ts">
-import {t} from '../utils/i18n'
+import {language,locale,t} from '../utils/i18n'
 import {type ChatMessage, type EnvironmentStatus} from '../utils/api'
-import {groupMessageParts,formatMessageTime,handoffNotice} from '../utils/chat-presentation'
+import {groupMessageParts,formatMessageTime,handoffNotice,type ToolPart} from '../utils/chat-presentation'
 const props=defineProps<{ message: ChatMessage; environment?:EnvironmentStatus|null; actions?:boolean;superseded?:Set<string>;status?:string;editable?:boolean;saving?:boolean;searchSelected?:boolean }>()
 const emit=defineEmits<{prompt:[text:string];edit:[text:string];version:[id:string]}>()
-const blocks=computed(()=>groupMessageParts(props.message.parts))
+const blocks=computed(()=>{
+  const {id,role,parts}=props.message
+  const separator=id.lastIndexOf(':')
+  const session=role==='assistant' && separator>0 ? id.slice(0,separator) : null
+  return groupMessageParts(parts).map(block=>block.kind==='content' ? block : {
+    ...block,wakeups:session ? block.tools.flatMap(tool=>scheduledWakeup(tool,session) ?? []) : [],
+  })
+})
+const wakeupDateFormat=computed(()=>new Intl.DateTimeFormat(locale.value,{dateStyle:'short',timeStyle:'short'}))
 const handoff=computed(()=>handoffNotice(props.message))
 const editing=ref(false)
 const text=ref('')
 const hasActions=computed(()=>props.message.role==='user' && !editing.value && (props.editable || (props.message.versions?.length ?? 0)>1))
 const searchRing=computed(()=>props.searchSelected?'rounded-lg ring-2 ring-primary ring-offset-4 ring-offset-default':undefined)
+function isRecord(value:unknown):value is Record<string,unknown> {
+  return value!==null && typeof value==='object' && !Array.isArray(value)
+}
+function scheduledWakeup(tool:ToolPart,session:string) {
+  if(tool.toolName!=='wakeups' || tool.state!=='output-available' || !isRecord(tool.input) || tool.input.action!=='create'
+    || !isRecord(tool.output) || !isRecord(tool.output.wakeup)) return null
+  // History may be inherited by a fork; only show the event in its source session.
+  const {id,text,due_at,source_session}=tool.output.wakeup
+  if(source_session!==session || typeof id!=='string' || !id.trim() || typeof text!=='string' || !text.trim()
+    || typeof due_at!=='string' || !Number.isFinite(Date.parse(due_at))) return null
+  return {callId:tool.toolCallId,text,due_at}
+}
 function beginEdit() {
   text.value=props.message.parts.filter(part=>part.type==='text').map(part=>part.text).join('\n')
   try {
@@ -50,6 +70,16 @@ function beginEdit() {
           </template>
           <template v-else>
             <ChatToolSteps :tools="block.tools" :environment="environment" />
+            <div v-for="wakeup in block.wakeups" :key="wakeup.callId" class="flex min-w-0 items-start gap-2 rounded-lg border border-default px-3 py-2 text-sm">
+              <UIcon name="i-lucide-alarm-clock" class="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
+              <div class="min-w-0">
+                <p class="text-xs text-muted">
+                  {{ language==='ru' ? 'Пробуждение запланировано' : 'Wakeup scheduled' }} ·
+                  <time :datetime="wakeup.due_at">{{ wakeupDateFormat.format(new Date(wakeup.due_at)) }}</time>
+                </p>
+                <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ wakeup.text }}</p>
+              </div>
+            </div>
             <template v-for="tool in block.tools" :key="tool.toolCallId">
               <template v-if="tool.toolName==='show_ui' && tool.state==='output-available'">
                 <UCollapsible v-if="superseded?.has(tool.toolCallId)" class="space-y-3">

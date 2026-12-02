@@ -85,3 +85,48 @@ test('read-only wakeup card escapes errors, links only source, renders messages 
     assert.equal(await page.getByRole('button').count(),1);
   } finally {await browser.close()}
 });
+
+test('chat shows a literal scheduling event outside closed tool steps only in the source session',async()=>{
+  const task='**Check build**\n<b>Do not render as HTML</b>';
+  const wakeup={id:'one',text:task,due_at:item.due_at,source_session:'web:source',status:'completed'};
+  const tool={type:'dynamic-tool',toolName:'wakeups',toolCallId:'create',state:'output-available',input:{action:'create'},output:{wakeup}};
+  const message={id:'web:source:12',role:'assistant',parts:[tool]};
+  const {page,browser,mount}=await componentPage('ChatItem',{message},'en');
+  try {
+    await page.addScriptTag({content:`
+      app.component('UChatMessage',{setup:(_,ctx)=>()=>h('article',ctx.slots.content?.())});
+      app.component('UIcon',{render:()=>null});
+      app.component('ChatToolSteps',{props:['tools'],setup:p=>()=>h('details',[h('summary','Tool steps'),h('pre',JSON.stringify(p.tools[0].output))])});
+    `});
+    await mount();
+    const event=page.getByText('Wakeup scheduled',{exact:false});
+    const time=page.locator('article time');
+    await expect(event).toBeVisible();
+    await expect(time).toHaveAttribute('datetime',wakeup.due_at);
+    const formatted=await page.evaluate(due=>new Intl.DateTimeFormat('en-US',{dateStyle:'short',timeStyle:'short'}).format(new Date(due)),wakeup.due_at);
+    await expect(time).toHaveText(formatted);
+    const description=page.getByText(task,{exact:true});
+    await expect(description).toBeVisible();
+    assert.equal(await description.textContent(),task);
+    await expect(page.locator('article b')).toHaveCount(0);
+    await expect(page.locator('details pre')).toBeHidden();
+    await page.getByText('Tool steps',{exact:true}).click();
+    await expect(page.locator('details pre')).toHaveText(JSON.stringify(tool.output));
+
+    const rejected=[
+      {...message,id:'web:fork:12'},
+      {...message,id:'web:source'},
+      ...[
+        {toolName:'reminders'},{state:'output-error'},{state:'input-available'},
+        {input:{action:'list'}},{input:{action:'cancel'}},{input:{action:'reschedule'}},{input:'create'},
+        {output:null},{output:{wakeups:[wakeup]}},
+        ...[{id:123},{text:{task}},{due_at:42},{due_at:'not a date'},{source_session:null}]
+          .map(fields=>({output:{wakeup:{...wakeup,...fields}}})),
+      ].map(fields=>({...message,parts:[{...tool,...fields}]})),
+    ];
+    for (const other of rejected) {
+      await page.evaluate(value=>{props.message=value},other);
+      await expect(time).toHaveCount(0);
+    }
+  } finally {await browser.close()}
+});
