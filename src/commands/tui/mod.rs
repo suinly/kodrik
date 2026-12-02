@@ -15,6 +15,7 @@ mod session_picker;
 mod skill_picker;
 #[cfg(all(test, unix))]
 mod startup_tests;
+mod stats;
 mod terminal;
 mod transcript;
 mod ui;
@@ -433,6 +434,22 @@ async fn run_session_inner(
                             }
                             if input == "/sessions" {
                                 app.start_session_picker();
+                                redraw = true;
+                                continue;
+                            }
+                            if input == "/stats" {
+                                let report = match runner.load_session(session_id.clone()).await {
+                                    Ok(session) => stats::report(
+                                        app.language,
+                                        Some(&session.token_usage()),
+                                        session.input_tokens,
+                                        runner.context_window_tokens(&session).map(u64::from),
+                                        runner.context_compaction_threshold(),
+                                    ),
+                                    Err(error) => format!("{}: {error:#}", app.language.pick("Could not load token usage", "Не удалось загрузить статистику токенов")),
+                                };
+                                app.stats_report = Some(report);
+                                app.scroll = 0;
                                 redraw = true;
                                 continue;
                             }
@@ -1237,6 +1254,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     }
     if source_changed {
         app.waiting_messages.clear();
+        app.stats_report = None;
         app.compacting = false;
         app.compaction_progress = None;
     }

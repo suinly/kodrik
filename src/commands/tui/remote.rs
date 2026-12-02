@@ -811,6 +811,22 @@ impl Remote {
                 app.start_session_picker();
             }
             "/new" => self.select(app, ChatCommand::New).await?,
+            "/stats" => {
+                let run = self
+                    .snapshot
+                    .run
+                    .as_ref()
+                    .unwrap_or(&serde_json::Value::Null);
+                let usage = serde_json::from_value(run["token_usage"].clone()).ok();
+                app.stats_report = Some(super::stats::report(
+                    app.language,
+                    usage.as_ref(),
+                    run["context_tokens"].as_u64(),
+                    run["context_limit"].as_u64(),
+                    run["context_compaction_threshold"].as_u64(),
+                ));
+                app.scroll = 0;
+            }
             "/detach" => {
                 self.detach().await?;
                 app.remote_connection = Some("detached");

@@ -21,6 +21,7 @@ pub struct App {
     pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
+    pub(super) stats_report: Option<String>,
     pub compacting: bool,
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
     pub input: String,
@@ -159,6 +160,11 @@ impl App {
                 "/models",
                 self.language
                     .pick("Choose session model", "Выбрать модель сеанса"),
+            ),
+            (
+                "/stats",
+                self.language
+                    .pick("Show session token usage", "Показать статистику токенов"),
             ),
             (
                 "/language",
@@ -725,7 +731,8 @@ impl App {
                                 | "/older"
                                 | "/retry"
                         )
-                    ) || super::approvals::is_command(self.input.trim()))
+                    ) || self.input.trim() == "/stats"
+                        || super::approvals::is_command(self.input.trim()))
                 {
                     self.set_copy_notice(
                         self.language
@@ -765,7 +772,7 @@ impl App {
                 if matches!(command, "/approve" | "/deny") {
                     return Some("/approvals".into());
                 }
-                if matches!(command, "/new" | "/sessions" | "/skills")
+                if matches!(command, "/new" | "/sessions" | "/skills" | "/stats")
                     || (self.remote_environment.is_some()
                         && matches!(
                             command.split_whitespace().next(),
@@ -1249,6 +1256,8 @@ mod tests {
         for (input, expected) in [
             ("/n", "/new"),
             ("/ses", "/sessions"),
+            ("/sta", "/stats"),
+            ("/stats", "/stats"),
             ("/aud", "/audit"),
             ("/approvals", "/approvals"),
             ("/approve", "/approvals"),
@@ -1385,7 +1394,7 @@ mod tests {
     fn sessions_command_and_picker_navigation() {
         let mut app = App::default();
         app.insert_input("/");
-        assert_eq!(app.command_suggestions().len(), 9);
+        assert_eq!(app.command_suggestions().len(), 10);
         key(&mut app, KeyCode::Down);
         assert_eq!(app.command_suggestion().unwrap().0, "/sessions");
         key(&mut app, KeyCode::Up);
@@ -1400,6 +1409,7 @@ mod tests {
             app.command_suggestions(),
             vec![
                 ("/sessions", "Select a session"),
+                ("/stats", "Show session token usage"),
                 ("/skills", "Select local skills")
             ]
         );

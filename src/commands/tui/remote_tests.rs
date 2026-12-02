@@ -9,7 +9,7 @@ fn snapshot() -> RemoteChatSnapshot {
             {"id":"server-session:0","role":"user","version":0,"versions":["server-session","branch"],"parts":[{"type":"text","text":"server question"}]},
             {"id":"server-session:1","role":"assistant","parts":[{"type":"dynamic-tool","toolCallId":"tool","toolName":"read_file","state":"output-available","input":{"path":"file"},"output":{"text":"contents"}},{"type":"text","text":"server answer"}]}
         ],"previous_cursor":null,"versions":null,"environment":null,
-        "run":{"busy":true,"model":"server-test-model","phase":"NeedModel","command_audit_mode":"review","command_approvals":[],"live":{"current":{"status":"Active","text":"partial reply"}}}
+        "run":{"busy":true,"model":"server-test-model","phase":"NeedModel","command_audit_mode":"review","command_approvals":[],"live":{"current":{"status":"Active","text":"partial reply"}},"token_usage":{"input_tokens":40,"output_tokens":5,"cached_tokens":10,"total_tokens":45,"requests":2,"partial":false}}
     })).unwrap()
 }
 
@@ -92,6 +92,36 @@ fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_with
     let row = footer(&terminal);
     assert!(!row.contains("12K") && !row.contains('$'), "{row}");
     assert!(!row.contains('%'), "{row}");
+}
+
+#[test]
+fn stats_report_survives_same_conversation_refresh_but_not_switch() {
+    let mut app = App::default();
+    let mut view = snapshot();
+    remote::project(&mut app, &view).unwrap();
+    app.stats_report = Some("Session token report".into());
+    view.revision += 1;
+    remote::project(&mut app, &view).unwrap();
+    let messages = app.display_messages();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|row| row.content == "Session token report")
+            .count(),
+        1
+    );
+    assert!(matches!(
+        messages.last().unwrap().role,
+        AppMessageRole::Kodrik
+    ));
+
+    view.session_id = SessionId::new("other-session");
+    remote::project(&mut app, &view).unwrap();
+    assert!(
+        !app.display_messages()
+            .iter()
+            .any(|row| row.content == "Session token report")
+    );
 }
 
 #[test]
@@ -659,6 +689,7 @@ async fn terminal_remote_fixture() {
                 serde_json::Value::Null
             }
             ChatCommand::Send { text, request_id } => {
+                assert_ne!(text.trim(), "/stats", "Stats must not reach generation");
                 assert!(
                     !matches!(text.split_whitespace().next(), Some("/model" | "/models")),
                     "Model commands must not reach generation"
@@ -1344,6 +1375,8 @@ fn remote_local_controls_never_become_model_input() {
     let dir = tempfile::tempdir().unwrap();
     let mut terminal = startup_tests::PrivateTerminal::start_case(dir.path(), "remote");
     terminal.wait_for(b"server answer", 0);
+    terminal.send(b"/stats\r");
+    terminal.wait_for(b"Total: 45", 0);
     terminal.send(b"/audit\r");
     terminal.wait_for(b"Tool mode", 0);
     terminal.send(b"\x1b[27u");

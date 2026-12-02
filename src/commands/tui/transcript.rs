@@ -159,7 +159,8 @@ impl App {
                     .map(|(index, _)| index)
             })
             .unwrap_or(self.messages.len());
-        self.messages
+        let mut messages: Vec<_> = self
+            .messages
             .iter()
             .take(end)
             .enumerate()
@@ -185,7 +186,17 @@ impl App {
                 }
                 message
             })
-            .collect()
+            .collect();
+        // The report belongs to this TUI, not the saved or streamed model transcript.
+        if self.navigation.editing.is_none()
+            && let Some(content) = &self.stats_report
+        {
+            messages.push(AppMessage {
+                role: super::app::AppMessageRole::Kodrik,
+                content: content.clone(),
+            });
+        }
+        messages
     }
 }
 

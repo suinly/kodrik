@@ -35,6 +35,9 @@ choice. See [Interface languages](languages.md) for detection and saved preferen
 
 ## Terminal UI
 
+Use `/stats` in either local or remote TUI to show the current conversation's
+token usage and last request context as a Kodrik message, without calling the model.
+
 The following slot/recovery behavior describes standalone TUI. Remote TUI uses
 server history and no local agent; `--remote` conflicts with `--tui-slot` and
 subcommands, including `ask`. See [Remote TUI](remote-tui.md) for setup and limits.
