@@ -1,6 +1,5 @@
 use super::{config::RemoteConfig, protocol::*, supervisor::Supervisor};
 use crate::agent::{
-    Image,
     session::SessionId,
     tools::exec_command::{LIVE_OUTPUT, LiveCapture, execute_until},
     tools::{ApplyPatchTool, ExecCommandTool, Tool, ToolOutput, ViewImageTool},
@@ -248,8 +247,10 @@ impl LocalEnvironment {
                     _ => ToolKind::Mcp,
                 },
                 description: if name == "view_image" {
-                    tool.description()
-                        .replace("20 MiB", "10 MiB (remote transport limit)")
+                    format!(
+                        "{} Absolute paths may point outside the project on this device; relative paths start at the project root.",
+                        tool.description().replace("20 MiB", "10 MiB (remote transport limit)")
+                    )
                 } else {
                     tool.description()
                 },
@@ -541,30 +542,14 @@ impl LocalEnvironment {
         } else {
             let execution = async {
                 match call.tool_id.as_str() {
-                    "read_file" | "view_image" => {
+                    "view_image" => {
+                        ViewImageTool::execute_with_limit(arguments, LOCAL_IMAGE_BYTES).await
+                    }
+                    "read_file" => {
                         let path =
                             PathBuf::from(arguments["path"].as_str().context("Path required")?);
-                        let image = call.tool_id == "view_image";
-                        let bytes = self
-                            .read_artifact(
-                                &call.environment,
-                                path.to_str().context("Non-UTF8 path")?,
-                                if image {
-                                    LOCAL_IMAGE_BYTES
-                                } else {
-                                    1024 * 1024
-                                },
-                            )
-                            .await?;
-                        if image {
-                            let image = Image::from_bytes(&bytes)?;
-                            Ok(ToolOutput {
-                                output: json!({"path":path,"width":image.width,"height":image.height}),
-                                images: vec![image],
-                            })
-                        } else {
-                            Ok(json!({"path":path,"text":String::from_utf8(bytes)?,"attachment_requested":arguments.get("save_attachment").and_then(Value::as_bool).unwrap_or(false)}).into())
-                        }
+                        let bytes = self.read_text_file(&call.environment, &path).await?;
+                        Ok(json!({"path":path,"text":String::from_utf8(bytes)?,"attachment_requested":arguments.get("save_attachment").and_then(Value::as_bool).unwrap_or(false)}).into())
                     }
                     _ => {
                         self.tools
@@ -760,17 +745,8 @@ impl LocalEnvironment {
         Ok(args)
     }
 
-    // Private to this executor: called only after durable scoped ReadFile/Image admission.
-    async fn read_artifact(
-        &self,
-        key: &EnvironmentKey,
-        path: &str,
-        limit: usize,
-    ) -> anyhow::Result<Vec<u8>> {
-        ensure!(
-            limit <= LOCAL_IMAGE_BYTES,
-            "Artifact limit exceeds image quota"
-        );
+    // Private to this executor: called only after durable scoped ReadFile admission.
+    async fn read_text_file(&self, key: &EnvironmentKey, path: &Path) -> anyhow::Result<Vec<u8>> {
         {
             let state = self
                 .state
@@ -796,7 +772,7 @@ impl LocalEnvironment {
                 .context("Path outside selected roots")?
                 .to_path_buf()
         };
-        tokio::task::spawn_blocking(move || read_scoped(&[root], &path, limit)).await?
+        tokio::task::spawn_blocking(move || read_scoped(&[root], &path, 1024 * 1024)).await?
     }
 
     pub(crate) async fn cancel(&self, run: &str, call: &str) -> anyhow::Result<()> {

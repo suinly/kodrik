@@ -165,6 +165,51 @@ async fn only_selected_skills_and_their_own_resources_are_exposed() {
 }
 
 #[tokio::test]
+async fn remote_image_reads_outside_project_without_expanding_text_reads() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("screenshot.png");
+    let bytes = crate::agent::image::tests::sample(image::ImageFormat::Png);
+    std::fs::write(&path, &bytes).unwrap();
+    let env = LocalEnvironment::open(&config(project.path(), false), project.path())
+        .await
+        .unwrap();
+    let mut call = invocation("view_image", json!({"path":path}));
+    env.attach(
+        Uuid::new_v4(),
+        call.environment.clone(),
+        call.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let result = env.execute(call.clone()).await.unwrap().result.unwrap();
+    assert_eq!(result.output, json!({"path":path,"width":2,"height":3}));
+    assert_eq!(result.images.len(), 1);
+    assert_eq!(
+        result.images[0].data_url,
+        crate::agent::Image::from_bytes(&bytes).unwrap().data_url
+    );
+
+    let mut text = call.clone();
+    text.call_id = "text".into();
+    text.tool_id = "read_file".into();
+    let result = env.execute(text).await.unwrap().result.unwrap();
+    assert_eq!(result.output["error"], "Path outside selected roots");
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len((super::local::LOCAL_IMAGE_BYTES + 1) as u64)
+        .unwrap();
+    call.call_id = "oversized".into();
+    let result = env.execute(call).await.unwrap().result.unwrap();
+    assert_eq!(result.output["error"], "Image exceeds 10 MiB");
+    assert!(result.images.is_empty());
+    env.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn skills_are_read_on_laptop_and_changed_catalog_requires_explicit_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let skills = dir.path().join("skills");
@@ -871,6 +916,7 @@ async fn bounded_file_and_image_reads_reject_large_and_special_files() {
     for (tool, path) in [
         ("read_file", "large"),
         ("view_image", "large.png"),
+        ("view_image", "fifo"),
         ("read_file", "fifo"),
     ] {
         call.call_id = Uuid::new_v4().to_string();

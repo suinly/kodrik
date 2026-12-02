@@ -60,10 +60,16 @@ fn local_access_details(
     } else {
         language.pick("Command execution is off.", "Выполнение команд выключено.")
     }));
-    if has(ToolKind::ReadFile) && has(ToolKind::Image) {
+    if has(ToolKind::ReadFile) {
         lines.push(bullet(language.pick(
-            "Read text files and view images in the project and selected skill folders.",
-            "Читать текстовые файлы и смотреть изображения в проекте и папках выбранных скиллов.",
+            "Read text files in the project and selected skill folders.",
+            "Читать текстовые файлы в проекте и папках выбранных скиллов.",
+        )));
+    }
+    if has(ToolKind::Image) {
+        lines.push(bullet(language.pick(
+            "View images accessible with your OS permissions, including files outside the project.",
+            "Смотреть изображения, доступные с вашими правами в системе, в том числе за пределами проекта.",
         )));
     }
     if has(ToolKind::Patch) {
@@ -1619,8 +1625,12 @@ mod binding_tests {
                 ("Server:", "Сервер:"),
                 ("Project:", "Проект:"),
                 (
-                    "Read text files and view images",
-                    "Читать текстовые файлы и смотреть изображения",
+                    "Read text files in the project and selected skill folders.",
+                    "Читать текстовые файлы в проекте и папках выбранных скиллов.",
+                ),
+                (
+                    "View images accessible with your OS permissions, including files outside the project.",
+                    "Смотреть изображения, доступные с вашими правами в системе, в том числе за пределами проекта.",
                 ),
                 ("Edit project files", "Редактировать файлы проекта"),
                 ("separate permission", "отдельное разрешение"),

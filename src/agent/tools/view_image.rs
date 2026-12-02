@@ -39,6 +39,15 @@ impl Tool for ViewImageTool {
     }
 
     async fn execute(&self, properties: serde_json::Value) -> anyhow::Result<ToolOutput> {
+        Self::execute_with_limit(properties, MAX_IMAGE_BYTES).await
+    }
+}
+
+impl ViewImageTool {
+    pub(crate) async fn execute_with_limit(
+        properties: serde_json::Value,
+        limit: usize,
+    ) -> anyhow::Result<ToolOutput> {
         let args: ViewImageArgs = serde_json::from_value(properties)?;
         ensure!(!args.path.trim().is_empty(), "path must not be empty");
         tokio::task::spawn_blocking(move || {
@@ -47,9 +56,11 @@ impl Tool for ViewImageTool {
                 .open(&args.path).context("Cannot open image")?;
             let metadata = file.metadata()?;
             ensure!(metadata.is_file(), "Image path must be a regular file");
-            ensure!(metadata.len() <= MAX_IMAGE_BYTES as u64, "Image exceeds 20 MiB");
+            let too_large = || format!("Image exceeds {} MiB", limit / (1024 * 1024));
+            ensure!(metadata.len() <= limit as u64, "{}", too_large());
             let mut bytes = Vec::new();
-            file.take(MAX_IMAGE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+            file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() <= limit, "{}", too_large());
             let image = Image::from_bytes(&bytes)?;
             Ok(ToolOutput {
                 output: serde_json::json!({"path":args.path,"width":image.width,"height":image.height}),

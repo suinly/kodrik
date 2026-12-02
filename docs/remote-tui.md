@@ -195,6 +195,11 @@ The project root is the canonical launch directory. File read, patch and image
 tools are included. Use paths from the device's filesystem (for example,
 `C:\Projects\example` for a Windows device connected to a Linux gateway).
 Relative tool paths are resolved on the device, not on the gateway.
+`view_image` can open PNG, JPEG and WebP files outside the project (for example,
+screenshots in `/tmp`) with the device's OS permissions, even when shell access
+is disabled. The remote image size limit is 10 MiB. `read_file` stays limited
+to the project and selected skill folders. Upgrading from a grant that scoped
+images to those folders requires fresh local confirmation.
 Local shell is included by default unless `allow_shell = false`
 is set explicitly. The confirmation screen explains what Kodrik can do, names
 the available MCP tools and skills, and explains what data can leave the device.
