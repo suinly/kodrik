@@ -391,7 +391,7 @@ impl View {
                     let height = logo_height + u16::from(!connection.is_empty());
                     let mut logo = Buffer::empty(Rect::new(0, 0, area.width, height));
                     ui::render_logo(&mut logo);
-                    ui::render_connection_line(&mut logo, logo_height - 1, connection);
+                    ui::render_connection_line(&mut logo, logo_height, connection);
                     let block = Arc::new(Block {
                         content: connection.to_string(),
                         role: None,
@@ -962,8 +962,8 @@ mod tests {
             view.prepare(&messages, area, 17, &mut scroll, false);
             let logo = &view.document.blocks[0];
             assert_eq!(logo.rows.len(), 5);
-            assert_eq!(logo.rows[3].source.trim(), line);
-            assert!(logo.rows[4].source.trim().is_empty());
+            assert!(logo.rows[3].source.trim().is_empty());
+            assert_eq!(logo.rows[4].source.trim(), line);
             assert!(Arc::ptr_eq(&message, &view.document.blocks[1]));
         }
     }
