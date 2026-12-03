@@ -553,6 +553,12 @@ impl TelegramInterface {
         incoming.request_id = format!("{}:{}:message:{}", self.id(), message.chat.id, message.id.0);
         incoming.is_group = is_group;
         incoming.telegram_group = telegram_group;
+        if !control && !personal_command && (message.chat.is_private() || is_group) {
+            incoming.telegram_reply_to = message
+                .reply_to_message()
+                .filter(|reply| reply.chat.id == message.chat.id && reply.id.0 > 0)
+                .map(|reply| reply.id.0);
+        }
         if let Some(photo) = photo {
             let image = tokio::time::timeout(
                 Duration::from_secs(30),
@@ -1886,6 +1892,7 @@ mod tests {
             );
             assert_eq!(text, "Что в этом сообщении?");
             assert!(message.telegram_group.is_none());
+            assert_eq!(message.telegram_reply_to, Some(8));
         }
     }
 
@@ -1919,6 +1926,8 @@ mod tests {
                 else {
                     panic!()
                 };
+                assert_eq!(message.telegram_reply_to, with_reply.then_some(8));
+                assert_eq!(guest.telegram_reply_to, None);
                 for text in [&message.text, &guest.text] {
                     let (context, body) = text.split_once('\n').unwrap();
                     let context: Value =
@@ -1965,6 +1974,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(message.text, text);
+            assert_eq!(message.telegram_reply_to, None);
         }
     }
 

@@ -33,6 +33,7 @@ pub struct AgentRunner {
     pub(super) restart_limit: u32,
     pub(super) shutdown: tokio::sync::watch::Sender<bool>,
     environments: std::sync::OnceLock<Arc<crate::remote::service::EnvironmentService>>,
+    pub(super) wakeup_delivery: tokio::sync::Mutex<()>,
     conversations: tokio::sync::Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -156,6 +157,7 @@ impl AgentRunner {
             restart_limit: 5,
             group_decider: None,
             conversations: Default::default(),
+            wakeup_delivery: Default::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             environments: Default::default(),
         }
@@ -267,7 +269,7 @@ impl AgentRunner {
             .await
     }
 
-    async fn record_sent_message(
+    pub(super) async fn record_sent_message(
         &self,
         session: &mut Session,
         content: &str,
@@ -457,6 +459,7 @@ impl AgentRunner {
         );
         if next.request.message.is_group
             && next.request.message.guest_query_id.is_none()
+            && next.telegram_wakeup_generation.is_none()
             && !self
                 .should_reply_to_group(&session_id, &next.request.message, &mut cancel)
                 .await?
@@ -483,7 +486,20 @@ impl AgentRunner {
         mut incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
         submission: Option<super::inbox::SubmissionRecord>,
     ) -> anyhow::Result<AssistantMessage> {
-        let mut guard = self.lock_conversation(&session_id).await?;
+        let bound = submission.as_ref().and_then(|r| r.session_id.as_deref());
+        let mut guard = if let Some(bound) = bound {
+            // A bound turn needs the chat and its exact session, not the unrelated active session.
+            let mut guard = self.lock_conversation_channel(&session_id).await?;
+            let store = self.sessions.runtime_store().unwrap();
+            let session = store.execution_lock("session", bound).await?;
+            guard.ownership = Some(super::session::ExecutionOwnership::join(vec![
+                guard.ownership.take().unwrap(),
+                session,
+            ]));
+            guard
+        } else {
+            self.lock_conversation(&session_id).await?
+        };
         if let Some(parent) = super::run_state::execution_ownership() {
             let mut owners: Vec<_> = guard.ownership.iter().cloned().collect();
             owners.push(parent);
@@ -501,20 +517,24 @@ impl AgentRunner {
                         return store.submission_answer(&current).await;
                     }
                 }
-                let mut ownership: Vec<_> = guard.ownership.iter().cloned().collect();
-                let mut session =
-                    if let Some(bound) = submission.as_ref().and_then(|r| r.session_id.as_ref()) {
-                        let store = self.sessions.runtime_store().unwrap();
-                        if store.active_id(&session_id).await?.as_str() != bound {
-                            ownership.push(store.execution_lock("session", bound).await?);
-                        }
-                        store
-                            .load(&SessionId::new(bound))
-                            .await?
-                            .ok_or_else(|| anyhow::anyhow!("Bound submission session missing"))?
-                    } else {
-                        self.load_session(session_id.clone()).await?
-                    };
+                let mut session = if let Some(bound) = bound {
+                    let store = self.sessions.runtime_store().unwrap();
+                    store
+                        .load(&SessionId::new(bound))
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("Bound submission session missing"))?
+                } else {
+                    self.load_session(session_id.clone()).await?
+                };
+                if let Some(generation) = submission
+                    .as_ref()
+                    .and_then(|r| r.telegram_wakeup_generation.as_deref())
+                    && session.generation() != generation
+                {
+                    self.cancel_queued_input(&session_id, &message.request_id)
+                        .await?;
+                    anyhow::bail!("Wakeup reply session was reset");
+                }
                 session.merge_telegram_group(message.telegram_group.as_ref());
                 let mut wakeup_context = super::reminders::WakeupContext::for_message(
                     &session_id,
@@ -546,7 +566,7 @@ impl AgentRunner {
                     .runtime_store()
                     .map(|store| Checkpoint::new(store, &session_id, &session));
                 if let Some(cp) = checkpoint.as_mut() {
-                    cp.ownership = Some(super::session::ExecutionOwnership::join(ownership));
+                    cp.ownership = guard.ownership.clone();
                 }
                 if let Some(cp) = checkpoint.as_mut()
                     && let Some(record) = &submission

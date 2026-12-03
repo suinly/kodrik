@@ -85,6 +85,17 @@ async fn events(
     }
     let chat = state.chat().map_err(IntoResponse::into_response)?;
     let internal_id = format!("companion:wakeup:{id}");
+    if let Some(view) = run_for_wakeup(&chat.sessions, &id).await?
+        && let Some(start) = view.run.wakeup_history_start
+    {
+        let mut snapshot = crate::web::chat_stream::SnapshotProjection::new(view.run.id.clone())
+            .project(&view, Some(start))
+            .expect("Fresh projection");
+        snapshot["busy"] = json!(!view.run.phase.terminal());
+        snapshot["blocked_reason"] = Value::Null;
+        rewrite_attachment_urls(&mut snapshot, &id, view.session.id().as_str());
+        return Ok(Json(snapshot));
+    }
     use crate::agent::session::SessionStore;
     if chat
         .sessions
@@ -125,6 +136,21 @@ async fn events(
     Ok(Json(snapshot))
 }
 
+async fn run_for_wakeup(
+    store: &crate::agent::session::SqliteSessionStore,
+    id: &str,
+) -> Result<Option<crate::agent::run_view::RunView>, Response> {
+    let run = store
+        .submission(&format!("companion:wakeup:{id}"), &format!("wakeup:{id}"))
+        .await
+        .map_err(internal)?
+        .and_then(|submission| submission.run_id);
+    match run {
+        Some(run) => store.run_view(&run).await.map(Some).map_err(internal),
+        None => Ok(None),
+    }
+}
+
 fn rewrite_attachment_urls(snapshot: &mut Value, id: &str, internal_id: &str) {
     let old = format!("../api/chat/sessions/{internal_id}/attachments/");
     for message in snapshot["messages"].as_array_mut().into_iter().flatten() {
@@ -147,6 +173,14 @@ async fn attachment(
     }
     use crate::agent::session::{SessionId, SessionStore};
     let chat = state.chat().map_err(IntoResponse::into_response)?;
+    if let Some(view) = run_for_wakeup(&chat.sessions, &id).await?
+        && let Some(start) = view.run.wakeup_history_start
+    {
+        if message < start || message >= view.session.messages().len() {
+            return Err(error(StatusCode::NOT_FOUND, "Attachment not found"));
+        }
+        return super::attachment_response(chat, view.session, message, kind, index).await;
+    }
     let session = chat
         .sessions
         .load(&SessionId::new(format!("companion:wakeup:{id}")))

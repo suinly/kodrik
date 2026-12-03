@@ -473,7 +473,15 @@ impl Agent {
             cp.record.isolated = Some(self.isolated());
         }
         let id = session.id().as_str();
-        let trigger = if id.starts_with("companion:wakeup:") {
+        let trigger = if id.starts_with("companion:wakeup:")
+            || checkpoint
+                .as_ref()
+                .is_some_and(|cp| cp.record.wakeup_history_start.is_some())
+            || (call_budget.is_some()
+                && super::reminders::WAKEUP_CONTEXT
+                    .try_with(|ctx| ctx.is_some())
+                    .unwrap_or(false))
+        {
             "wakeup"
         } else if id.starts_with("companion:proactive:") {
             "proactive"
@@ -532,6 +540,9 @@ impl Agent {
         {
             if let Ok(reply) = super::tools::telegram_reply::REPLY_CONTEXT.try_with(Clone::clone) {
                 reply.hold_final_delivery(&cp.store, &cp.record.id).await?;
+            }
+            if cp.record.wakeup_history_start.is_some() {
+                cp.record.wakeup_answer = result.as_ref().ok().cloned();
             }
             cp.save(session, RunPhase::Completed, None).await?;
         }
@@ -1108,8 +1119,18 @@ impl Agent {
                     "Duplicate or empty tool call ID"
                 );
                 }
+                let source_wakeup = call_budget.is_some()
+                    && super::reminders::WAKEUP_CONTEXT
+                        .try_with(|ctx| ctx.is_some())
+                        .unwrap_or(false)
+                    || checkpoint
+                        .as_ref()
+                        .is_some_and(|cp| cp.record.wakeup_history_start.is_some());
                 for message in &messages {
-                    session.push(message.clone());
+                    // Final wakeup text is a delivery envelope, not a chat message.
+                    if !source_wakeup || has_tool_calls {
+                        session.push(message.clone());
+                    }
                 }
                 if has_tool_calls && let Some(cp) = checkpoint.as_deref_mut() {
                     cp.record.pending_calls = calls.clone();

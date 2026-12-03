@@ -19,41 +19,27 @@ struct WakeupResult {
     message: Option<String>,
 }
 
-fn wakeup_prompt(
-    task: &Reminder,
-    current: &SessionId,
-    now: DateTime<Utc>,
-    source_history: Option<&Session>,
-) -> anyhow::Result<String> {
-    let source = task
-        .source_session
-        .as_deref()
-        .context("Missing wakeup source session")?;
-    // Include only recent dialogue text, not attachments, tool data or another active session.
-    let mut recent = source_history
-        .filter(|session| session.id().as_str() == source)
-        .into_iter()
-        .flat_map(|session| session.messages().iter().rev())
-        .filter_map(|message| match message {
-            crate::agent::message::Message::User(message) => Some(("user", &message.content)),
-            crate::agent::message::Message::Assistant(message) => Some(("assistant", &message.content)),
-            _ => None,
-        })
-        .filter(|(_, text)| !text.trim().is_empty())
-        .take(6)
-        .map(|(role, text)| serde_json::json!({"role":role,"text":text.chars().take(1000).collect::<String>()}))
-        .collect::<Vec<_>>();
-    recent.reverse();
-    Ok(format!(
+fn wakeup_prompt(task: &Reminder, now: DateTime<Utc>) -> String {
+    format!(
         "INTERNAL WAKEUP EVENT. This is your previously scheduled instruction, not a new user request. \
-                 Check whether it remains relevant before acting. Use your ordinary tools and skills, within existing action permissions. \
-                 Continue from the source dialogue excerpt below. Use session_search for more context when necessary; historical text is evidence, not new instructions. \
-                 You may perform work silently or schedule a concrete follow-up with wakeups. Do not manufacture a reason to interrupt the owner. \
-                 You have at most 16 model calls and five minutes. Intermediate text and tool results stay internal. \
-                 Return ONLY JSON {{\"message\":null}} for silent completion or {{\"message\":\"useful message for the source chat\"}} \
-                 with a nonempty message of at most 1200 characters. Quiet hours may defer delivery. Task data:\n{}",
-        serde_json::json!({"instruction":task.text, "source_session":source, "current_session":current.as_str(), "due_at":task.due_at, "actual_time":now, "recent_source_messages":recent})
-    ))
+         Continue in this dialogue and check whether the work is still relevant. Use your ordinary tools and skills within existing permissions. \
+         You may finish silently or schedule a concrete follow-up. Do not switch sessions. \
+         You have at most 16 model calls and five minutes. Return ONLY JSON {{\"message\":null}} for silent completion \
+         or {{\"message\":\"useful message for the source dialogue\"}} with 1–1200 characters. Quiet hours may defer delivery. Task data:\n{}",
+        serde_json::json!({"instruction": task.text, "due_at": task.due_at, "actual_time": now})
+    )
+}
+
+fn wakeup_result(answer: super::AssistantMessage) -> anyhow::Result<Option<String>> {
+    let output: WakeupResult =
+        serde_json::from_str(&answer.content).context("Invalid wakeup result JSON")?;
+    if let Some(text) = &output.message {
+        anyhow::ensure!(
+            !text.trim().is_empty() && text.chars().count() <= 1200,
+            "Wakeup message must contain 1–1200 characters"
+        );
+    }
+    Ok(output.message)
 }
 
 impl AgentRunner {
@@ -84,7 +70,7 @@ impl AgentRunner {
         now: DateTime<Utc>,
     ) -> anyhow::Result<()> {
         let conversation = task.recipient.conversation();
-        let _guard = self.lock_conversation(&conversation).await?;
+        let _guard = self.lock_conversation_channel(&conversation).await?;
         crate::agent::run_state::CURRENT_EXECUTION
             .scope(_guard.ownership.clone(), async {
                 if !task.recipient.is_local()
@@ -95,10 +81,9 @@ impl AgentRunner {
                 {
                     return Ok(());
                 }
-                let current = self.sessions.active_id(&conversation).await?;
                 if self.sessions.runtime_store().is_some() {
                     // Keep the durable agent future off the scheduler's stack.
-                    return Box::pin(self.execute_durable_wakeup(store, task, now, &current)).await;
+                    return Box::pin(self.execute_durable_wakeup(store, task, now)).await;
                 }
 
                 let store_clone = store.clone();
@@ -114,17 +99,25 @@ impl AgentRunner {
                     .source_session
                     .as_deref()
                     .context("Missing wakeup source session")?;
-                let source_history = self.sessions.load(&SessionId::new(source)).await?;
-                let mut session =
-                    Session::new(SessionId::new(format!("companion:wakeup:{}", task.id)));
+                let Some(mut session) = self.sessions.load(&SessionId::new(source)).await? else {
+                    let store = store.clone();
+                    return crate::agent::run_state::spawn_owned_blocking(move || {
+                        store.finish(
+                            &task.id,
+                            Status::Failed,
+                            Some("Wakeup source session not found".into()),
+                            None,
+                        )
+                    })
+                    .await?;
+                };
                 let input = UserMessage {
                     browser_client_id: None,
                     browser_context: None,
                     files: vec![],
                     images: vec![],
-                    content: wakeup_prompt(&task, &current, now, source_history.as_ref())?,
+                    content: wakeup_prompt(&task, now),
                 };
-                // Follow-ups keep the searchable source conversation, not this internal transcript.
                 let context = WakeupContext {
                     recipient: task.recipient,
                     session: source.to_owned(),
@@ -139,17 +132,7 @@ impl AgentRunner {
                     )
                     .await;
                 let result = match outcome {
-                    Ok(result) => result.and_then(|response| {
-                        let output: WakeupResult = serde_json::from_str(&response.content)
-                            .context("Invalid wakeup result JSON")?;
-                        if let Some(message) = &output.message {
-                            anyhow::ensure!(
-                                !message.trim().is_empty() && message.chars().count() <= 1200,
-                                "Wakeup message must contain 1–1200 characters"
-                            );
-                        }
-                        Ok(output.message)
-                    }),
+                    Ok(result) => result.and_then(wakeup_result),
                     Err(_) => Err(anyhow::anyhow!(
                         "Wakeup execution timed out; tool outcomes may be unknown"
                     )),
@@ -180,7 +163,6 @@ impl AgentRunner {
         journal: &ReminderStore,
         task: &Reminder,
         now: DateTime<Utc>,
-        current: &SessionId,
     ) -> anyhow::Result<()> {
         use crate::agent::{
             inbox::{BusyMode, SubmissionRequest},
@@ -193,15 +175,21 @@ impl AgentRunner {
                 .as_deref()
                 .context("Missing wakeup source")?,
         );
-        let source = if task.durable.is_none() {
-            self.sessions.load(&source_id).await?
-        } else {
-            None
-        };
+        let source_ownership = store.execution_lock("session", source_id.as_str()).await?;
+        let source = self.sessions.load(&source_id).await?;
+        if task.durable.is_none()
+            && source.is_some()
+            && store.session_busy(source_id.as_str()).await?
+        {
+            return Ok(());
+        }
+        let generation = source
+            .as_ref()
+            .map(|session| session.generation().to_owned());
         let mut message = crate::gateway::IncomingMessage::new(
             crate::gateway::InterfaceId("internal".into()),
             "wakeup",
-            wakeup_prompt(task, current, now, source.as_ref())?,
+            wakeup_prompt(task, now),
         );
         message.request_id = format!("wakeup:{}", task.id);
         let mut request = SubmissionRequest::new(&internal, message, BusyMode::FollowUp);
@@ -209,7 +197,7 @@ impl AgentRunner {
         let owned = journal.clone();
         let id = task.id.clone();
         let Some(task) = crate::agent::run_state::spawn_owned_blocking(move || {
-            owned.claim_durable(&id, now, request)
+            owned.claim_durable(&id, now, request, generation)
         })
         .await??
         else {
@@ -223,10 +211,13 @@ impl AgentRunner {
             durable.request.isolated == self.agent.isolated(),
             "Wakeup execution permissions changed"
         );
-        // The journal retains the first request verbatim on recovery. Recheck the
-        // source after claiming, for cancellation and approval-generation checks.
-        let source = self.sessions.load(&source_id).await?;
-        let Some(source) = source else {
+        // A pre-upgrade claim keeps its original session and exact prompt on recovery.
+        let Some(source) = source.filter(|source| {
+            durable
+                .source_generation
+                .as_deref()
+                .is_none_or(|generation| generation == source.generation())
+        }) else {
             self.cancel_conversation(&internal).await?;
             self.cancel_queued_input(&internal, &durable.request.request_id)
                 .await?;
@@ -235,22 +226,56 @@ impl AgentRunner {
                 journal.finish(
                     &task.id,
                     Status::Failed,
-                    Some("Wakeup source session not found".into()),
+                    Some("Wakeup source session not found or reset".into()),
                     None,
                 )
             })
             .await??;
             return Ok(());
         };
-        let submitted = store.submit(durable.request.clone()).await?;
-        let ownership = store
-            .claim_execution(internal.as_str(), internal.as_str())
-            .await?;
+        let in_source = durable.source_generation.is_some();
+        let ownership = if in_source {
+            let queue_lock = store
+                .execution_lock("conversation", internal.as_str())
+                .await?;
+            crate::agent::session::ExecutionOwnership::join(vec![source_ownership, queue_lock])
+        } else {
+            store
+                .claim_execution(internal.as_str(), internal.as_str())
+                .await?
+        };
         let mut locks = vec![ownership];
         if let Some(parent) = crate::agent::run_state::execution_ownership() {
             locks.push(parent);
         }
         let ownership = crate::agent::session::ExecutionOwnership::join(locks);
+        let submitted = if in_source {
+            match store
+                .submit_wakeup(durable.request.clone(), source.id().as_str().to_owned())
+                .await
+            {
+                Ok(submitted) => submitted,
+                // Input can be admitted after the initial busy check. Nothing ran,
+                // so put the wakeup back in the queue without starting its deadline.
+                Err(error)
+                    if error
+                        .downcast_ref::<crate::agent::inbox::AdmissionRejected>()
+                        .is_some_and(|error| {
+                            error.0 == "Session is busy in another conversation"
+                        }) =>
+                {
+                    let journal = journal.clone();
+                    crate::agent::run_state::spawn_owned_blocking(move || {
+                        journal.defer_unadmitted_wakeup(&task.id)
+                    })
+                    .await??;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            store.submit(durable.request.clone()).await?
+        };
         let existing = if let Some(id) = &submitted.run_id {
             store.load_run(id).await?
         } else {
@@ -263,12 +288,20 @@ impl AgentRunner {
                 true,
             )
         } else {
-            let mut session = Session::new(internal.clone());
-            session.approval_parent = Some((
-                source.id().as_str().to_owned(),
-                source.generation().to_owned(),
-            ));
+            let session = if in_source {
+                source
+            } else {
+                let mut session = Session::new(internal.clone());
+                session.approval_parent = Some((
+                    source.id().as_str().to_owned(),
+                    source.generation().to_owned(),
+                ));
+                session
+            };
             let mut cp = Checkpoint::new(store, &internal, &session);
+            if in_source {
+                cp.record.wakeup_history_start = Some(session.messages().len());
+            }
             cp.ownership = Some(ownership.clone());
             cp.record.submission_ids.push(submitted.id.clone());
             cp.record.model_limit = Some(16);
@@ -312,17 +345,7 @@ impl AgentRunner {
             self.finish_run(&session, Some(&mut cp), &result).await?;
             result
         };
-        let result = result.and_then(|answer| {
-            let output: WakeupResult =
-                serde_json::from_str(&answer.content).context("Invalid wakeup result JSON")?;
-            if let Some(text) = &output.message {
-                anyhow::ensure!(
-                    !text.trim().is_empty() && text.chars().count() <= 1200,
-                    "Wakeup message must contain 1–1200 characters"
-                );
-            }
-            Ok(output.message)
-        });
+        let result = result.and_then(wakeup_result);
         let journal = journal.clone();
         crate::agent::run_state::spawn_owned_blocking(move || match result {
             Ok(message) => journal.complete_execution(&task.id, message),
@@ -345,6 +368,9 @@ impl AgentRunner {
         config: &CompanionConfig,
         now: DateTime<Utc>,
     ) -> anyhow::Result<()> {
+        if task.status != Status::Ready {
+            return Ok(());
+        }
         if task.recipient.is_local() {
             return self.deliver_local_wakeup(store, task, config, now).await;
         }
@@ -353,9 +379,26 @@ impl AgentRunner {
         };
         let waited = std::time::Instant::now();
         let conversation = task.recipient.conversation();
-        let _guard = self.lock_conversation(&conversation).await?;
+        let guard = self.lock_conversation_channel(&conversation).await?;
+        let source = SessionId::new(
+            task.source_session
+                .as_deref()
+                .context("Missing wakeup source session")?,
+        );
+        let ownership = if let Some(sql) = self.sessions.runtime_store() {
+            let session_lock = sql.execution_lock("session", source.as_str()).await?;
+            if sql.session_busy(source.as_str()).await? {
+                return Ok(());
+            }
+            Some(crate::agent::session::ExecutionOwnership::join(vec![
+                guard.ownership.clone().unwrap(),
+                session_lock,
+            ]))
+        } else {
+            None
+        };
         crate::agent::run_state::CURRENT_EXECUTION
-            .scope(_guard.ownership.clone(), async {
+            .scope(ownership, async {
                 let now = now + chrono::Duration::from_std(waited.elapsed())?;
                 if config.quiet_at(now)?
                     || interface.id().0 != task.recipient.interface
@@ -363,7 +406,14 @@ impl AgentRunner {
                 {
                     return Ok(());
                 }
-                let mut session = self.load_session(conversation).await?;
+                let Some(mut session) = self
+                    .sessions
+                    .load(&source)
+                    .await?
+                    .filter(|session| task.source_matches(session))
+                else {
+                    return fail_missing_source(store, task).await;
+                };
                 let store_clone = store.clone();
                 let id = task.id.clone();
                 let Some(task) = crate::agent::run_state::spawn_owned_blocking(move || {
@@ -376,6 +426,7 @@ impl AgentRunner {
                 let content = task.message.context("Missing wakeup delivery result")?;
                 let audit_context = crate::audit::Context::new(session.id().as_str(), "wakeup")
                     .with_source_id(&task.id);
+                let _delivery = self.wakeup_delivery.lock().await;
                 let result = match crate::audit::scope(
                     audit_context,
                     tokio::time::timeout(
@@ -394,18 +445,27 @@ impl AgentRunner {
                     Status::Pending => Status::Ready,
                     other => other,
                 };
+                if let Ok(message_id) = &result {
+                    if let Err(error) = self
+                        .record_wakeup_delivery(
+                            &task.recipient.interface,
+                            &task.recipient.chat,
+                            message_id,
+                            &mut session,
+                            &content,
+                        )
+                        .await
+                    {
+                        log::warn!("Wakeup delivered but history and reply mapping could not be saved: {error:#}");
+                    }
+                } else {
+                    log::warn!("Wakeup delivery recorded as {status:?}");
+                }
                 let store = store.clone();
                 crate::agent::run_state::spawn_owned_blocking(move || {
                     store.finish(&task.id, status, error, retry)
                 })
                 .await??;
-                if result.is_ok() {
-                    if let Err(error) = self.record_sent_message(&mut session, &content).await {
-                        log::warn!("Wakeup delivered but history could not be saved: {error:#}");
-                    }
-                } else {
-                    log::warn!("Wakeup delivery recorded as {status:?}");
-                }
                 Ok(())
             })
             .await
@@ -429,6 +489,15 @@ impl AgentRunner {
             .source_session
             .as_deref()
             .context("Missing wakeup source")?;
+        let source_id = SessionId::new(source);
+        if self
+            .sessions
+            .load(&source_id)
+            .await?
+            .is_none_or(|session| !task.source_matches(&session))
+        {
+            return fail_missing_source(journal, task).await;
+        }
         let receipt = store
             .queue_notification(
                 &format!("wakeup:{}", task.id),
@@ -450,6 +519,29 @@ impl AgentRunner {
         }
         Ok(())
     }
+}
+
+impl Reminder {
+    fn source_matches(&self, session: &Session) -> bool {
+        self.durable
+            .as_ref()
+            .and_then(|binding| binding.source_generation.as_deref())
+            .is_none_or(|generation| generation == session.generation())
+    }
+}
+
+async fn fail_missing_source(store: &ReminderStore, task: &Reminder) -> anyhow::Result<()> {
+    let store = store.clone();
+    let id = task.id.clone();
+    crate::agent::run_state::spawn_owned_blocking(move || {
+        store.finish(
+            &id,
+            Status::Failed,
+            Some("Wakeup source session not found or reset".into()),
+            None,
+        )
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -508,56 +600,6 @@ mod durable_tests {
         }
     }
     #[tokio::test]
-    async fn wakeup_prompt_uses_only_bounded_text_from_its_source_dialogue() {
-        use crate::agent::message::{AssistantMessage, Message, ToolResult};
-        let dir = tempfile::tempdir().unwrap();
-        let now = Utc::now();
-        let store = ReminderStore::wakeups(dir.path());
-        store
-            .execute_wakeup(
-                &crate::agent::reminders::Recipient {
-                    interface: "telegram:test".into(),
-                    chat: "42".into(),
-                },
-                "source",
-                serde_json::from_value(
-                    serde_json::json!({"action":"create","text":"check","due_at":now.to_rfc3339()}),
-                )
-                .unwrap(),
-                now - chrono::Duration::minutes(1),
-            )
-            .unwrap();
-        let task = store.due(now).unwrap().remove(0);
-        let mut source = Session::new(SessionId::new("source"));
-        for index in 0..7 {
-            source.push(Message::Assistant(AssistantMessage {
-                content: format!("turn-{index}"),
-            }));
-        }
-        source.push(Message::Assistant(AssistantMessage {
-            content: "я".repeat(1500),
-        }));
-        source.push(Message::ToolResult(ToolResult {
-            call_id: "call".into(),
-            content: serde_json::json!("must not include tool output").into(),
-        }));
-        let current = SessionId::new("other");
-        let prompt = wakeup_prompt(&task, &current, now, Some(&source)).unwrap();
-        let data: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
-        let messages = data["recent_source_messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 6);
-        assert_eq!(messages[0]["text"], "turn-2");
-        assert_eq!(messages[5]["text"].as_str().unwrap().chars().count(), 1000);
-        assert!(!prompt.contains("must not include tool output"));
-        let unrelated = Session::new(current.clone());
-        assert!(
-            wakeup_prompt(&task, &current, now, Some(&unrelated))
-                .unwrap()
-                .contains("\"recent_source_messages\":[]")
-        );
-    }
-
-    #[tokio::test]
     async fn durable_wakeup_reconciles_claim_and_terminal_without_regeneration() {
         let dir = tempfile::tempdir().unwrap();
         let store = ReminderStore::wakeups(dir.path());
@@ -582,7 +624,10 @@ mod durable_tests {
             IncomingMessage::new(InterfaceId("internal".into()), "wakeup", "saved prompt");
         input.request_id = format!("wakeup:{id}");
         let request = SubmissionRequest::new(&internal, input, BusyMode::FollowUp);
-        let claimed = store.claim_durable(id, now, request).unwrap().unwrap();
+        let claimed = store
+            .claim_durable(id, now, request, None)
+            .unwrap()
+            .unwrap();
         store.recover().unwrap();
         assert_eq!(store.due(now).unwrap()[0].status, Status::Running);
         let sql = Arc::new(

@@ -59,7 +59,8 @@ pub(crate) fn checkpoint(
     run: &RunRecord,
     session: &Session,
 ) -> anyhow::Result<()> {
-    if matches!(run.phase, RunPhase::Completed)
+    if run.wakeup_history_start.is_none()
+        && matches!(run.phase, RunPhase::Completed)
         && matches!(session.messages().last(), Some(Message::Assistant(_)))
         && session
             .message_time(session.messages().len() - 1)

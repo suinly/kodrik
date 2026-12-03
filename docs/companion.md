@@ -111,27 +111,26 @@ source chat and session; the model cannot
 redirect tasks. Scheduling grants no additional action permissions.
 
 The application checks on startup and every five seconds, independently of Telegram.
-Web, CLI/TUI and webhook results are atomically appended to the original session
-with a delivery receipt, preventing duplicates on restart. Telegram results go
-to the source chat. Quiet hours apply to both. A busy conversation defers
-execution. Pending tasks survive restarts and `/new`. Each attempt runs the
-ordinary agent with all its currently available tools, personality, memory and
-skills in an internal `companion:wakeup:<id>` session, excluded from ordinary
-history search/listing. It receives the original instruction, deadline and source
-and current session IDs so it can check whether the work remains relevant.
-Follow-up wakeups keep the searchable original conversation as their source.
+Wakeups continue in the exact session that scheduled them, using its current history
+and ordinary tools, personality, memory and skills. They wait while that session
+is busy and do not change the active session. Pending tasks survive restarts and
+`/new`. Follow-up wakeups keep the same source session.
+
+The optional final reply waits for quiet hours to end before it is added to the
+dialogue. Web, CLI/TUI and webhook replies are atomically appended with a delivery
+receipt, preventing duplicate writes on restart. Telegram replies are delivered
+to the original chat and recorded in the source session. A direct reply to the
+Telegram wakeup message continues that session even if another is selected.
 
 The owner's web dashboard has a **Wakeups** section (`app/wakeups`). It lists
 pending and finished tasks, including failures, with their instruction, due time,
 source conversation, result and error. Selecting a task shows its persisted
-messages, tool calls/results, execution plan and current partial response. The
+messages, tool calls/results and execution plan for that run. The
 list and selected execution refresh every three seconds while the section is
-open. Viewing never retries a task or changes its permissions. Events and saved
-attachments use owner-only read endpoints; internal sessions remain excluded
-from ordinary chat listings. There are no retry, cancellation or editing controls
+open. Viewing never retries a task or changes its permissions. Events and saved attachments use owner-only read endpoints. There are no retry, cancellation or editing controls
 in this view; scheduling changes still use the `wakeups` tool.
 
-New durable wakeup executions inherit the original source session's tool-audit
+Durable wakeup executions use the source session's tool-audit
 mode, not the profile default or whichever session is currently selected. Pending
 tool approvals appear in that source conversation in Web/TUI and can be delivered
 to its authorized private Telegram chat or enabled Web Push subscriptions.
@@ -143,7 +142,7 @@ its separate restricted tools; ordinary reminders do not execute agent tools.
 Each execution is limited to 16 model attempts (including provider retries) and
 five minutes from its original claim; downtime and human approval waiting consume
 this deadline. An expired attempt does not automatically rerun its tool calls.
-Intermediate text, tool results and plans stay internal. The agent may finish silently, send a useful
+Intermediate work is saved in the source dialogue, but is not sent as Telegram messages. The agent may finish silently, send a useful
 message, or schedule another one-shot follow-up. Task tools may run during quiet
 hours, but optional messages wait until `companion.quiet_start`/`quiet_end` allow
 delivery in `companion.timezone`. The saved message is delivered without rerunning

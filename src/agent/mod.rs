@@ -22,6 +22,7 @@ pub(crate) mod subagents;
 pub(crate) mod system_one;
 pub(crate) mod telegram_group;
 pub mod tools;
+mod wakeup_replies;
 
 pub use compact::CompactionProgress;
 pub use context::{ContextBuilder, LlmContext};

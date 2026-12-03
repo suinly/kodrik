@@ -94,6 +94,8 @@ pub(crate) enum Status {
 pub(crate) struct DurableWakeup {
     pub request: crate::agent::inbox::SubmissionRequest,
     pub deadline_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_generation: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -394,6 +396,7 @@ impl ReminderStore {
         id: &str,
         now: DateTime<Utc>,
         request: crate::agent::inbox::SubmissionRequest,
+        source_generation: Option<String>,
     ) -> anyhow::Result<Option<Reminder>> {
         self.update(|records| {
             let Some(record) = records.iter_mut().find(|r| r.id == id) else {
@@ -408,9 +411,26 @@ impl ReminderStore {
             record.durable = Some(DurableWakeup {
                 request,
                 deadline_at: now + chrono::Duration::minutes(5),
+                source_generation,
             });
             record.status = Status::Running;
             Ok(Some(record.clone()))
+        })
+    }
+
+    pub(crate) fn defer_unadmitted_wakeup(&self, id: &str) -> anyhow::Result<()> {
+        self.update(|records| {
+            let record = records
+                .iter_mut()
+                .find(|r| r.id == id)
+                .context("Wakeup disappeared")?;
+            ensure!(
+                record.status == Status::Running && record.durable.is_some(),
+                "Wakeup is not running"
+            );
+            record.status = Status::Pending;
+            record.durable = None;
+            Ok(())
         })
     }
 
@@ -473,9 +493,9 @@ impl ReminderStore {
             ensure!(
                 matches!(record.status, Status::Sending | Status::Running)
                     || (self.journal == "wakeups"
-                        && record.recipient.is_local()
                         && record.status == Status::Ready
-                        && status == Status::Completed),
+                        && (status == Status::Failed
+                            || (record.recipient.is_local() && status == Status::Completed))),
                 "Task is neither running nor sending"
             );
             record.status = status;
@@ -600,7 +620,11 @@ mod tests {
         let ready = reopened.due(now + chrono::Duration::seconds(2)).unwrap();
         assert_eq!(ready[0].status, Status::Ready);
         assert_eq!(ready[0].message.as_deref(), Some("Build passed"));
-        assert!(ready[0].completed_at.is_some_and(|at| at >= now && at <= Utc::now()));
+        assert!(
+            ready[0]
+                .completed_at
+                .is_some_and(|at| at >= now && at <= Utc::now())
+        );
         assert!(
             reopened
                 .claim(id, now + chrono::Duration::seconds(2))

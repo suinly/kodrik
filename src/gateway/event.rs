@@ -30,6 +30,8 @@ pub struct IncomingMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) webhook: Option<Box<serde_json::Value>>,
     pub(crate) telegram_group: Option<crate::agent::telegram_group::TelegramGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) telegram_reply_to: Option<i32>,
     pub images: Vec<crate::agent::Image>,
     pub files: Vec<crate::agent::file::FileAttachment>,
 }
@@ -65,6 +67,7 @@ impl IncomingMessage {
             guest_user_id: None,
             webhook: None,
             telegram_group: None,
+            telegram_reply_to: None,
             images: Vec::new(),
             files: Vec::new(),
         }

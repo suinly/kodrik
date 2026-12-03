@@ -76,6 +76,10 @@ pub(crate) struct RunRecord {
     pub manual_retry: bool,
     #[serde(default)]
     pub model_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wakeup_history_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wakeup_answer: Option<super::AssistantMessage>,
     #[serde(default)]
     pub deadline_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
@@ -166,6 +170,8 @@ impl Checkpoint {
                 interrupted_phase: None,
                 manual_retry: false,
                 model_limit: None,
+                wakeup_history_start: None,
+                wakeup_answer: None,
                 deadline_at: None,
                 next_retry_at: None,
                 model_retries: 0,

@@ -483,11 +483,10 @@ or “Cancel that build check”. Kodrik may also schedule a concrete follow-up 
 own initiative. It confirms scheduling only after saving. The default timezone
 is `companion.timezone`.
 
-Wakeups execute with the originating chat's tools and skills in a separate internal
-session. They may finish silently or send a useful message to the originating
-chat. Web, CLI/TUI and webhook results are saved in the original conversation
-history. Tasks survive `/new` and restarts; execution requires a running Kodrik
-process for the same user. Keep the gateway running for unattended work. Only
-pending tasks can be rescheduled or cancelled. Recurring schedules are unsupported.
-Use the installed `remindctl` skill for user-facing Apple Reminders. See
-[execution and delivery](companion.md#agent-wakeups).
+Wakeups execute with the originating chat's tools and skills in the session that
+scheduled them. They can finish silently or leave a reply in the source dialogue
+after quiet hours. In Telegram, reply directly to the wakeup message to continue
+that dialogue, even when another is selected. Tasks survive `/new` and restarts;
+keep Kodrik running for unattended work. Only pending tasks can be rescheduled or
+cancelled. Recurring schedules are unsupported. Use the `remindctl` skill for
+user-facing Apple Reminders. See [execution and delivery](companion.md#agent-wakeups).

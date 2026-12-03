@@ -290,10 +290,10 @@ mod tests {
             .new_session(&SessionId::new("telegram:test:-42"))
             .await
             .unwrap();
-        let id = store.execute_wakeup(
+        store.execute_wakeup(
             &Recipient { interface: "telegram:test".into(), chat: "-42".into() }, source.id().as_str(),
             serde_json::from_value(json!({"action":"create", "text":"Check isolation", "due_at":(Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()})).unwrap(),
-            Utc::now() - chrono::Duration::minutes(2)).unwrap()["wakeup"]["id"].as_str().unwrap().to_owned();
+            Utc::now() - chrono::Duration::minutes(2)).unwrap();
         drop(store);
         let store = ReminderStore::wakeups(&space);
         runner
@@ -321,11 +321,7 @@ mod tests {
         );
         assert!(!space.join("marker").exists());
         use crate::agent::session::SessionStore;
-        let history = sessions
-            .load(&SessionId::new(format!("companion:wakeup:{id}")))
-            .await
-            .unwrap()
-            .unwrap();
+        let history = sessions.load(source.id()).await.unwrap().unwrap();
         assert!(
             !serde_json::to_string(&history)
                 .unwrap()
@@ -341,14 +337,14 @@ mod tests {
             _: Option<&mpsc::Sender<AgentEvent>>,
         ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let Message::User(input) = &context.messages[0] else {
-                panic!("missing event")
-            };
-            self.seen.lock().unwrap().push(input.content.clone());
+            let input_index = context.messages.iter().rposition(|message| matches!(message, Message::User(input) if input.content.starts_with("INTERNAL WAKEUP EVENT"))).expect("missing event");
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("{:?}", context.messages));
             assert!(tools.iter().any(|tool| tool.name() == "exec_command"));
             assert!(tools.iter().any(|tool| tool.name() == "wakeups"));
-            let results = context
-                .messages
+            let results = context.messages[input_index..]
                 .iter()
                 .filter(|m| matches!(m, Message::ToolResult(_)))
                 .count();
@@ -367,12 +363,12 @@ mod tests {
             }
             let message = match results {
                 0 => Message::ToolCall(ToolCall {
-                    call_id: "shell".into(),
+                    call_id: format!("shell-{input_index}"),
                     name: "exec_command".into(),
                     arguments: json!({"cmd":"sh -c 'printf x >> marker'", "workdir":self.root}),
                 }),
                 1 => Message::ToolCall(ToolCall {
-                    call_id: "follow-up".into(),
+                    call_id: format!("follow-up-{input_index}"),
                     name: "wakeups".into(),
                     arguments: json!({"action":"create", "instruction":"Follow up on build", "due_at":(Utc::now() + chrono::Duration::days(30)).to_rfc3339()}),
                 }),
@@ -547,6 +543,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn durable_wakeup_continues_inactive_source_history() {
+        use crate::agent::session::{SessionStore, SqliteSessionStore};
+        let root = tempfile::tempdir().unwrap();
+        let (mut scheduler, model) = setup(root.path(), r#"{"message":"Build passed"}"#);
+        let sessions = Arc::new(
+            SqliteSessionStore::open_async(root.path().join("sessions"))
+                .await
+                .unwrap(),
+        );
+        scheduler.runner = Arc::new(AgentRunner::new(
+            Arc::new(Agent::new(
+                model.clone(),
+                ToolRegistry::default()
+                    .register(Arc::new(ExecCommandTool))
+                    .register(Arc::new(WakeupTool::new(root.path()))),
+                ContextBuilder::new("test"),
+            )),
+            sessions.clone(),
+        ));
+        let conversation = SessionId::new("telegram:test:42");
+        let mut source = scheduler.runner.new_session(&conversation).await.unwrap();
+        let id = create(&scheduler.store, source.id().as_str());
+        source.push(Message::Assistant(crate::agent::AssistantMessage {
+            content: "Written after scheduling".into(),
+        }));
+        sessions.save(&source).await.unwrap();
+        let current = scheduler.runner.new_session(&conversation).await.unwrap();
+        let now = Utc::now();
+        let task = scheduler.store.due(now).unwrap().pop().unwrap();
+        let chat = Chat::new(false);
+        scheduler
+            .runner
+            .execute_wakeup(Some(&chat), &scheduler.store, &task, now)
+            .await
+            .unwrap();
+        let ready = scheduler
+            .store
+            .due(now)
+            .unwrap()
+            .into_iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        let saved = sessions.load(source.id()).await.unwrap().unwrap();
+        assert!(
+            saved
+                .messages()
+                .iter()
+                .any(|m| matches!(m, Message::ToolResult(_)))
+        );
+        assert!(
+            !saved
+                .messages()
+                .iter()
+                .any(|m| matches!(m, Message::Assistant(a) if a.content.contains("Build passed")))
+        );
+        assert!(model.seen.lock().unwrap()[0].contains("Written after scheduling"));
+        use chrono::Timelike;
+        scheduler.config.quiet_start = (now.hour() + 1) % 24;
+        scheduler.config.quiet_end = (now.hour() + 2) % 24;
+        scheduler
+            .runner
+            .deliver_wakeup(
+                Some(&chat),
+                &scheduler.store,
+                &ready,
+                &scheduler.config,
+                now,
+            )
+            .await
+            .unwrap();
+        let saved = sessions.load(source.id()).await.unwrap().unwrap();
+        assert!(
+            matches!(saved.messages().last(), Some(Message::Assistant(a)) if a.content == "Build passed")
+        );
+        assert!(
+            sessions
+                .load(current.id())
+                .await
+                .unwrap()
+                .unwrap()
+                .messages()
+                .is_empty()
+        );
+        assert_eq!(
+            sessions.active_id(&conversation).await.unwrap(),
+            *current.id()
+        );
+    }
+
+    #[tokio::test]
     async fn wakeup_follow_up_keeps_personal_source_after_restart() {
         use crate::agent::session::{SessionStore, SqliteSessionStore};
         let root = tempfile::tempdir().unwrap();
@@ -589,14 +675,19 @@ mod tests {
                 .execute_wakeup(Some(&Chat::new(false)), &store, &task, now)
                 .await
                 .unwrap();
-            let internal = sessions
-                .load(&SessionId::new(format!("companion:wakeup:{}", task.id)))
+            let history = sessions
+                .load(&SessionId::new(&source_id))
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(history.generation(), source_generation);
             assert_eq!(
-                internal.approval_parent,
-                Some((source_id.clone(), source_generation.clone()))
+                history
+                    .messages()
+                    .iter()
+                    .filter(|message| matches!(message, Message::ToolResult(_)))
+                    .count(),
+                (turn as usize + 1) * 2
             );
             let saved: Vec<crate::agent::reminders::Reminder> =
                 serde_json::from_slice(&std::fs::read(root.path().join("wakeups.json")).unwrap())
@@ -666,14 +757,16 @@ mod tests {
             .execute_wakeup(Some(&Chat::new(false)), &store, &task, Utc::now())
             .await
             .unwrap();
-        let internal = SessionId::new(format!("companion:wakeup:{id}"));
-        let history = sessions.load(&internal).await.unwrap().unwrap();
-        let expected = json!([source.id().as_str(), source.generation()]);
-        assert_eq!(
-            serde_json::to_value(&history).unwrap()["approval_parent"],
-            expected
+        let internal = format!("companion:wakeup:{id}");
+        let history = sessions.load(source.id()).await.unwrap().unwrap();
+        assert_eq!(history.generation(), source.generation());
+        assert!(
+            sessions
+                .load(&SessionId::new(&internal))
+                .await
+                .unwrap()
+                .is_none()
         );
-
         // A crash after the terminal checkpoint must not rebind to a reset source.
         sessions
             .save(&Session::new(source.id().clone()))
@@ -692,11 +785,10 @@ mod tests {
         let reopened = SqliteSessionStore::open_async(root.path().join("sessions"))
             .await
             .unwrap();
-        let history = reopened.load(&internal).await.unwrap().unwrap();
-        assert_eq!(
-            serde_json::to_value(&history).unwrap()["approval_parent"],
-            expected
-        );
+        let history = reopened.load(source.id()).await.unwrap().unwrap();
+        assert_ne!(history.generation(), source.generation());
+        assert!(history.messages().is_empty());
+        assert_eq!(store.history().unwrap()[0].status, Status::Failed);
         assert_eq!(
             std::fs::read_to_string(root.path().join("marker")).unwrap(),
             "x"
@@ -797,7 +889,7 @@ mod tests {
                 input.request_id = request_id.clone();
                 let request = SubmissionRequest::new(&internal, input, BusyMode::FollowUp);
                 store
-                    .claim_durable(&deleted, Utc::now(), request.clone())
+                    .claim_durable(&deleted, Utc::now(), request.clone(), None)
                     .unwrap()
                     .unwrap();
                 sessions.submit(request).await.unwrap();
@@ -956,17 +1048,13 @@ mod tests {
                 saved.iter().find(|task| task.id == id).unwrap().status,
                 Status::Completed
             );
-            let internal = sessions
-                .load(&SessionId::new(format!("companion:wakeup:{id}")))
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                internal.approval_parent,
-                Some((
-                    source.id().as_str().to_owned(),
-                    source.generation().to_owned()
-                ))
+            let history = sessions.load(source.id()).await.unwrap().unwrap();
+            assert_eq!(history.generation(), source.generation());
+            assert!(
+                history
+                    .messages()
+                    .iter()
+                    .any(|message| matches!(message, Message::ToolResult(_)))
             );
         }
     }
@@ -1113,8 +1201,6 @@ mod tests {
             "x"
         );
         assert!(chat.sent.lock().unwrap().is_empty());
-        assert!(model.seen.lock().unwrap()[0].contains(source.id().as_str()));
-        assert!(model.seen.lock().unwrap()[0].contains(current.id().as_str()));
         assert_eq!(
             records(&scheduler.store)["wakeups"]
                 .as_array()
@@ -1147,9 +1233,7 @@ mod tests {
         );
         let active = scheduler.runner.load_session(conversation).await.unwrap();
         assert_eq!(active.id(), current.id());
-        assert!(
-            matches!(&active.messages()[0], Message::Assistant(m) if m.content == "Build passed")
-        );
+        assert!(active.messages().is_empty());
         assert!(
             scheduler
                 .runner
@@ -1163,7 +1247,7 @@ mod tests {
             .execute(json!({"query":"Check build"}))
             .await
             .unwrap();
-        assert_eq!(output.output["results"], json!([]));
+        assert!(!output.output["results"].as_array().unwrap().is_empty());
         assert!(reopened.store.claim(&id, day).unwrap().is_none());
     }
 
@@ -1175,7 +1259,12 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (scheduler, model) = setup(root.path(), result);
-            let id = create(&scheduler.store, "source");
+            let source = scheduler
+                .runner
+                .new_session(&SessionId::new("telegram:test:42"))
+                .await
+                .unwrap();
+            let id = create(&scheduler.store, source.id().as_str());
             let chat = Arc::new(Chat::new(false));
             let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
             scheduler.check(&interfaces, Utc::now()).await.unwrap();
@@ -1198,7 +1287,12 @@ mod tests {
     async fn wakeups_exhausted_budget_preserves_transcript_without_replaying_tools() {
         let root = tempfile::tempdir().unwrap();
         let (scheduler, model) = setup(root.path(), "loop");
-        let id = create(&scheduler.store, "source");
+        let source = scheduler
+            .runner
+            .new_session(&SessionId::new("telegram:test:42"))
+            .await
+            .unwrap();
+        create(&scheduler.store, source.id().as_str());
         let chat = Arc::new(Chat::new(false));
         let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
         scheduler.check(&interfaces, Utc::now()).await.unwrap();
@@ -1216,7 +1310,7 @@ mod tests {
             &std::fs::read(
                 root.path()
                     .join("sessions")
-                    .join(format!("companion:wakeup:{id}.json")),
+                    .join(format!("{}.json", source.id().as_str())),
             )
             .unwrap(),
         )
@@ -1233,10 +1327,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn wakeups_timeout_is_uncertain_and_saves_internal_event_without_retry() {
+    async fn wakeups_timeout_is_uncertain_and_saves_source_event_without_retry() {
         let root = tempfile::tempdir().unwrap();
         let (scheduler, model) = setup(root.path(), "stall");
-        let id = create(&scheduler.store, "source");
+        let source = scheduler
+            .runner
+            .new_session(&SessionId::new("telegram:test:42"))
+            .await
+            .unwrap();
+        create(&scheduler.store, source.id().as_str());
         let chat = Arc::new(Chat::new(false));
         let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
         let started = tokio::time::Instant::now();
@@ -1259,7 +1358,7 @@ mod tests {
             &std::fs::read(
                 root.path()
                     .join("sessions")
-                    .join(format!("companion:wakeup:{id}.json")),
+                    .join(format!("{}.json", source.id().as_str())),
             )
             .unwrap(),
         )
@@ -1274,7 +1373,12 @@ mod tests {
     async fn wakeups_unknown_delivery_does_not_retry_and_revoked_chat_does_not_execute() {
         let root = tempfile::tempdir().unwrap();
         let (scheduler, model) = setup(root.path(), "{\"message\":\"Build passed\"}");
-        let id = create(&scheduler.store, "source");
+        let source = scheduler
+            .runner
+            .new_session(&SessionId::new("telegram:test:42"))
+            .await
+            .unwrap();
+        let id = create(&scheduler.store, source.id().as_str());
         let mut chat = Chat::new(false);
         chat.unknown = true;
         chat.allowed.store(false, Ordering::SeqCst);

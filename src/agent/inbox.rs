@@ -366,6 +366,8 @@ pub(crate) struct SubmissionRecord {
     pub status: SubmissionStatus,
     pub run_id: Option<String>,
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_wakeup_generation: Option<String>,
     #[serde(default)]
     pub answer: Option<super::AssistantMessage>,
     #[serde(skip)]
@@ -395,10 +397,10 @@ impl SubmissionRequest {
                 file.as_object_mut().unwrap().remove("path");
             }
         }
-        payload["message"]
-            .as_object_mut()
-            .unwrap()
-            .remove("request_id");
+        let message = payload["message"].as_object_mut().unwrap();
+        message.remove("request_id");
+        // Telegram already included the reply in the rendered context before it had routing metadata.
+        message.remove("telegram_reply_to");
         Ok(format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&payload)?)
@@ -450,6 +452,14 @@ pub(crate) fn admit_submission(
         record.duplicate = true;
         return Ok(record);
     }
+    let telegram_target = if bound_session.is_none() && !request.control {
+        super::wakeup_replies::target(tx, &request)?
+    } else {
+        None
+    };
+    let bound_session = bound_session.or(telegram_target
+        .as_ref()
+        .map(|(session, _)| session.as_str()));
     let target = match bound_session {
         Some(id) => id.to_owned(),
         None => active_session(tx, &request.conversation_id)?,
@@ -498,19 +508,20 @@ pub(crate) fn admit_submission(
         |r| r.get(0),
     )?;
     let control_pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=?1 AND status='Queued' AND json_extract(payload,'$.request.control')=1)",[&request.conversation_id],|r|r.get(0))?;
-    let (run_id, session_id) = if request.mode == BusyMode::Steer && !control_pending {
-        live.map(|(r, s)| {
-            if s == target {
-                (Some(r), Some(s))
-            } else {
-                // A notification may switch the channel while its previous run finishes.
-                (None, Some(target))
-            }
-        })
-        .unwrap_or_default()
-    } else {
-        (None, None)
-    };
+    let (run_id, session_id) =
+        if request.mode == BusyMode::Steer && telegram_target.is_none() && !control_pending {
+            live.map(|(r, s)| {
+                if s == target {
+                    (Some(r), Some(s))
+                } else {
+                    // A notification may switch the channel while its previous run finishes.
+                    (None, Some(target))
+                }
+            })
+            .unwrap_or_default()
+        } else {
+            (None, None)
+        };
     // Only genuinely new input resumes a blocked queue; duplicate delivery cannot.
     if !request.control {
         tx.execute(
@@ -527,6 +538,7 @@ pub(crate) fn admit_submission(
         status: SubmissionStatus::Queued,
         run_id,
         session_id: session_id.or_else(|| bound_session.map(str::to_owned)),
+        telegram_wakeup_generation: telegram_target.map(|(_, generation)| generation),
         answer: None,
         duplicate: false,
     };
@@ -650,6 +662,12 @@ impl AgentRunner {
         &self,
         mut request: SubmissionRequest,
     ) -> anyhow::Result<SubmissionRecord> {
+        // A reply may arrive before the send receipt is committed locally.
+        let _delivery = if request.message.telegram_reply_to.is_some() && !request.control {
+            Some(self.wakeup_delivery.lock().await)
+        } else {
+            None
+        };
         self.prepare_submission(&mut request);
         self.sessions
             .runtime_store()
@@ -701,13 +719,17 @@ pub(super) fn checkpoint_submissions(
             _ => SubmissionStatus::Running,
         };
         if matches!(run.phase, RunPhase::Completed) {
-            record.answer = session.messages().iter().rev().find_map(|m| {
-                if let super::message::Message::Assistant(a) = m {
-                    Some(a.clone())
-                } else {
-                    None
-                }
-            });
+            record.answer = if run.wakeup_history_start.is_some() {
+                run.wakeup_answer.clone()
+            } else {
+                session.messages().iter().rev().find_map(|m| {
+                    if let super::message::Message::Assistant(a) = m {
+                        Some(a.clone())
+                    } else {
+                        None
+                    }
+                })
+            };
         }
         write_record(db, &record)?;
     }
@@ -753,10 +775,12 @@ impl SqliteSessionStore {
             let mut statement=db.prepare("SELECT payload FROM submissions WHERE conversation_id=?1 AND status='Queued' ORDER BY sequence")?;
             let rows=statement.query_map([&run.conversation_id],|r|r.get::<_,Vec<u8>>(0))?;
             let mut result=vec![];
+            let active = active_session(db, &run.conversation_id)?;
             for row in rows {
                 let record:SubmissionRecord=serde_json::from_slice(&row?)?;
                 if run.submission_ids.contains(&record.id){continue;}
-                if record.request.isolated!=run.isolated.unwrap_or(record.request.isolated) || record.session_id.as_deref().is_some_and(|id|id!=run.session_id) || record.request.control || record.request.mode!=BusyMode::Steer || record.run_id.as_deref().is_some_and(|id|id!=run.id) {break;}
+                // A reply-bound turn may be running a different session than the chat's active one.
+                if record.request.isolated!=run.isolated.unwrap_or(record.request.isolated) || record.session_id.as_deref().unwrap_or(&active)!=run.session_id || record.telegram_wakeup_generation.is_some() || record.request.control || record.request.mode!=BusyMode::Steer || record.run_id.as_deref().is_some_and(|id|id!=run.id) {break;}
                 result.push(record);
             }
             Ok(result)
@@ -944,5 +968,26 @@ impl AgentRunner {
         super::run_state::CURRENT_EXECUTION
             .scope(_guard.ownership.clone(), store.commit_control(&record.id))
             .await
+    }
+}
+
+impl SqliteSessionStore {
+    pub(crate) async fn submit_wakeup(
+        &self,
+        request: SubmissionRequest,
+        source: String,
+    ) -> anyhow::Result<SubmissionRecord> {
+        let hash = request.hash()?;
+        self.with_connection(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let record = admit_submission(&tx, request, hash, Some(&source))?;
+            ensure!(
+                record.session_id.as_deref() == Some(source.as_str()),
+                "Wakeup submission source changed"
+            );
+            tx.commit()?;
+            Ok(record)
+        })
+        .await
     }
 }

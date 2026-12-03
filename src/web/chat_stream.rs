@@ -162,6 +162,10 @@ impl SnapshotProjection {
         true
     }
     pub(crate) fn snapshot(&mut self, view: &RunView) -> Option<Value> {
+        self.project(view, None)
+    }
+
+    pub(super) fn project(&mut self, view: &RunView, start: Option<usize>) -> Option<Value> {
         if !self.accept(&view.run.id, view.revision) {
             return None;
         }
@@ -176,7 +180,10 @@ impl SnapshotProjection {
         }
         // The browser receives the preview once, on the running tool step only.
         live.as_object_mut().unwrap().remove("tool_output");
-        let mut messages = history(&view.session);
+        let mut messages = match start {
+            Some(start) => history_range(&view.session, start, view.session.messages().len()),
+            None => history(&view.session),
+        };
         if let Some(preview) = active_tool_preview(view) {
             attach_live_output(&mut messages, preview);
         }
