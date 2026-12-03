@@ -2116,7 +2116,27 @@ test('home introduces the agent and installation without account links in both l
         await expect(install).toHaveAttribute('href','#installation');
         await expect(page.locator('header').first().getByRole('link',{name:'GitHub',exact:true})).toHaveAttribute('href','https://github.com/suinly/kodrik');
         await expect(page.locator('#capabilities article')).toHaveCount(6);
-        await expect(page.locator('#capabilities')).toContainText(locale==='ru-RU'?'дневник тренировок':'workout journal');
+        await expect(page.locator('#home-title')).toHaveText(locale==='ru-RU'?'Локальный ИИ-агент с открытым кодом':'An open-source local AI agent');
+        await expect(page.locator('section[aria-labelledby="home-title"] form, section[aria-labelledby="home-title"] [role="tablist"]')).toHaveCount(0);
+        await expect(page.locator('#examples')).toHaveCount(0);
+        const previews=page.locator('#interface-preview');
+        await expect(previews.locator('figure')).toHaveCount(2);
+        const images=previews.locator('img');
+        await expect(images).toHaveCount(2);
+        for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
+        assert.ok(await images.evaluateAll(async (images,theme)=>{
+          await Promise.all(images.map(image=>image.decode()));
+          return images.every(image=>image.naturalWidth===1200 && image.alt && image.currentSrc.endsWith(`-${document.documentElement.lang}-${theme}.webp`) && !image.closest('a,button'));
+        },colorScheme));
+        const dialogs=previews.getByRole('group');
+        const reminder=dialogs.getByRole('button',{name:locale==='ru-RU'?'Напоминание в Telegram':'Telegram reminder'});
+        await reminder.focus();
+        await reminder.press('Enter');
+        await expect(reminder).toHaveAttribute('aria-pressed','true');
+        await expect(previews.locator('[aria-live]')).toContainText(locale==='ru-RU'?'разовое напоминание':'one-time reminder');
+        await dialogs.getByRole('button',{name:locale==='ru-RU'?'Работа с проектом':'Working on a project'}).click();
+        await expect(previews.locator('[aria-live]')).toContainText('booking.test.ts · 3 passed');
+        await expect(previews.locator('form')).toHaveCount(0);
         await expect(page.locator('#local-first')).toContainText(locale==='ru-RU'?'на вашем компьютере':'on your computer');
         await expect(page.locator('#local-first-title')).toHaveText(locale==='ru-RU'?'Данные на вашем компьютере':'Your data stays local');
         await expect(page.locator('a[href*="auth/"], a[href*="app/chat"], form[action*="auth/"]')).toHaveCount(0);
@@ -2125,6 +2145,14 @@ test('home introduces the agent and installation without account links in both l
         else assert.doesNotMatch(await page.locator('main').innerText(),/Local-first|\bAI\b/);
         await expect(page.locator('#installation code').filter({hasText:'brew install suinly/tap/kodrik'})).toBeVisible();
         await expect(page.locator('#installation code').filter({hasText:'[gateway]'})).toBeVisible();
+        const linux=page.locator('#installation').getByRole('link',{name:locale==='ru-RU'?'Установка на Linux':'Linux installation',exact:true});
+        const windows=page.locator('#installation').getByRole('link',{name:locale==='ru-RU'?'Установка на Windows':'Windows installation',exact:true});
+        await expect(linux).toBeVisible();
+        await expect(linux).toHaveAttribute('href','https://github.com/suinly/kodrik/blob/main/docs/linux.md');
+        await expect(windows).toBeVisible();
+        await expect(windows).toHaveAttribute('href','https://github.com/suinly/kodrik/blob/main/docs/windows.md#install-a-ready-made-windows-zip');
+        await expect(page.locator('#installation')).toContainText('glibc 2.39');
+        await expect(page.locator('#installation')).toContainText('PowerShell');
         await expect(page.locator('#installation code').filter({hasText:'chmod 600 ~/.kodrik/config.toml'})).toBeVisible();
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         await install.click();
@@ -2142,51 +2170,6 @@ test('home introduces the agent and installation without account links in both l
         await expect(page.locator('main')).toBeFocused();
         assert.equal(page.context().pages().length,1);
       }
-      await page.context().close();
-    }
-  } finally {await browser.close();}
-});
-
-test('home workout example updates its journal and chart locally and can be reset', {timeout:60000},async()=>{
-  const browser=await chromium.launch({headless:true});
-  try {
-    for(const locale of ['ru-RU','en-US']) for(const reducedMotion of ['no-preference','reduce']) {
-      const page=await browser.newPage({locale,reducedMotion,viewport:{width:390,height:844}});
-      const errors=[];
-      page.on('pageerror',error=>errors.push(error.message));
-      await page.goto(base);
-      const demo=page.getByRole('region',{name:locale==='ru-RU'?'Дневник тренировок':'Workout journal',exact:true});
-      await expect(demo).toBeVisible();
-      const input=demo.getByRole('spinbutton');
-      const add=demo.getByRole('button',{name:locale==='ru-RU'?'Добавить тренировку':'Add workout',exact:true});
-      const chart=demo.getByRole('img',{name:locale==='ru-RU'?/Длительность тренировок/:/Workout duration/});
-      await expect(chart).toHaveAccessibleName(/80/);
-      const originalPlot=await chart.screenshot({animations:'disabled'});
-      await input.fill('');
-      await input.press('Tab');
-      await expect(add).toBeDisabled();
-      await input.fill('45');
-      await input.press('Tab');
-      await expect(add).toBeEnabled();
-      const apiRequests=[];
-      page.on('request',request=>{if(new URL(request.url()).pathname.includes('/api/')) apiRequests.push(request.url())});
-      await add.click();
-      await expect(demo.getByTestId('workout-entry')).toContainText('45');
-      await expect(chart).toHaveAccessibleName(/125/);
-      if(reducedMotion==='reduce') assert.equal(await demo.locator('.workout-chart-updated').evaluate(element=>getComputedStyle(element).animationName),'none');
-      assert.notDeepEqual(await chart.screenshot({animations:'disabled'}),originalPlot);
-      await expect(add).toBeDisabled();
-      await demo.getByRole('button',{name:locale==='ru-RU'?'Сбросить пример':'Reset example',exact:true}).click();
-      await expect(input).toHaveValue('30');
-      await expect(chart).toHaveAccessibleName(/80/);
-      await expect(demo.getByTestId('workout-entry')).toHaveCount(0);
-      await expect(add).toBeEnabled();
-      await input.press('Enter');
-      await expect(demo.getByTestId('workout-entry')).toContainText('30');
-      await expect(chart).toHaveAccessibleName(/110/);
-      assert.deepEqual(apiRequests,[]);
-      assert.deepEqual(errors,[]);
-      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       await page.context().close();
     }
   } finally {await browser.close();}
