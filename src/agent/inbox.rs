@@ -546,7 +546,6 @@ pub(crate) fn admit_submission(
     Ok(record)
 }
 impl SqliteSessionStore {
-    #[cfg(test)]
     pub(crate) async fn session_busy(&self, id: &str) -> anyhow::Result<bool> {
         let id = id.to_owned();
         self.with_connection(move |db| session_busy_in(db, &id))
