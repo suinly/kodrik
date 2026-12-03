@@ -122,6 +122,7 @@ export const en = {
   'Сейчас': 'Now',
   'Пробуждение запланировано': 'Wakeup scheduled',
   'Пробуждение выполнено': 'Wakeup completed',
+  'Пробуждение отменено': 'Wakeup cancelled',
   'Время выполнения не записано': 'Completion time was not recorded',
   'Пробуждения': 'Wakeups',
   'Статистика токенов': 'Token statistics',

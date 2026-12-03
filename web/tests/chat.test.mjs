@@ -5429,6 +5429,28 @@ test('web chat ignores a legacy automatic handoff target',{timeout:60000},async(
   } finally {await browser.close();}
 });
 
+test('a scheduled wakeup card updates after cancellation without reloading the chat',{timeout:30000},async()=>{
+  const {id}=await(await request('sessions',{})).json();
+  const browser=await chromium.launch({headless:true});
+  try {
+    const page=await signedPage(browser,{viewport:{width:1280,height:900}});
+    const task={id:'wakeup-one',text:'Check build after lunch',due_at:'2026-11-13T12:00:00Z',source_session:id,status:'pending'};
+    const message={id:`${id}:0`,role:'assistant',parts:[{type:'dynamic-tool',toolCallId:'schedule',toolName:'wakeups',state:'output-available',input:{action:'create'},output:{wakeup:task}}]};
+    const snapshot={type:'snapshot',session_id:id,revision:1,busy:false,cancel_requested:false,phase:'Completed',blocked_reason:null,live:{current:null,interrupted:null},queued:[],messages:[message]};
+    let status='pending';
+    await page.route(`**/sessions/${id}/events`,route=>route.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
+    await page.route(`**/sessions/${id}/run`,route=>route.fulfill({json:snapshot}));
+    await page.route('**/api/wakeups',route=>route.fulfill({json:[{...task,instruction:task.text,status}]}));
+    await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
+    const card=page.locator('[data-message-id]').filter({hasText:task.text});
+    await expect(card).toContainText('Пробуждение запланировано');
+
+    status='cancelled';
+    await expect(card).toContainText('Пробуждение отменено');
+    await expect(card).not.toContainText('Пробуждение запланировано');
+  } finally {await browser.close()}
+});
+
 test('wakeups dashboard restores pathname deep links and sidebar selections read-only',{timeout:45000},async()=>{
   const browser=await chromium.launch({headless:true});
   try {

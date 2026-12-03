@@ -3,7 +3,7 @@ import {locale,t} from '../utils/i18n'
 import {type ChatMessage, type EnvironmentStatus} from '../utils/api'
 import {groupMessageParts,formatMessageTime,handoffNotice,type ToolPart} from '../utils/chat-presentation'
 import type {Wakeup} from '../utils/wakeups'
-const props=defineProps<{ message: ChatMessage; environment?:EnvironmentStatus|null; actions?:boolean;superseded?:Set<string>;status?:string;editable?:boolean;saving?:boolean;searchSelected?:boolean;completedWakeups?:ReadonlyMap<string,Wakeup> }>()
+const props=defineProps<{ message: ChatMessage; environment?:EnvironmentStatus|null; actions?:boolean;superseded?:Set<string>;status?:string;editable?:boolean;saving?:boolean;searchSelected?:boolean;wakeupsById?:ReadonlyMap<string,Wakeup> }>()
 const emit=defineEmits<{prompt:[text:string];edit:[text:string];version:[id:string]}>()
 const blocks=computed(()=>{
   const {id,role,parts}=props.message
@@ -29,9 +29,14 @@ function scheduledWakeup(tool:ToolPart,session:string) {
   const {id,text,due_at,source_session}=tool.output.wakeup
   if(source_session!==session || typeof id!=='string' || !id.trim() || typeof text!=='string' || !text.trim()
     || typeof due_at!=='string' || !Number.isFinite(Date.parse(due_at))) return null
-  const record=props.completedWakeups?.get(id)
-  const completed=record?.source_session===session
-  return {callId:tool.toolCallId,text,completed,time:completed ? record?.completed_at : due_at}
+  const record=props.wakeupsById?.get(id)
+  if(record?.source_session===session) {
+    if(record.status==='cancelled') return {callId:tool.toolCallId,text,label:'Пробуждение отменено',icon:'i-lucide-circle-x'}
+    if(record.completed_at || ['ready','sending','completed','sent'].includes(record.status)) {
+      return {callId:tool.toolCallId,text,label:'Пробуждение выполнено',icon:'i-lucide-circle-check',time:record.completed_at,missingTime:'Время выполнения не записано'}
+    }
+  }
+  return {callId:tool.toolCallId,text,label:'Пробуждение запланировано',icon:'i-lucide-alarm-clock',time:due_at}
 }
 function beginEdit() {
   text.value=props.message.parts.filter(part=>part.type==='text').map(part=>part.text).join('\n')
@@ -74,12 +79,12 @@ function beginEdit() {
           <template v-else>
             <ChatToolSteps :tools="block.tools" :environment="environment" />
             <div v-for="wakeup in block.wakeups" :key="wakeup.callId" class="flex min-w-0 items-start gap-2 rounded-lg border border-default px-3 py-2 text-sm">
-              <UIcon :name="wakeup.completed ? 'i-lucide-circle-check' : 'i-lucide-alarm-clock'" class="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
+              <UIcon :name="wakeup.icon" class="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
               <div class="min-w-0">
                 <p class="text-xs text-muted">
-                  {{ t(wakeup.completed ? 'Пробуждение выполнено' : 'Пробуждение запланировано') }} ·
-                  <time v-if="wakeup.time" :datetime="wakeup.time">{{ wakeupDateFormat.format(new Date(wakeup.time)) }}</time>
-                  <span v-else>{{ t('Время выполнения не записано') }}</span>
+                  {{ t(wakeup.label) }}
+                  <template v-if="wakeup.time"> · <time :datetime="wakeup.time">{{ wakeupDateFormat.format(new Date(wakeup.time)) }}</time></template>
+                  <span v-else-if="wakeup.missingTime"> · {{ t(wakeup.missingTime) }}</span>
                 </p>
                 <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ wakeup.text }}</p>
               </div>

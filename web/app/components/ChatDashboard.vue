@@ -90,9 +90,8 @@ const wakeups = useWakeups(computed(()=>section.value==='wakeups'),computed(()=>
   owner.value && dashboardVisible.value==='visible' && (conversationVisible.value && !!selected.value
     || (section.value==='chat' || showEvents.value) && (desktop.value || menu.value)),
 ))
-const completedWakeups=computed(()=>new Map(wakeups.items
-  .filter(item=>owner.value && !!selected.value && item.source_session===selected.value.id
-    && (item.completed_at || ['ready','sending','completed','sent'].includes(item.status)))
+const wakeupsById=computed(()=>new Map(wakeups.items
+  .filter(item=>owner.value && !!selected.value && item.source_session===selected.value.id)
   .map(item=>[item.id,item])))
 const countdownNow=ref(Date.now())
 const countdownFormat=computed(()=>new Intl.RelativeTimeFormat(locale.value,{style:'short'}))
@@ -1012,7 +1011,7 @@ onMounted(() => {
           <p v-else-if="checkingOwner" role="status" class="p-4 text-sm text-muted">{{ t('Загрузка статистики…') }}</p>
           <p v-else role="alert" class="p-4 text-sm text-error">{{ t('Пользователи доступны только владельцу.') }}</p>
         </div>
-        <ChatConversation v-if="selected || !initializing" v-show="conversationVisible" ref="conversationView" :key="conversationKey" :browser-sidebar="browserSidebar" :conversation="selected ?? homeConversation" :completed-wakeups="completedWakeups" :draft-state="draftFor(selected?.id ?? 'new')" :start="selected ? undefined : () => create(true)" :active="conversationVisible" :blocked="creating" :initial-snapshot="conversationSeed" :navigation-revision="navigationRevision" :initial-search="conversationSearch" :search-open="conversationSearchOpen" @close-search="conversationSearchOpen=false;conversationSearch=''" @read="refreshAfterConversationChange" @saved="refreshAfterConversationChange" @navigate="openVersion" @removed="removed" @new="newDraft" />
+        <ChatConversation v-if="selected || !initializing" v-show="conversationVisible" ref="conversationView" :key="conversationKey" :browser-sidebar="browserSidebar" :conversation="selected ?? homeConversation" :wakeups-by-id="wakeupsById" :draft-state="draftFor(selected?.id ?? 'new')" :start="selected ? undefined : () => create(true)" :active="conversationVisible" :blocked="creating" :initial-snapshot="conversationSeed" :navigation-revision="navigationRevision" :initial-search="conversationSearch" :search-open="conversationSearchOpen" @close-search="conversationSearchOpen=false;conversationSearch=''" @read="refreshAfterConversationChange" @saved="refreshAfterConversationChange" @navigate="openVersion" @removed="removed" @new="newDraft" />
       </template>
     </UDashboardPanel>
   </UDashboardGroup>

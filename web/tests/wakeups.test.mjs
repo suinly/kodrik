@@ -178,14 +178,17 @@ test('chat shows a literal scheduling event outside closed tool steps only in th
     }
     await page.evaluate(({message,wakeup})=>{
       props.message=message;
-      props.completedWakeups=new Map([[wakeup.id,{...wakeup,source_session:'web:fork',completed_at:'2026-11-13T12:05:00Z'}]]);
+      props.wakeupsById=new Map([[wakeup.id,{...wakeup,source_session:'web:fork',completed_at:'2026-11-13T12:05:00Z'}]]);
     },{message,wakeup});
     await expect(event).toBeVisible();
-    await page.evaluate(wakeup=>{props.completedWakeups=new Map([[wakeup.id,{...wakeup,completed_at:'2026-11-13T12:05:00Z'}]])},wakeup);
+    await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,{...wakeup,completed_at:'2026-11-13T12:05:00Z'}]])},wakeup);
     await expect(page.getByText('Wakeup completed',{exact:false})).toBeVisible();
     await expect(time).toHaveAttribute('datetime','2026-11-13T12:05:00Z');
-    await page.evaluate(wakeup=>{props.completedWakeups=new Map([[wakeup.id,wakeup]])},wakeup);
+    await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,wakeup]])},wakeup);
     await expect(page.getByText('Wakeup completed',{exact:false})).toBeVisible();
+    await expect(time).toHaveCount(0);
+    await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,{...wakeup,status:'cancelled'}]])},wakeup);
+    await expect(page.getByText('Wakeup cancelled',{exact:true})).toBeVisible();
     await expect(time).toHaveCount(0);
   } finally {await browser.close()}
 });
