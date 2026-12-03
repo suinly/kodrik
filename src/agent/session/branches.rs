@@ -6,7 +6,6 @@ use crate::{
             AdmissionRejected, BusyMode, SubmissionRequest, active_session, admit_submission,
             session_busy_in,
         },
-        message::Message,
     },
     gateway::{IncomingMessage, InterfaceId},
 };
@@ -145,7 +144,7 @@ impl SqliteSessionStore {
             .messages()
             .iter()
             .enumerate()
-            .filter_map(|(index, message)| matches!(message, Message::User(_)).then_some(index))
+            .filter_map(|(index, message)| message.visible_user().map(|_| index))
             .chain(std::iter::once(session.messages().len()))
             .collect::<Vec<_>>();
         self.with_connection(move |db| {
@@ -232,10 +231,7 @@ impl AgentRunner {
             .messages()
             .iter()
             .enumerate()
-            .filter_map(|(index, message)| match message {
-                Message::User(user) => Some((index, user)),
-                _ => None,
-            })
+            .filter_map(|(index, message)| message.visible_user().map(|user| (index, user)))
             .nth(user_turn)
             .context("User message not found")?;
         for file in &user.files {

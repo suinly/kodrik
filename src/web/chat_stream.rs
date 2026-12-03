@@ -39,8 +39,13 @@ pub(super) fn history(session: &Session) -> Vec<Value> {
 
 pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<Value> {
     let mut messages: Vec<Value> = vec![];
+    let mut assistant = false;
     for (index, message) in session.messages().iter().enumerate().take(end).skip(start) {
         if let Message::User(user) = message {
+            assistant = false;
+            if user.is_wakeup_event() {
+                continue;
+            }
             let mut text = json!({"type":"text", "text":user.content});
             if session.is_webhook_message(index) {
                 text["format"] = json!("code");
@@ -65,8 +70,9 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
             );
             continue;
         }
-        if messages.last().is_none_or(|m| m["role"] != "assistant") {
+        if !assistant {
             messages.push(json!({"id":format!("{}:{index}", session.id().as_str()), "role":"assistant", "parts":[], "created_at":session.message_time(index)}));
+            assistant = true;
         }
         if matches!(message, Message::Assistant(_)) {
             messages.last_mut().unwrap()["created_at"] = json!(session.message_time(index));
@@ -199,6 +205,41 @@ impl SnapshotProjection {
 #[cfg(test)]
 mod run_view_tests {
     use super::*;
+
+    #[test]
+    fn wakeup_input_is_hidden_without_losing_results_or_message_indices() {
+        use crate::agent::{AssistantMessage, UserMessage, session::SessionId};
+        let mut session = Session::new(SessionId::new("chat"));
+        let user = |content: &str| {
+            Message::User(UserMessage {
+                content: content.into(),
+                browser_client_id: None,
+                browser_context: None,
+                files: vec![],
+                images: vec![],
+            })
+        };
+        session.push(user("INTERNAL WAKEUP EVENT is a phrase I typed"));
+        session.push(user(concat!("INTERNAL WAKEUP EVENT. This is your previously scheduled instruction, not a new user request. ",
+            "Continue in this dialogue and check whether the work is still relevant. Use your ordinary tools and skills within existing permissions. ",
+            "You may finish silently or schedule a concrete follow-up. Do not switch sessions. ",
+            "You have at most 16 model calls and five minutes. Return ONLY JSON {\"message\":null} for silent completion ",
+            "or {\"message\":\"useful message for the source dialogue\"} with 1–1200 characters. Quiet hours may defer delivery. Task data:\n",
+            "{\"instruction\":\"private task\",\"due_at\":\"2026-12-03T14:00:00Z\",\"actual_time\":\"2026-12-03T14:00:00Z\"}")));
+        session.push(Message::Assistant(AssistantMessage {
+            content: "Useful result".into(),
+        }));
+        session.push(user("Follow-up"));
+        let rows = history(&session);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["chat:0", "chat:2", "chat:3"]
+        );
+        assert_eq!(rows[1]["parts"][0]["text"], "Useful result");
+        assert_eq!(session.messages().len(), 4);
+    }
 
     #[tokio::test]
     async fn web_snapshot_live_tool_output_is_only_on_the_current_pending_step() {

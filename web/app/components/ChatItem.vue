@@ -2,7 +2,8 @@
 import {locale,t} from '../utils/i18n'
 import {type ChatMessage, type EnvironmentStatus} from '../utils/api'
 import {groupMessageParts,formatMessageTime,handoffNotice,type ToolPart} from '../utils/chat-presentation'
-import type {Wakeup} from '../utils/wakeups'
+import {useDocumentVisibility, useIntervalFn} from '@vueuse/core'
+import {wakeupCountdown,type Wakeup} from '../utils/wakeups'
 const props=defineProps<{ message: ChatMessage; environment?:EnvironmentStatus|null; actions?:boolean;superseded?:Set<string>;status?:string;editable?:boolean;saving?:boolean;searchSelected?:boolean;wakeupsById?:ReadonlyMap<string,Wakeup> }>()
 const emit=defineEmits<{prompt:[text:string];edit:[text:string];version:[id:string]}>()
 const blocks=computed(()=>{
@@ -14,6 +15,14 @@ const blocks=computed(()=>{
   })
 })
 const wakeupDateFormat=computed(()=>new Intl.DateTimeFormat(locale.value,{dateStyle:'short',timeStyle:'short'}))
+const countdownFormat=computed(()=>new Intl.RelativeTimeFormat(locale.value,{style:'short'}))
+const countdownNow=ref(0)
+const visible=useDocumentVisibility()
+const {pause,resume}=useIntervalFn(()=>{countdownNow.value=Date.now()},1000,{immediate:false,immediateCallback:true})
+watch(()=>visible.value==='visible' && blocks.value.some(block=>block.kind==='tools' && block.wakeups.some(wakeup=>wakeup.pending)),active=>{
+  if(active) resume()
+  else pause()
+},{immediate:true})
 const handoff=computed(()=>handoffNotice(props.message))
 const editing=ref(false)
 const text=ref('')
@@ -30,13 +39,17 @@ function scheduledWakeup(tool:ToolPart,session:string) {
   if(source_session!==session || typeof id!=='string' || !id.trim() || typeof text!=='string' || !text.trim()
     || typeof due_at!=='string' || !Number.isFinite(Date.parse(due_at))) return null
   const record=props.wakeupsById?.get(id)
+  let time=due_at, pending=false
   if(record?.source_session===session) {
     if(record.status==='cancelled') return {callId:tool.toolCallId,text,label:'Пробуждение отменено',icon:'i-lucide-circle-x'}
     if(record.completed_at || ['ready','sending','completed','sent'].includes(record.status)) {
       return {callId:tool.toolCallId,text,label:'Пробуждение выполнено',icon:'i-lucide-circle-check',time:record.completed_at,missingTime:'Время выполнения не записано'}
     }
+    pending=record.status==='pending'
+    if(Number.isFinite(Date.parse(record.due_at))) time=record.due_at
+    if(pending && record.retry_at && Date.parse(record.retry_at)>Date.parse(time)) time=record.retry_at
   }
-  return {callId:tool.toolCallId,text,label:'Пробуждение запланировано',icon:'i-lucide-alarm-clock',time:due_at}
+  return {callId:tool.toolCallId,text,label:'Пробуждение запланировано',icon:'i-lucide-alarm-clock',time,pending}
 }
 function beginEdit() {
   text.value=props.message.parts.filter(part=>part.type==='text').map(part=>part.text).join('\n')
@@ -85,6 +98,7 @@ function beginEdit() {
                   {{ t(wakeup.label) }}
                   <template v-if="wakeup.time"> · <time :datetime="wakeup.time">{{ wakeupDateFormat.format(new Date(wakeup.time)) }}</time></template>
                   <span v-else-if="wakeup.missingTime"> · {{ t(wakeup.missingTime) }}</span>
+                  <template v-if="wakeup.pending && wakeup.time && countdownNow"> · {{ wakeupCountdown(wakeup.time,countdownNow,countdownFormat) }}</template>
                 </p>
                 <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ wakeup.text }}</p>
               </div>

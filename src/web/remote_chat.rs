@@ -8,6 +8,10 @@ pub(super) fn routes(state: WebState) -> Router<WebState> {
     Router::new()
         .route("/api/remote/chat/sessions", get(sessions))
         .route("/api/remote/chat/sessions/{id}", get(snapshot))
+        .route(
+            "/api/remote/chat/sessions/{id}/next-wakeup",
+            get(next_wakeup),
+        )
         .route("/api/remote/chat/sessions/{id}/commands", post(command))
         .route("/api/remote/chat/sessions/{id}/events", get(events))
         .route(
@@ -125,6 +129,18 @@ async fn snapshot(
         None => chat.remote_snapshot(&id).await?,
     };
     Ok(Json(snapshot).into_response())
+}
+
+async fn next_wakeup(
+    Extension(state): Extension<WebState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<chrono::DateTime<chrono::Utc>>>, Response> {
+    let chat = state.chat().map_err(IntoResponse::into_response)?;
+    let session = chat.session(&id).await?;
+    if session.webhook_instruction.is_some() {
+        return Err(error(StatusCode::NOT_FOUND, "Conversation not found"));
+    }
+    Ok(Json(chat.wakeups.next_wakeup(id).await.map_err(internal)?))
 }
 
 async fn command(

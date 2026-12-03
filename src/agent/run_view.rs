@@ -142,6 +142,11 @@ const QUEUED_PAYLOADS_SQL: &str =
     WHERE s.status='Queued' AND coalesce(s.session_id,a.session_id,s.conversation_id)=?1
     ORDER BY s.rowid";
 
+fn is_queued_wakeup(value: &serde_json::Value) -> bool {
+    let message = &value["request"]["message"];
+    message["source"]["interface"] == "internal" && message["source"]["conversation_id"] == "wakeup"
+}
+
 fn read_run_view(tx: &Connection, id: &str) -> anyhow::Result<RunView> {
     let (payload,history,live):(Vec<u8>,Vec<u8>,Option<Vec<u8>>)=tx.query_row("SELECT r.payload,s.payload,r.live FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).context("Run not found in selected store")?;
     let mut run: RunRecord = serde_json::from_slice(&payload)?;
@@ -178,6 +183,9 @@ fn read_run_view(tx: &Connection, id: &str) -> anyhow::Result<RunView> {
     let mut stmt = tx.prepare(QUEUED_PAYLOADS_SQL)?;
     for bytes in stmt.query_map([&run.session_id], |r| r.get::<_, Vec<u8>>(0))? {
         let value: serde_json::Value = serde_json::from_slice(&bytes?)?;
+        if is_queued_wakeup(&value) {
+            continue;
+        }
         queued.push(serde_json::json!({"id":value["id"],"browser_context":value["request"]["message"]["browser_context"],"sequence":value["sequence"],"text":value["request"]["message"]["text"],"mode":value["request"]["mode"],"webhook":value["request"]["message"]["source"]["interface"]=="webhook"}));
     }
     drop(stmt);
@@ -236,6 +244,9 @@ impl SqliteSessionStore {
             let mut queued=vec![];
             for bytes in stmt.query_map([&id],|r|r.get::<_,Vec<u8>>(0))? {
                 let value:serde_json::Value=serde_json::from_slice(&bytes?)?;
+                if is_queued_wakeup(&value) {
+                    continue;
+                }
                 let message=&value["request"]["message"];
                 let files:Vec<_>=message["files"].as_array().into_iter().flatten().filter_map(|file|file["filename"].as_str()).collect();
                 let photos=message["images"].as_array().map_or(0,Vec::len);

@@ -3,6 +3,7 @@ use crate::{
     Interface,
     agent::{
         UserMessage,
+        message::WAKEUP_EVENT_HEADER,
         reminders::{Reminder, ReminderStore, Status, WAKEUP_CONTEXT, WakeupContext},
         session::{Session, SessionId},
     },
@@ -21,8 +22,7 @@ struct WakeupResult {
 
 fn wakeup_prompt(task: &Reminder, now: DateTime<Utc>) -> String {
     format!(
-        "INTERNAL WAKEUP EVENT. This is your previously scheduled instruction, not a new user request. \
-         Continue in this dialogue and check whether the work is still relevant. Use your ordinary tools and skills within existing permissions. \
+        "{WAKEUP_EVENT_HEADER}Continue in this dialogue and check whether the work is still relevant. Use your ordinary tools and skills within existing permissions. \
          You may finish silently or schedule a concrete follow-up. Do not switch sessions. \
          You have at most 16 model calls and five minutes. Return ONLY JSON {{\"message\":null}} for silent completion \
          or {{\"message\":\"useful message for the source dialogue\"}} with 1–1200 characters. Quiet hours may defer delivery. Task data:\n{}",

@@ -21,6 +21,7 @@ pub struct App {
     pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
+    pub(super) wakeup_countdown: Option<String>,
     pub(super) stats_report: Option<String>,
     pub compacting: bool,
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
@@ -90,6 +91,35 @@ pub enum Status {
 }
 
 impl App {
+    pub(super) fn update_wakeup(
+        &mut self,
+        due: Option<chrono::DateTime<chrono::Utc>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let language = self.language;
+        let next = due.map(|due| {
+            let seconds = (due - now).num_seconds();
+            if seconds <= 0 {
+                return language.pick("Wakeup due", "Пробуждение сейчас").into();
+            }
+            let (amount, unit) = match seconds {
+                86400.. => (seconds / 86400, language.pick("d", " д")),
+                3600.. => (seconds / 3600, language.pick("h", " ч")),
+                60.. => (seconds / 60, language.pick("m", " мин")),
+                _ => (seconds, language.pick("s", " с")),
+            };
+            format!(
+                "{} {amount}{unit}",
+                language.pick("Wakeup in", "Пробуждение через")
+            )
+        });
+        if self.wakeup_countdown == next {
+            return false;
+        }
+        self.wakeup_countdown = next;
+        true
+    }
+
     pub(super) fn start_session_picker(&mut self) {
         self.sessions_query.clear();
         self.reset_session_results();

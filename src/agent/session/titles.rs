@@ -75,9 +75,7 @@ impl SqliteSessionStore {
 impl super::Session {
     pub(crate) fn fallback_title(&self) -> Option<String> {
         self.messages().iter().find_map(|message| {
-            let crate::agent::message::Message::User(user) = message else {
-                return None;
-            };
+            let user = message.visible_user()?;
             let title: String = user
                 .content
                 .split_whitespace()

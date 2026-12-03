@@ -113,6 +113,7 @@ async fn terminal_recovery_fixture() {
             "test-model".into(),
             Language::En,
             &directory.join("language"),
+            crate::agent::reminders::ReminderStore::wakeups(&directory),
         )
         .await
         .unwrap();
@@ -203,6 +204,7 @@ async fn terminal_recovery_fixture() {
         Language::En,
         &directory.join("language"),
         &mut reporter,
+        &crate::agent::reminders::ReminderStore::wakeups(&directory),
     )
     .await
     .unwrap();

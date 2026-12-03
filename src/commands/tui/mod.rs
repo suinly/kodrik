@@ -78,6 +78,7 @@ pub async fn run(config: &Config, slot: Option<NonZeroU64>) -> anyhow::Result<()
         model,
         language,
         &language_path,
+        context.wakeups,
     )
     .await
 }
@@ -89,6 +90,7 @@ async fn run_session(
     model: String,
     language: Language,
     language_path: &Path,
+    wakeups: crate::agent::reminders::ReminderStore,
 ) -> anyhow::Result<()> {
     runner.prepare_session(&session_id).await?;
     let mut reporter = herdr::Reporter::start(slot);
@@ -99,6 +101,7 @@ async fn run_session(
         language,
         language_path,
         &mut reporter,
+        &wakeups,
     )
     .await;
     reporter.finish().await;
@@ -115,6 +118,7 @@ async fn run_session_inner(
     language: Language,
     language_path: &Path,
     reporter: &mut herdr::Reporter,
+    wakeups: &crate::agent::reminders::ReminderStore,
 ) -> anyhow::Result<()> {
     let recovery = runner.recover(crate::agent::recovery::RecoveryTarget::Conversation(
         session_id.clone(),
@@ -609,6 +613,15 @@ async fn run_session_inner(
                 }
             }
             _ = approval_tick.tick() => {
+                if let Some(session) = &app.session {
+                    match wakeups.next_wakeup(session.as_str().to_owned()).await {
+                        Ok(next) => redraw |= app.update_wakeup(next, chrono::Utc::now()),
+                        Err(error) => {
+                            log::debug!("Could not refresh wakeup countdown: {error:#}");
+                            redraw |= app.update_wakeup(None, chrono::Utc::now());
+                        }
+                    }
+                }
                 redraw |= refresh_waiting(&mut app, &runner, &session_id).await;
                 match approvals::refresh(&mut app, &runner, &session_id).await {
                     Ok(changed) => redraw |= changed,
@@ -860,13 +873,7 @@ async fn refresh_waiting(
                 .session
                 .messages()
                 .iter()
-                .filter_map(|message| {
-                    if let Message::User(user) = message {
-                        Some(user)
-                    } else {
-                        None
-                    }
-                })
+                .filter_map(Message::visible_user)
                 .skip(shown)
             {
                 app.push_user_with_images(&user.content, user.images.clone());
@@ -1133,7 +1140,7 @@ async fn select_message_version(
         target
             .messages()
             .iter()
-            .filter(|message| matches!(message, Message::User(_)))
+            .filter_map(Message::visible_user)
             .nth(user_turn)
             .is_some(),
         "This version has no saved user message"
@@ -1160,9 +1167,10 @@ fn restore_history(app: &mut App, session: &Session) {
     app.plan_completed = false;
     for message in session.messages() {
         match message {
-            Message::User(message) => {
+            Message::User(message) if !message.is_wakeup_event() => {
                 app.push_user_with_images(&message.content, message.images.clone())
             }
+            Message::User(_) => {}
             Message::Assistant(message) => app.push_kodrik_message(message.content.clone()),
             Message::ToolCall(call) => {
                 show_progress(
@@ -1369,6 +1377,14 @@ fn idle_history_refresh_shows_wakeup_without_losing_the_draft() {
     app.input = "unfinished draft".into();
     app.input_cursor = 3;
     app.scroll = 7;
+    assert!(!refresh_history(&mut app, &session));
+    session.push(Message::User(crate::agent::UserMessage {
+        content: format!("{}Task data:\n{{\"instruction\":\"private task\",\"due_at\":\"2026-12-03T14:00:00Z\",\"actual_time\":\"2026-12-03T14:00:00Z\"}}", crate::agent::message::WAKEUP_EVENT_HEADER),
+        browser_client_id: None,
+        browser_context: None,
+        files: vec![],
+        images: vec![],
+    }));
     assert!(!refresh_history(&mut app, &session));
     session.push(Message::Assistant(crate::agent::AssistantMessage {
         content: "Scheduled result".into(),

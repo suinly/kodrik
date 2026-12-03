@@ -1114,6 +1114,10 @@ async fn event_loop(
     reporter: &mut herdr::Reporter,
 ) -> anyhow::Result<()> {
     let mut tick = tokio::time::interval(Duration::from_millis(80));
+    let mut wakeup_poll = tokio::time::interval(Duration::from_secs(3));
+    wakeup_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut wakeup_requests = JoinSet::new();
+    let mut next_wakeup = None;
     let mut copies = JoinSet::new();
     let mut deferred = std::collections::VecDeque::new();
     let shutdown = crate::commands::shutdown_signal();
@@ -1164,6 +1168,12 @@ async fn event_loop(
             }
         });
         remote.connection_status(app);
+        app.update_wakeup(
+            next_wakeup
+                .filter(|(epoch, _)| *epoch == remote.epoch)
+                .map(|(_, due)| due),
+            chrono::Utc::now(),
+        );
         reporter.update(app);
         if let Some(binding) = remote.binding.as_mut()
             && binding.session != remote.session
@@ -1206,6 +1216,17 @@ async fn event_loop(
             },
             _=&mut shutdown=>app.should_quit=true,
             result=pages.next()=>pages.receive(app,result),
+            _=wakeup_poll.tick(), if wakeup_requests.is_empty()=>{
+                let chat = remote.chat.clone();
+                let session = remote.session.clone();
+                let epoch = remote.epoch;
+                wakeup_requests.spawn(async move { (epoch, chat.next_wakeup(&session).await) });
+            },
+            Some(result)=wakeup_requests.join_next(), if !wakeup_requests.is_empty()=>{
+                if let Ok((epoch, result)) = result && epoch == remote.epoch {
+                    next_wakeup = result.ok().flatten().map(|due| (epoch, due));
+                }
+            },
             result=async {match remote.reconnect.as_mut() {
                 Some(retry)=>(&mut retry.0).await,
                 None=>std::future::pending().await,

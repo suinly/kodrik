@@ -148,6 +148,56 @@ pub(crate) struct ReminderStore {
     _scheduler_owner: Option<std::sync::Arc<File>>,
 }
 
+#[tokio::test]
+async fn next_wakeup_uses_only_pending_source_records_and_respects_retry_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ReminderStore::wakeups(dir.path());
+    let now = Utc::now();
+    let recipient = Recipient {
+        interface: "cli".into(),
+        chat: "1".into(),
+    };
+    let create = |source, offset| {
+        store
+            .execute_wakeup(
+                &recipient,
+                source,
+                ReminderRequest {
+                    action: Action::Create,
+                    id: None,
+                    text: Some("check".into()),
+                    due_at: Some((now + chrono::TimeDelta::seconds(offset)).to_rfc3339()),
+                },
+                now,
+            )
+            .unwrap()
+    };
+    create("other", 5);
+    let cancelled = create("source", 10);
+    let retried = create("source", 15);
+    let next = create("source", 20);
+    store
+        .update(|records| {
+            records
+                .iter_mut()
+                .find(|r| cancelled["wakeup"]["id"] == r.id)
+                .unwrap()
+                .status = Status::Cancelled;
+            records
+                .iter_mut()
+                .find(|r| retried["wakeup"]["id"] == r.id)
+                .unwrap()
+                .retry_at = Some(now + chrono::TimeDelta::seconds(30));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        json!(store.next_wakeup("source".into()).await.unwrap()),
+        next["wakeup"]["due_at"]
+    );
+    assert!(store.next_wakeup("missing".into()).await.unwrap().is_none());
+}
+
 impl ReminderStore {
     pub(crate) fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -364,6 +414,25 @@ impl ReminderStore {
     // ponytail: scan the bounded journal; index pending entries if polling cost becomes material.
     pub(crate) fn history(&self) -> anyhow::Result<Vec<Reminder>> {
         self.read()
+    }
+
+    pub(crate) async fn next_wakeup(
+        &self,
+        source: String,
+    ) -> anyhow::Result<Option<DateTime<Utc>>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok(store
+                .history()?
+                .into_iter()
+                .filter(|record| {
+                    record.status == Status::Pending
+                        && record.source_session.as_deref() == Some(source.as_str())
+                })
+                .map(|record| record.due_at.max(record.retry_at.unwrap_or(record.due_at)))
+                .min())
+        })
+        .await?
     }
 
     pub(crate) fn due(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<Reminder>> {

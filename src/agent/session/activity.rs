@@ -94,6 +94,9 @@ fn capture_activity(db: &Connection, session: &Session) -> anyhow::Result<()> {
 }
 
 fn picker_fallback_title(content: &str) -> Option<String> {
+    if crate::agent::message::is_wakeup_event(content) {
+        return None;
+    }
     let title: String = content
         .split_whitespace()
         .collect::<Vec<_>>()

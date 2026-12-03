@@ -515,7 +515,7 @@ pub(super) async fn list_sessions(chat: &Chat, search: Search) -> Result<Value, 
                 .find_map(|s| {
                     s.messages().iter().enumerate().find_map(|(index, m)| {
                         let text = match m {
-                            Message::User(m) => &m.content,
+                            Message::User(m) if !m.is_wakeup_event() => &m.content,
                             Message::Assistant(m) => &m.content,
                             _ => return None,
                         };
@@ -678,7 +678,11 @@ pub(super) async fn edit_message(
         }
         let mut runs = chat.runs.lock().await;
         let session = chat.session(&id).await?;
-        let Some(Message::User(user)) = session.messages().get(index) else {
+        let Some(user) = session
+            .messages()
+            .get(index)
+            .and_then(Message::visible_user)
+        else {
             return Err(error(
                 StatusCode::BAD_REQUEST,
                 "Only user messages can be edited",

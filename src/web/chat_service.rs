@@ -44,12 +44,53 @@ pub(super) fn group_starts(session: &Session) -> Vec<usize> {
     let mut assistant = false;
     for (index, message) in session.messages().iter().enumerate() {
         let user = matches!(message, Message::User(_));
-        if user || !assistant {
+        if message.visible_user().is_some() || !user && !assistant {
             starts.push(index);
         }
         assistant = !user;
     }
     starts
+}
+
+#[test]
+fn remote_history_skips_the_wakeup_group_and_counts_only_visible_turns() {
+    use crate::agent::{
+        AssistantMessage, UserMessage,
+        message::{Message, WAKEUP_EVENT_HEADER},
+    };
+    let mut session = Session::new(SessionId::new("chat"));
+    let user = |content: String| {
+        Message::User(UserMessage {
+            content,
+            browser_client_id: None,
+            browser_context: None,
+            files: vec![],
+            images: vec![],
+        })
+    };
+    session.push(user("First".into()));
+    for content in ["Earlier result", "Wakeup result"] {
+        session.push(Message::Assistant(AssistantMessage {
+            content: content.into(),
+        }));
+        if content == "Earlier result" {
+            session.push(user(format!("{WAKEUP_EVENT_HEADER}Task data:\n{{\"instruction\":\"private task\",\"due_at\":\"2026-12-03T14:00:00Z\",\"actual_time\":\"2026-12-03T14:00:00Z\"}}")));
+        }
+    }
+    session.push(user("Second".into()));
+    assert_eq!(group_starts(&session), [0, 1, 3, 4]);
+    assert_eq!(
+        history_group(&session, 1, 3)["parts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        history_group(&session, 3, 4)["parts"][0]["text"],
+        "Wakeup result"
+    );
+    assert_eq!(history_group(&session, 4, 5)["user_turn"], 1);
 }
 
 pub(super) fn history_group(session: &Session, start: usize, end: usize) -> Value {
@@ -59,7 +100,7 @@ pub(super) fn history_group(session: &Session, start: usize, end: usize) -> Valu
         row["user_turn"] = json!(
             session.messages()[..start]
                 .iter()
-                .filter(|message| matches!(message, crate::agent::message::Message::User(_)))
+                .filter(|message| message.visible_user().is_some())
                 .count()
         );
     }
@@ -610,7 +651,7 @@ impl Chat {
                     .messages()
                     .iter()
                     .enumerate()
-                    .filter(|(_, m)| matches!(m, crate::agent::message::Message::User(_)))
+                    .filter(|(_, m)| m.visible_user().is_some())
                     .nth(user_turn)
                     .map(|(index, _)| index)
                     .ok_or_else(|| error(StatusCode::BAD_REQUEST, "User turn not found"))?;
@@ -646,7 +687,7 @@ impl Chat {
                     .messages()
                     .iter()
                     .enumerate()
-                    .filter(|(_, m)| matches!(m, crate::agent::message::Message::User(_)))
+                    .filter(|(_, m)| m.visible_user().is_some())
                     .nth(user_turn)
                     .map(|(i, _)| i)
                     .ok_or_else(|| error(StatusCode::BAD_REQUEST, "User turn not found"))?;

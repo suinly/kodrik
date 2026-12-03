@@ -153,6 +153,20 @@ test('chat shows a literal scheduling event outside closed tool steps only in th
     await expect(time).toHaveAttribute('datetime',wakeup.due_at);
     const formatted=await page.evaluate(due=>new Intl.DateTimeFormat('en-US',{dateStyle:'short',timeStyle:'short'}).format(new Date(due)),wakeup.due_at);
     await expect(time).toHaveText(formatted);
+    await page.clock.install({time:new Date('2026-11-13T11:59:54Z')});
+    await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,{...wakeup,status:'pending'}]])},wakeup);
+    await expect(event).toHaveText(/in [56] sec\./);
+    await page.clock.runFor(3000);
+    await expect(event).toHaveText(/in [23] sec\./);
+    await expect(time).toHaveText(formatted);
+    const newDue='2026-11-13T12:15:00Z';
+    await page.evaluate(({wakeup,newDue})=>{
+      props.wakeupsById=new Map([[wakeup.id,{...wakeup,status:'pending',due_at:newDue}]]);
+    },{wakeup,newDue});
+    await expect(time).toHaveAttribute('datetime',newDue);
+    await expect(event).toHaveText(/in 15 min\./);
+    await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,{...wakeup,status:'running'}]])},wakeup);
+    await expect(event).not.toContainText(/in \d|Now/);
     const description=page.getByText(task,{exact:true});
     await expect(description).toBeVisible();
     assert.equal(await description.textContent(),task);
@@ -184,6 +198,7 @@ test('chat shows a literal scheduling event outside closed tool steps only in th
     await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,{...wakeup,completed_at:'2026-11-13T12:05:00Z'}]])},wakeup);
     await expect(page.getByText('Wakeup completed',{exact:false})).toBeVisible();
     await expect(time).toHaveAttribute('datetime','2026-11-13T12:05:00Z');
+    await expect(page.getByText('Wakeup completed',{exact:false})).not.toContainText(/in \d|Now/);
     await page.evaluate(wakeup=>{props.wakeupsById=new Map([[wakeup.id,wakeup]])},wakeup);
     await expect(page.getByText('Wakeup completed',{exact:false})).toBeVisible();
     await expect(time).toHaveCount(0);

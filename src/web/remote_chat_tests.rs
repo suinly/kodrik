@@ -1965,7 +1965,22 @@ async fn native_http_requires_bearer_rechecks_revocation_and_keeps_prefix() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
     let (dir, chat, state, id) = fixture().await;
-    let now = chrono::Utc::now().timestamp();
+    let clock = chrono::Utc::now();
+    let now = clock.timestamp();
+    let due = clock + chrono::TimeDelta::minutes(10);
+    let recipient = crate::agent::reminders::Recipient {
+        interface: "web".into(),
+        chat: id.as_str().into(),
+    };
+    chat.wakeups
+        .execute_wakeup(
+            &recipient,
+            id.as_str(),
+            serde_json::from_value(json!({"action":"create","text":"not exposed","due_at":due}))
+                .unwrap(),
+            clock,
+        )
+        .unwrap();
     let pairing = state.auth.start_device_pairing("Laptop", now).unwrap();
     state
         .auth
@@ -1985,6 +2000,10 @@ async fn native_http_requires_bearer_rechecks_revocation_and_keeps_prefix() {
         ("api/profile".into(), 401),
         ("api/chat/sessions".into(), 401),
         ("api/remote/chat/sessions/companion:private".into(), 404),
+        (
+            "api/remote/chat/sessions/companion:private/next-wakeup".into(),
+            404,
+        ),
     ] {
         let response = app
             .clone()
@@ -1999,13 +2018,32 @@ async fn native_http_requires_bearer_rechecks_revocation_and_keeps_prefix() {
             .unwrap();
         assert_eq!(response.status(), expected, "{path}");
     }
-    let path = format!("/kodrik/api/remote/chat/sessions/{}", id.as_str());
+    let path = format!(
+        "/kodrik/api/remote/chat/sessions/{}/next-wakeup",
+        id.as_str()
+    );
     let response = app
         .clone()
         .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), 401);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!(due));
     state
         .auth
         .revoke_device(device_id, &Identity::Owner)

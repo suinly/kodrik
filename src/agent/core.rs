@@ -597,7 +597,7 @@ impl Agent {
                 let previous_user_messages = session
                     .messages()
                     .iter()
-                    .filter(|m| matches!(m, Message::User(_)))
+                    .filter_map(Message::visible_user)
                     .count();
                 let creating = cp
                     .record

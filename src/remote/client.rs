@@ -535,6 +535,14 @@ impl ChatClient {
         checked_snapshot(snapshot, session)
     }
 
+    pub(crate) async fn next_wakeup(
+        &self,
+        session: &SessionId,
+    ) -> anyhow::Result<Option<chrono::DateTime<chrono::Utc>>> {
+        self.json(self.http.get(self.url(Some(session), Some("next-wakeup"))?))
+            .await
+    }
+
     pub(crate) async fn sessions(&self) -> anyhow::Result<serde_json::Value> {
         self.json(self.http.get(self.url(None, None)?)).await
     }

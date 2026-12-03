@@ -965,6 +965,7 @@ fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
             format!("{count} · {percent:.0}%")
         });
     for text in [
+        app.wakeup_countdown.clone(),
         (!model.is_empty()).then(|| literal_text(model)),
         context,
         app.remote_environment
@@ -1510,6 +1511,36 @@ mod tests {
             .collect::<String>();
         assert!(row.contains(" · cx/gpt-6.2-sol · kodrik"), "{row}");
         assert!(!row.contains("connected"), "{row}");
+    }
+
+    #[test]
+    fn footer_updates_the_wakeup_countdown_without_replacing_other_status() {
+        let now = chrono::Utc::now();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            model: "provider/model".into(),
+            ..Default::default()
+        };
+        let due = now + chrono::TimeDelta::seconds(65);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for (next, offset, expected) in [
+            (Some(due), 0, "Wakeup in 1m"),
+            (Some(due), 10, "Wakeup in 55s"),
+            (Some(due), 70, "Wakeup due"),
+            (None, 71, ""),
+        ] {
+            assert!(app.update_wakeup(next, now + chrono::TimeDelta::seconds(offset)));
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let row = (0..80)
+                .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
+                .collect::<String>();
+            assert!(row.contains("provider/model"), "{row}");
+            if expected.is_empty() {
+                assert!(!row.contains("Wakeup"), "{row}");
+            } else {
+                assert!(row.contains(expected), "{row}");
+            }
+        }
     }
 
     #[test]

@@ -37,6 +37,7 @@ use crate::{
 #[derive(Clone)]
 pub struct AppContext {
     pub agent_runner: Arc<AgentRunner>,
+    pub(crate) wakeups: crate::agent::reminders::ReminderStore,
     pub(crate) proactive_agent: Arc<Agent>,
     pub(crate) journal: crate::audit::Journal,
     pub(crate) datasets: crate::agent::datasets::DatasetStore,
@@ -468,17 +469,19 @@ pub(crate) async fn build_app_with_access(
             ) as Arc<dyn crate::Interface>
         })
         .collect();
-    let wakeups = crate::gateway::wakeups::Wakeups::new(
-        crate::agent::reminders::ReminderStore::wakeups(data),
+    let wakeups = crate::agent::reminders::ReminderStore::wakeups(data);
+    let scheduler = crate::gateway::wakeups::Wakeups::new(
+        wakeups.clone(),
         agent_runner.clone(),
         config.companion.clone(),
     )
     .with_access(access);
-    tokio::spawn(wakeups.run(interfaces));
+    tokio::spawn(scheduler.run(interfaces));
 
     Ok(AppContext {
         datasets,
         agent_runner,
+        wakeups,
         proactive_agent,
         journal,
     })
