@@ -419,6 +419,7 @@ export const en = {
   'Название должно занимать 1–200 байт, инструкция 1–16384 байт.': 'Name must contain 1–200 bytes; instruction 1–16384 bytes',
   'Повторно выберите вложения, если предыдущая отправка не была принята.': 'Choose the attachments again if the previous submission was not accepted.',
   'Фото {0}': 'Photo {0}',
+  'План': 'Plan',
   'План · {0}': 'Plan · {0}',
   'Ожидают: {0}': 'Pending: {0}',
   'Не удалось сохранить черновик в браузере. Не закрывайте вкладку до отправки.': 'Could not save the draft in your browser. Keep this tab open until you send it.',

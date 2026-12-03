@@ -142,6 +142,7 @@ const planStates={
   pending:{label:'Ожидает',icon:'i-lucide-circle',color:'text-muted'},
 } as const
 const planState=(status:string)=>status==='completed' || status==='in_progress' ? planStates[status] : planStates.pending
+const currentPlanStep = computed(()=>snapshot.value?.plan?.plan.find(step=>step.status==='in_progress')?.step)
 const planCounts = computed(()=>{
   const steps=snapshot.value?.plan?.plan ?? []
   const completed=steps.filter(step=>step.status==='completed').length
@@ -753,10 +754,10 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
         <ChatSubagents v-if="snapshot?.subagents?.length" :agents="snapshot.subagents" :stopping="childStopping" :problems="childProblems" :disabled="editorLocked"
           @stop="stopChild" @refresh="reload()" />
         <section v-if="snapshot?.plan" :aria-label="t('План выполнения')" data-testid="composer-plan" class="rounded-xl border border-default bg-default px-2.5">
-          <UAccordion :items="[{label:t('План · {0}',snapshot.plan.plan.length),icon:'i-lucide-list-checks',value:'plan'}]"
+          <UAccordion :items="[{label:currentPlanStep ? t('План · {0}',currentPlanStep) : t('План'),icon:'i-lucide-list-checks',value:'plan'}]"
             :ui="{body:'max-h-64 overflow-y-auto overscroll-contain pb-2.5',trigger:'gap-2.5 px-1.5 py-2.5 text-start font-semibold',label:'min-w-0 flex-1',leadingIcon:'text-muted'}">
             <template #default="{item}">
-              <span class="block text-highlighted">{{ item.label }}</span>
+              <span class="block text-highlighted wrap-anywhere">{{ item.label }}</span>
               <span class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium tabular-nums">
                 <span v-if="planCounts.running" class="text-primary">{{ t('В работе: {0}',planCounts.running) }}</span>
                 <span v-if="planCounts.completed" class="text-success">{{ t('Готово: {0}',planCounts.completed) }}</span>

@@ -3144,7 +3144,7 @@ test('composer switches one action and keeps its plan and hints attached on mobi
     const planBlock=page.getByTestId('composer-plan');
     const plan=planBlock.getByRole('button');
     await expect(prompt.getByTestId('composer-plan')).toHaveCount(0);
-    await expect(plan.getByText('План · 3', {exact:true})).toBeVisible();
+    await expect(plan.getByText('План · Создать страницу и проверить длинный заголовок текущего шага на телефоне', {exact:true})).toBeVisible();
     await expect(plan.getByText('В работе: 1', {exact:true})).toBeVisible();
     await expect(plan.getByText('Готово: 1', {exact:true})).toBeVisible();
     await expect(plan.getByText('Ожидают: 1', {exact:true})).toBeVisible();
@@ -3169,9 +3169,11 @@ test('composer switches one action and keeps its plan and hints attached on mobi
     await plan.click();await expect(planBlock.getByRole('list',{name:'Шаги плана'})).toBeHidden();
     await expect(chevron).toHaveCSS('rotate',collapsedChevron);
     snapshot.plan.plan[1].status='completed';snapshot.plan.plan[2].status='in_progress';snapshot.revision++;
+    await expect(plan.getByText('План · Проверить результат',{exact:true})).toBeVisible();
     await expect(plan.getByText('Готово: 2',{exact:true})).toBeVisible();
     await expect(plan).toHaveAttribute('aria-expanded','false');
-    snapshot.busy=false;snapshot.phase='Completed';snapshot.revision++;
+    snapshot.plan.plan[2].status='completed';snapshot.busy=false;snapshot.phase='Completed';snapshot.revision++;
+    await expect(plan.getByText('План',{exact:true})).toBeVisible();
     await expect(working).toHaveCount(0);
   } finally {await browser.close();}
 });
