@@ -158,6 +158,108 @@ impl super::llm::LlmProvider for InboxModel {
         ))
     }
 }
+
+#[tokio::test]
+async fn recall_tui_follow_up_only_cancels_the_exact_eligible_queued_input() {
+    use std::{sync::Arc, sync::atomic::AtomicUsize};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteSessionStore::open_async(dir.path().into())
+            .await
+            .unwrap(),
+    );
+    let runner = super::AgentRunner::new(
+        Arc::new(super::Agent::new(
+            Arc::new(InboxModel(Arc::new(AtomicUsize::new(0)))),
+            super::tools::ToolRegistry::default(),
+            super::ContextBuilder::new("test"),
+        )),
+        store.clone(),
+    );
+    let chat = SessionId::new("chat");
+    let other = SessionId::new("other");
+    for (key, source, from_tui, mode, control) in [
+        ("recall", "cli", false, BusyMode::FollowUp, false),
+        ("next", "cli", false, BusyMode::FollowUp, false),
+        ("steer", "cli", false, BusyMode::Steer, false),
+        ("control", "cli", false, BusyMode::FollowUp, true),
+        ("browser", "web", false, BusyMode::FollowUp, false),
+        ("wakeup", "internal", false, BusyMode::FollowUp, false),
+        ("remote", "web", true, BusyMode::FollowUp, false),
+        ("cancelled", "cli", false, BusyMode::FollowUp, false),
+    ] {
+        let mut input = request(chat.as_str(), key, if control { "/stop" } else { key });
+        input.message.source.interface = InterfaceId(source.into());
+        input.message.from_tui = from_tui;
+        input.mode = mode;
+        input.control = control;
+        store.submit(input).await.unwrap();
+    }
+    assert!(!runner.recall_tui_follow_up(&other, "recall").await.unwrap());
+    assert!(!runner.recall_tui_follow_up(&chat, "missing").await.unwrap());
+    assert!(runner.recall_tui_follow_up(&chat, "recall").await.unwrap());
+    assert!(runner.recall_tui_follow_up(&chat, "remote").await.unwrap());
+    assert!(!runner.recall_tui_follow_up(&chat, "recall").await.unwrap());
+    assert_eq!(
+        runner.next_input(&chat).await.unwrap().unwrap().request_id,
+        "next"
+    );
+
+    for key in ["steer", "control", "browser", "wakeup"] {
+        assert!(!runner.recall_tui_follow_up(&chat, key).await.unwrap());
+        assert_eq!(
+            store
+                .submission(chat.as_str(), key)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            SubmissionStatus::Queued
+        );
+    }
+    // Generic cancellation must not be reported as a successful recall.
+    runner
+        .cancel_queued_input(&chat, "cancelled")
+        .await
+        .unwrap();
+    assert!(
+        !runner
+            .recall_tui_follow_up(&chat, "cancelled")
+            .await
+            .unwrap()
+    );
+
+    // A pending control prevents the worker's first checkpoint.
+    runner.cancel_queued_input(&chat, "control").await.unwrap();
+    use super::{
+        run_state::{Checkpoint, RunPhase},
+        session::Session,
+    };
+    let record = store
+        .submission(chat.as_str(), "next")
+        .await
+        .unwrap()
+        .unwrap();
+    let session = Session::new(chat.clone());
+    let mut checkpoint = Checkpoint::new(&store, &chat, &session);
+    checkpoint.record.submission_ids.push(record.id);
+    checkpoint
+        .save(&session, RunPhase::NeedModel, None)
+        .await
+        .unwrap();
+    assert!(!runner.recall_tui_follow_up(&chat, "next").await.unwrap());
+    assert_eq!(
+        store
+            .submission(chat.as_str(), "next")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        SubmissionStatus::Running
+    );
+}
+
 #[tokio::test]
 async fn inbox_runner_duplicate_reopen_never_generates_again() {
     let dir = tempfile::tempdir().unwrap();

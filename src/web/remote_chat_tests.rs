@@ -163,6 +163,7 @@ async fn new_remote_chat_is_a_draft_until_first_message() {
             ChatCommand::Send {
                 request_id: uuid::Uuid::new_v4(),
                 text: "first draft message".into(),
+                follow_up: false,
             },
         )
         .await
@@ -722,6 +723,7 @@ async fn native_replies_and_edits_do_not_queue_web_completion_pushes() {
         ChatCommand::Send {
             request_id: uuid::Uuid::new_v4(),
             text: "from remote TUI".into(),
+            follow_up: false,
         },
         ChatCommand::Edit {
             request_id: uuid::Uuid::new_v4(),
@@ -769,6 +771,7 @@ async fn native_replies_and_edits_do_not_queue_web_completion_pushes() {
         },
         vec![],
         false,
+        BusyMode::Steer,
     )
     .await
     .unwrap();
@@ -792,6 +795,189 @@ async fn native_replies_and_edits_do_not_queue_web_completion_pushes() {
 }
 
 #[tokio::test]
+async fn native_follow_up_queues_without_steering_the_active_run() {
+    use crate::agent::{
+        inbox::SubmissionStatus,
+        run_state::{Checkpoint, RunPhase},
+    };
+
+    let (_dir, chat, state, id) = fixture().await;
+    let session = chat.sessions.load(&id).await.unwrap().unwrap();
+    let conversation = web_conversation(id.as_str());
+    let mut run = Checkpoint::new(&chat.sessions, &conversation, &session);
+    run.save(&session, RunPhase::NeedModel, None).await.unwrap();
+    // Keep a live run visible to admission without starting a worker that consumes the queue.
+    chat.runs.lock().await.insert(id.as_str().into());
+
+    let enter = uuid::Uuid::new_v4();
+    let accepted = chat
+        .remote_command(
+            &id,
+            ChatCommand::Send {
+                request_id: enter,
+                text: "remote Enter".into(),
+                follow_up: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted["run_id"], run.record.id);
+
+    let browser = new_request_id();
+    admit(
+        state,
+        Input {
+            id: id.as_str().into(),
+            request_id: browser.clone(),
+            text: "browser send".into(),
+            browser_context: None,
+            browser_client_id: None,
+        },
+        vec![],
+    )
+    .await
+    .unwrap();
+
+    let tab = uuid::Uuid::new_v4();
+    let first = chat
+        .remote_command(
+            &id,
+            ChatCommand::Send {
+                request_id: tab,
+                text: "remote Tab".into(),
+                follow_up: true,
+            },
+        )
+        .await
+        .unwrap();
+    let retry = chat
+        .remote_command(
+            &id,
+            ChatCommand::Send {
+                request_id: tab,
+                text: "remote Tab".into(),
+                follow_up: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        retry, first,
+        "replay must retain the originally admitted mode"
+    );
+
+    let image_tab = uuid::Uuid::new_v4();
+    chat.remote_command(
+        &id,
+        ChatCommand::SendImages {
+            request_id: image_tab,
+            text: "remote Tab with image".into(),
+            images: vec![
+                crate::agent::Image::from_bytes(&crate::agent::image::tests::sample(
+                    image::ImageFormat::Png,
+                ))
+                .unwrap(),
+            ],
+            follow_up: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    for request in [tab, image_tab] {
+        let record = chat
+            .sessions
+            .submission(conversation.as_str(), &request.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.request.mode, BusyMode::FollowUp);
+        assert_eq!(record.status, SubmissionStatus::Queued);
+        assert_eq!(record.run_id, None);
+    }
+    let steering = chat.sessions.steering(&run.record).await.unwrap();
+    assert_eq!(
+        steering
+            .iter()
+            .map(|record| record.request.request_id.clone())
+            .collect::<Vec<_>>(),
+        vec![enter.to_string(), browser]
+    );
+    let remote = chat.remote_snapshot(&id).await.unwrap().run.unwrap();
+    let queued = remote["queued"].as_array().unwrap();
+    assert_eq!(queued.len(), 4, "replay must not duplicate the queue entry");
+    assert_eq!(queued[2]["text"], "remote Tab");
+    assert_eq!(queued[3]["text"], "remote Tab with image");
+    assert_eq!(queued[3]["photos"], 1);
+}
+
+#[tokio::test]
+async fn native_recall_queued_is_scoped_to_the_authorized_conversation() {
+    use crate::agent::{
+        inbox::SubmissionStatus,
+        run_state::{Checkpoint, RunPhase},
+    };
+
+    let (_dir, chat, _, other) = fixture().await;
+    // Legacy selectors use a separate web delivery channel, not the raw session ID.
+    let id = SessionId::new("telegram:1234");
+    let session = Session::new(id.clone());
+    chat.sessions.save(&session).await.unwrap();
+    let conversation = web_conversation(id.as_str());
+    chat.sessions.select(&conversation, &id).await.unwrap();
+    let mut run = Checkpoint::new(&chat.sessions, &conversation, &session);
+    run.save(&session, RunPhase::NeedModel, None).await.unwrap();
+    chat.runs.lock().await.insert(id.as_str().into());
+
+    let request_id = uuid::Uuid::new_v4();
+    chat.remote_command(
+        &id,
+        ChatCommand::Send {
+            request_id,
+            text: "remote Tab".into(),
+            follow_up: true,
+        },
+    )
+    .await
+    .unwrap();
+    let payload = json!({"kind": "recall_queued", "request_id": request_id});
+    let command = serde_json::from_value::<ChatCommand>(payload.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&command).unwrap(), payload);
+
+    let status = || async {
+        chat.sessions
+            .submission(conversation.as_str(), &request_id.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    };
+    assert_eq!(
+        chat.remote_command(&other, command.clone()).await.unwrap(),
+        json!({"recalled": false})
+    );
+    let missing = SessionId::new(uuid::Uuid::new_v4().to_string());
+    assert_eq!(
+        chat.remote_command(&missing, command.clone())
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(status().await, SubmissionStatus::Queued);
+
+    assert_eq!(
+        chat.remote_command(&id, command.clone()).await.unwrap(),
+        json!({"recalled": true})
+    );
+    assert_eq!(status().await, SubmissionStatus::Cancelled);
+    assert_eq!(
+        chat.remote_command(&id, command).await.unwrap(),
+        json!({"recalled": false})
+    );
+}
+
+#[tokio::test]
 async fn native_submission_status_finds_send_retries_without_exposing_content() {
     let (_dir, chat, _state, uuid_id) = fixture().await;
     let legacy_id = SessionId::new("telegram:1234");
@@ -804,6 +990,7 @@ async fn native_submission_status_finds_send_retries_without_exposing_content() 
         let command = ChatCommand::Send {
             request_id,
             text: "original private input with secret-token".into(),
+            follow_up: false,
         };
         let first = chat.remote_command(&id, command.clone()).await.unwrap();
         let retry = chat.remote_command(&id, command).await.unwrap();
@@ -928,6 +1115,7 @@ async fn native_send_retries_do_not_duplicate_and_edit_keeps_branches() {
     let command = ChatCommand::Send {
         request_id,
         text: "hello".into(),
+        follow_up: false,
     };
     let first = chat.remote_command(&id, command.clone()).await.unwrap();
     let second = chat.remote_command(&id, command).await.unwrap();
@@ -937,7 +1125,8 @@ async fn native_send_retries_do_not_duplicate_and_edit_keeps_branches() {
             &id,
             ChatCommand::Send {
                 request_id,
-                text: "different".into()
+                text: "different".into(),
+                follow_up: false,
             }
         )
         .await
@@ -2096,6 +2285,7 @@ async fn native_image_send_preserves_vision_payload_and_deduplicates() {
     let command = ChatCommand::SendImages {
         request_id: uuid::Uuid::new_v4(),
         text: String::new(),
+        follow_up: false,
         images: vec![
             crate::agent::Image::from_bytes(&crate::agent::image::tests::sample(
                 image::ImageFormat::Png,
@@ -2242,6 +2432,7 @@ async fn web_and_remote_tui_ignore_legacy_handoff_selection() {
             },
             vec![],
             from_tui,
+            BusyMode::Steer,
         )
         .await
         .unwrap();

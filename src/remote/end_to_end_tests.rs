@@ -496,6 +496,7 @@ async fn close_tui_revokes_but_keeps_server_alive() {
             ChatCommand::Send {
                 request_id: Uuid::new_v4(),
                 text: "effect".into(),
+                follow_up: false,
             },
         )
         .await
@@ -671,6 +672,7 @@ async fn close_tui_revokes_but_keeps_server_alive() {
             ChatCommand::Send {
                 request_id: Uuid::new_v4(),
                 text: "fresh explicit effect".into(),
+                follow_up: false,
             },
         )
         .await

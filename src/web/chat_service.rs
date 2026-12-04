@@ -3,6 +3,14 @@ use crate::remote::protocol::{ChatCommand, RemoteChatSnapshot};
 
 const HISTORY_BYTES: usize = 1024 * 1024;
 
+fn remote_busy_mode(follow_up: bool) -> BusyMode {
+    if follow_up {
+        BusyMode::FollowUp
+    } else {
+        BusyMode::Steer
+    }
+}
+
 fn queued_summaries(queued: &[Value]) -> Vec<Value> {
     let mut summaries = Vec::new();
     let mut bytes = 0;
@@ -595,7 +603,19 @@ impl Chat {
                     |record| json!({"status":record.status,"session_id":record.session_id}),
                 ))
             }
-            ChatCommand::Send { request_id, text } => {
+            ChatCommand::RecallQueued { request_id } => {
+                let recalled = self
+                    .runner
+                    .recall_tui_follow_up(&web_conversation(id.as_str()), &request_id.to_string())
+                    .await
+                    .map_err(internal)?;
+                Ok(json!({"recalled": recalled}))
+            }
+            ChatCommand::Send {
+                request_id,
+                text,
+                follow_up,
+            } => {
                 let input = Input {
                     browser_client_id: None,
                     browser_context: None,
@@ -603,14 +623,21 @@ impl Chat {
                     request_id: request_id.to_string(),
                     text,
                 };
-                tokio::spawn(admit_message(self.clone(), input, vec![], true))
-                    .await
-                    .map_err(|e| internal(e.into()))?
+                tokio::spawn(admit_message(
+                    self.clone(),
+                    input,
+                    vec![],
+                    true,
+                    remote_busy_mode(follow_up),
+                ))
+                .await
+                .map_err(|e| internal(e.into()))?
             }
             ChatCommand::SendImages {
                 request_id,
                 text,
                 images,
+                follow_up,
             } => {
                 let uploads = tokio::task::spawn_blocking(move || {
                     crate::web::chat_upload::image_uploads(images)
@@ -625,9 +652,15 @@ impl Chat {
                     request_id: request_id.to_string(),
                     text,
                 };
-                tokio::spawn(admit_message(self.clone(), input, uploads, true))
-                    .await
-                    .map_err(|e| internal(e.into()))?
+                tokio::spawn(admit_message(
+                    self.clone(),
+                    input,
+                    uploads,
+                    true,
+                    remote_busy_mode(follow_up),
+                ))
+                .await
+                .map_err(|e| internal(e.into()))?
             }
             ChatCommand::New => self.create_conversation().await,
             ChatCommand::Stop => {

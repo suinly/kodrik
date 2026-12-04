@@ -643,6 +643,7 @@ impl Remote {
         self.snapshot = snapshot;
         self.uncertain = None;
         app.cancel_message_navigation();
+        app.clear_queue_drafts();
         app.sessions = None;
         app.clear_input_images();
         self.projection.accept(app, &self.snapshot)?;
@@ -659,7 +660,7 @@ impl Remote {
         }
         Ok(())
     }
-    async fn send(&mut self, app: &mut App, text: String) -> anyhow::Result<()> {
+    async fn send(&mut self, app: &mut App, text: String, follow_up: bool) -> anyhow::Result<()> {
         if self.uncertain.is_some() {
             app.discard_pending_input(&text, app.input_images.len());
             app.input = text;
@@ -689,19 +690,40 @@ impl Remote {
                 request_id: uuid::Uuid::new_v4(),
                 text: text.clone(),
                 images: app.input_images.clone(),
+                follow_up,
             }
         } else {
             ChatCommand::Send {
                 request_id: uuid::Uuid::new_v4(),
                 text: text.clone(),
+                follow_up,
             }
+        };
+        let recall_id = match &command {
+            ChatCommand::Send {
+                request_id,
+                follow_up: true,
+                ..
+            }
+            | ChatCommand::SendImages {
+                request_id,
+                follow_up: true,
+                ..
+            } => Some(*request_id),
+            _ => None,
         };
         self.uncertain = Some(command.clone());
         let result = self.chat.command(&self.session, command).await;
         match result {
             Ok(response) => {
                 self.uncertain = None;
-                app.clear_input_images();
+                if let Some(id) = recall_id
+                    && response["status"] == "Queued"
+                {
+                    app.remember_queued_draft(id, text);
+                } else {
+                    app.clear_input_images();
+                }
                 if is_edit {
                     let id = SessionId::new(response["id"].as_str().context(app.language.pick(
                         "Edit returned no branch",
@@ -733,12 +755,12 @@ impl Remote {
             .map(|turn| turn as usize)
             .unwrap_or(local))
     }
-    async fn input(&mut self, app: &mut App, input: String) -> anyhow::Result<()> {
+    async fn input(&mut self, app: &mut App, input: String, follow_up: bool) -> anyhow::Result<()> {
         if app.navigation.editing.is_some()
             && self.pending.is_none()
             && !(self.uncertain.is_some() && input.trim() == "/retry")
         {
-            return self.send(app, input).await;
+            return self.send(app, input, follow_up).await;
         }
         if handle_language_command(
             app,
@@ -1024,7 +1046,7 @@ impl Remote {
                     input.split_whitespace().next().unwrap_or("/")
                 )
             }
-            _ => self.send(app, input).await?,
+            _ => self.send(app, input, follow_up).await?,
         }
         Ok(())
     }
@@ -1314,6 +1336,13 @@ async fn event_loop(
                         None=>(),
                     }
                     let operation=async {
+                        if app.recall_queue_key(key) {
+                            if let Some(request_id) = app.queued_draft_to_recall() {
+                                let result = remote.chat.command(&remote.session, ChatCommand::RecallQueued { request_id }).await?;
+                                app.finish_queue_recall(result["recalled"].as_bool().context("Invalid queue recall receipt")?);
+                            }
+                            return Ok(());
+                        }
                         if app.remote_grant.is_none() && key.code==KeyCode::Enter && key.kind==KeyEventKind::Press && let Some((id,_))=app.sessions.as_ref().and_then(|rows|rows.get(app.session_index)) {
                             return remote.select(app,ChatCommand::Select{session_id:id.clone()}).await;
                         }
@@ -1322,7 +1351,7 @@ async fn event_loop(
                         }
                         let turn=app.selected_user_turn();
                         let granting=app.remote_grant.is_some();
-                        if let Some(input)=app.update(key){remote.input(app,input).await?;}
+                        if let Some((input,mode))=app.update_with_mode(key){remote.input(app,input,mode==crate::agent::inbox::BusyMode::FollowUp).await?;}
                         if !granting && app.sessions.is_none() && key.code==KeyCode::PageUp && app.navigation.selected.is_none() {remote.older(app).await?;}
                         if let Some(id)=app.navigation.pending_version.take() && let Some(turn)=turn {
                             let user_turn=remote.absolute_turn(turn).context(app.language.pick("User message is not loaded", "Сообщение пользователя не загружено"))?;
@@ -1624,14 +1653,14 @@ mod binding_tests {
                 ),
             ] {
                 let error = remote
-                    .input(&mut app, command.into())
+                    .input(&mut app, command.into(), false)
                     .await
                     .unwrap_err()
                     .to_string();
                 assert!(error.contains(language.pick(en, ru)), "{command}: {error}");
             }
             remote
-                .input(&mut app, "/audit status".into())
+                .input(&mut app, "/audit status".into(), false)
                 .await
                 .unwrap();
             assert!(app.messages.last().unwrap().content.contains(language.pick(
@@ -1718,7 +1747,10 @@ mod binding_tests {
                     .content
                     .contains(language.pick("Local access declined", "Локальный доступ отклонён"))
             );
-            remote.input(&mut app, "/detach".into()).await.unwrap();
+            remote
+                .input(&mut app, "/detach".into(), false)
+                .await
+                .unwrap();
             assert!(
                 app.messages
                     .last()

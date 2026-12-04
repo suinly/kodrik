@@ -6,6 +6,7 @@ use super::{
 };
 use crate::agent::{
     AgentRunner,
+    inbox::BusyMode,
     session::activity::{SidebarSample, init_sidebar_revision},
     session::{Session, SessionId, SessionStore, SqliteSessionStore},
 };
@@ -1007,7 +1008,7 @@ async fn admit(
     uploads: Vec<super::chat_upload::Upload>,
 ) -> Result<Response, Response> {
     let chat = state.chat().map_err(IntoResponse::into_response)?.clone();
-    admit_message(chat, input, uploads, false)
+    admit_message(chat, input, uploads, false, BusyMode::Steer)
         .await
         .map(|value| Json(value).into_response())
 }
@@ -1017,6 +1018,7 @@ async fn admit_message(
     input: Input,
     uploads: Vec<super::chat_upload::Upload>,
     from_tui: bool,
+    mode: BusyMode,
 ) -> Result<Value, Response> {
     if let Some(context) = &input.browser_context {
         context
@@ -1103,7 +1105,7 @@ async fn admit_message(
             existing
                 .as_ref()
                 .map(|record| record.request.mode)
-                .unwrap_or(crate::agent::inbox::BusyMode::Steer),
+                .unwrap_or(mode),
         ))
         .await;
     let record = match record {

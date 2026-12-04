@@ -349,6 +349,12 @@ old access or replay commands. Remote tool effects are not automatically replaye
 even if a result was lost. Check the external system before requesting a new
 effect. Keep the laptop receipt journal if reconciling an incident.
 
+While a reply is running, press **Tab** to queue the draft for the next turn
+instead of steering the current run with **Enter**. In command and file suggestions,
+Tab still completes the selected item. With an empty composer, press **Ctrl+U**
+to bring the last message queued from this terminal back into the editor,
+without stopping the current reply. Remote queuing requires an updated server.
+
 If sending/editing a message failed ambiguously, do not paste it again as a new
 request. `/retry` first asks about the original submission ID and submits that
 same input only if the server has no record. This is message deduplication,

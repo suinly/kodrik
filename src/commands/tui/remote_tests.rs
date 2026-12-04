@@ -726,7 +726,17 @@ async fn terminal_remote_fixture() {
                 view.run.as_mut().unwrap()["model_override"] = json!(model);
                 serde_json::Value::Null
             }
-            ChatCommand::Send { text, request_id } => {
+            ChatCommand::Send {
+                text,
+                request_id,
+                follow_up,
+            } => {
+                assert_eq!(follow_up, text == "queue this after the answer");
+                if follow_up {
+                    view.run.as_mut().unwrap()["queued"] =
+                        json!([{"request_id":request_id,"text":text}]);
+                    return axum::Json(json!({"status":"Queued"})).into_response();
+                }
                 assert_ne!(text.trim(), "/stats", "Stats must not reach generation");
                 assert!(
                     !matches!(text.split_whitespace().next(), Some("/model" | "/models")),
@@ -755,6 +765,13 @@ async fn terminal_remote_fixture() {
                 } else {
                     serde_json::Value::Null
                 }
+            }
+            ChatCommand::RecallQueued { request_id } => {
+                let run = view.run.as_mut().unwrap();
+                assert_eq!(run["queued"][0]["request_id"], json!(request_id));
+                run["queued"] = json!([]);
+                std::fs::write("queue-recalled", b"1").unwrap();
+                json!({"recalled":true})
             }
             ChatCommand::Stop => {
                 view.run = Some(json!({"busy":false,"phase":"Cancelled"}));
@@ -981,6 +998,13 @@ fn remote_pty_loads_server_history_sends_steers_stops_and_exits_without_provider
     terminal.wait_for(b"remote echo: hello", 0);
     terminal.send(b"steering\r");
     terminal.wait_for(b"remote echo: steering", 0);
+    terminal.send(b"queue this after the answer\t");
+    terminal.wait_for(b"Ctrl+U to recall", 0);
+    let since = terminal.output.len();
+    terminal.send(b"\x15");
+    terminal.wait_for(b"Returned to draft", since);
+    assert!(dir.path().join("queue-recalled").exists());
+    terminal.send(b"\x03");
     terminal.send(b"\x1b");
     terminal.wait_for(b"Stopped", 0);
     terminal.send(b"\x03");

@@ -190,7 +190,8 @@ async fn independent_chat_preserves_prefix_auth_cursor_and_command_id() {
                 &session,
                 ChatCommand::Send {
                     request_id: id,
-                    text: "hello".into()
+                    text: "hello".into(),
+                    follow_up: false,
                 }
             )
             .await
@@ -378,6 +379,7 @@ async fn oversized_command_is_rejected_before_transmission() {
             ChatCommand::Send {
                 request_id: uuid::Uuid::new_v4(),
                 text: "x".repeat(64 * 1024),
+                follow_up: false,
             },
         )
         .await

@@ -253,13 +253,20 @@ pub(crate) enum ChatCommand {
     Send {
         request_id: Uuid,
         text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow_up: bool,
     },
     SendImages {
         request_id: Uuid,
         text: String,
         images: Vec<crate::agent::Image>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        follow_up: bool,
     },
     SubmissionStatus {
+        request_id: Uuid,
+    },
+    RecallQueued {
         request_id: Uuid,
     },
     Stop,
@@ -286,6 +293,35 @@ pub(crate) enum ChatCommand {
     SetAuditMode {
         mode: String,
     },
+}
+
+#[test]
+fn chat_send_follow_up_is_optional_on_the_wire() {
+    use serde_json::json;
+
+    let request_id = Uuid::new_v4();
+    for legacy in [
+        json!({"kind":"send", "request_id":request_id, "text":"hello"}),
+        json!({"kind":"send_images", "request_id":request_id, "text":"hello", "images":[]}),
+    ] {
+        let command = serde_json::from_value::<ChatCommand>(legacy.clone()).unwrap();
+        assert!(matches!(
+            command,
+            ChatCommand::Send {
+                follow_up: false,
+                ..
+            } | ChatCommand::SendImages {
+                follow_up: false,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(command).unwrap(), legacy);
+
+        let mut queued = legacy;
+        queued["follow_up"] = json!(true);
+        let command = serde_json::from_value::<ChatCommand>(queued.clone()).unwrap();
+        assert_eq!(serde_json::to_value(command).unwrap(), queued);
+    }
 }
 
 // Remote paths describe the device filesystem, not the gateway's filesystem.

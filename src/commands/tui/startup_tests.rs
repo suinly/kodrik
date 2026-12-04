@@ -556,6 +556,11 @@ fn herdr_follows_real_tui_work_cancellation_and_exit() {
     terminal.wait_for(b"Working", 0);
     wait_for_model(directory.path());
     wait_report("--state\nworking\n", before_work);
+    terminal.send(b"return this draft\t");
+    terminal.wait_for(b"Ctrl+U to recall", 0);
+    terminal.send(b"\x15");
+    terminal.wait_for(b"Returned to draft", 0);
+    terminal.send(b"\x03");
     terminal.send(b"\x1b[27u");
     terminal.wait_for(b"Stopped", 0);
     terminal.send(b"\x03");

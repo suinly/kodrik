@@ -1,4 +1,4 @@
-use crate::i18n::Language;
+use crate::{agent::inbox::BusyMode, i18n::Language};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{style::Style, text::Span};
 use std::collections::HashMap;
@@ -55,6 +55,7 @@ pub struct App {
     pub plan: Option<String>,
     pub plan_details: String,
     pub waiting_messages: Vec<String>,
+    pub(super) recallable: Vec<QueuedDraft>,
     pub plan_completed: bool,
     pub streaming_message: Option<usize>,
     pub pending_tools: HashMap<String, usize>,
@@ -91,7 +92,95 @@ pub enum Status {
     Error,
 }
 
+pub(super) struct QueuedDraft {
+    request_id: uuid::Uuid,
+    text: String,
+    images: Vec<crate::agent::Image>,
+    markers: Vec<(Range<usize>, usize)>,
+    next_image_id: usize,
+}
+
 impl App {
+    pub(super) fn recall_queue_key(&self, key: KeyEvent) -> bool {
+        matches!(key.code, KeyCode::Char('u' | 'U' | 'г' | 'Г'))
+            && key.modifiers == KeyModifiers::CONTROL
+            && key.kind == KeyEventKind::Press
+            && !self.composer_has_overlay()
+    }
+
+    pub(super) fn remember_queued_draft(&mut self, request_id: uuid::Uuid, text: String) {
+        // The inbox limits the number of waiting submissions. Keep no more drafts than that.
+        if self.recallable.len() == crate::agent::inbox::MAX_QUEUED_SUBMISSIONS {
+            self.recallable.remove(0);
+        }
+        self.recallable.push(QueuedDraft {
+            request_id,
+            text,
+            images: std::mem::take(&mut self.input_images),
+            markers: std::mem::take(&mut self.image_markers),
+            next_image_id: std::mem::take(&mut self.next_image_id),
+        });
+    }
+
+    pub(super) fn clear_queue_drafts(&mut self) {
+        self.recallable.clear();
+    }
+
+    pub(super) fn can_show_recall_hint(&self) -> bool {
+        !self.composer_has_overlay()
+            && self.input.is_empty()
+            && self.input_images.is_empty()
+            && !self.recallable.is_empty()
+            && !self.waiting_messages.is_empty()
+    }
+
+    pub(super) fn queued_draft_to_recall(&mut self) -> Option<uuid::Uuid> {
+        let id = self.recallable.last()?.request_id;
+        if !self.input.is_empty() || !self.input_images.is_empty() {
+            self.set_copy_notice(
+                self.language
+                    .pick(
+                        "Clear the draft before recalling",
+                        "Сначала очистите поле ввода",
+                    )
+                    .into(),
+            );
+            return None;
+        }
+        Some(id)
+    }
+
+    pub(super) fn finish_queue_recall(&mut self, recalled: bool) {
+        if !recalled {
+            self.clear_queue_drafts();
+            self.set_copy_notice(
+                self.language
+                    .pick(
+                        "Message already left the queue",
+                        "Сообщение уже вышло из очереди",
+                    )
+                    .into(),
+            );
+            return;
+        }
+        let Some(draft) = self.recallable.pop() else {
+            return;
+        };
+        self.input = draft.text;
+        self.input_cursor = self.input.len();
+        self.input_images = draft.images;
+        self.image_markers = draft.markers;
+        self.next_image_id = draft.next_image_id;
+        self.navigation.clear_history();
+        self.commands_dismissed = true;
+        self.command_index = 0;
+        self.set_copy_notice(
+            self.language
+                .pick("Returned to draft", "Возвращено в поле ввода")
+                .into(),
+        );
+    }
+
     pub(super) fn update_wakeup(
         &mut self,
         due: Option<chrono::DateTime<chrono::Utc>>,
@@ -664,11 +753,22 @@ impl App {
         None
     }
 
+    pub(super) fn update_with_mode(&mut self, key: KeyEvent) -> Option<(String, BusyMode)> {
+        let mode = if key.code == KeyCode::Tab && matches!(self.status, Status::Working) {
+            BusyMode::FollowUp
+        } else {
+            BusyMode::Steer
+        };
+        self.update(key).map(|input| (input, mode))
+    }
+
     pub fn update(&mut self, key: KeyEvent) -> Option<String> {
         if self.tool_details_key(key) {
             return None;
         }
-        if matches!(key.code, KeyCode::Enter | KeyCode::Esc) && key.kind != KeyEventKind::Press {
+        if matches!(key.code, KeyCode::Enter | KeyCode::Tab | KeyCode::Esc)
+            && key.kind != KeyEventKind::Press
+        {
             return None;
         }
         if self.remote_grant.is_some() {
@@ -795,6 +895,13 @@ impl App {
         if self.update_message_navigation(key) {
             return None;
         }
+        if key.code == KeyCode::Tab
+            && (!key.modifiers.is_empty()
+                || self.navigation.editing.is_some()
+                || self.input.trim_start().starts_with('/'))
+        {
+            return None;
+        }
         if matches!(key.code, KeyCode::Up | KeyCode::Down)
             && key.modifiers.is_empty()
             && self.navigation.editing.is_none()
@@ -835,7 +942,7 @@ impl App {
             {
                 self.insert_input("\n");
             }
-            KeyCode::Enter
+            KeyCode::Enter | KeyCode::Tab
                 if (!matches!(self.status, Status::Recovering | Status::Stopping)
                     || super::approvals::is_command(&self.input))
                     && (!self.input.trim().is_empty() || !self.input_images.is_empty()) =>
@@ -1008,6 +1115,56 @@ pub enum ToolState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_u_recalls_latest_without_overwriting_a_draft() {
+        let mut app = App::default();
+        for letter in ['u', 'г'] {
+            assert!(
+                app.recall_queue_key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL))
+            );
+        }
+        assert!(!app.recall_queue_key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL)));
+        assert!(!app.recall_queue_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        let first = uuid::Uuid::new_v4();
+        let latest = uuid::Uuid::new_v4();
+        app.remember_queued_draft(first, "first".into());
+        app.remember_queued_draft(latest, "latest".into());
+        app.insert_input("existing draft");
+        assert_eq!(app.queued_draft_to_recall(), None);
+        assert_eq!(app.input, "existing draft");
+        app.input.clear();
+        app.input_cursor = 0;
+        assert_eq!(app.queued_draft_to_recall(), Some(latest));
+        app.finish_queue_recall(true);
+        assert_eq!(app.input, "latest");
+        assert_eq!(app.input_cursor, app.input.len());
+        app.input.clear();
+        assert_eq!(app.queued_draft_to_recall(), Some(first));
+        app.finish_queue_recall(false);
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn tab_submits_a_draft_as_a_follow_up_only_while_working() {
+        for (status, code, expected) in [
+            (Status::Ready, KeyCode::Tab, BusyMode::Steer),
+            (Status::Working, KeyCode::Tab, BusyMode::FollowUp),
+            (Status::Working, KeyCode::Enter, BusyMode::Steer),
+        ] {
+            let mut app = App {
+                status,
+                ..Default::default()
+            };
+            app.insert_input("next message");
+            assert_eq!(
+                app.update_with_mode(KeyEvent::new(code, KeyModifiers::NONE)),
+                Some(("next message".into(), expected))
+            );
+            assert!(app.input.is_empty());
+            assert_eq!(app.waiting_messages, ["next message"]);
+        }
+    }
 
     #[test]
     fn model_commands_cannot_replace_an_edited_message() {

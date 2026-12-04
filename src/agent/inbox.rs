@@ -820,6 +820,52 @@ impl std::fmt::Display for Observed {
 impl std::error::Error for Observed {}
 
 impl AgentRunner {
+    pub(crate) async fn recall_tui_follow_up(
+        &self,
+        conversation: &SessionId,
+        request: &str,
+    ) -> anyhow::Result<bool> {
+        let Some(store) = self.sessions.runtime_store() else {
+            return Ok(false);
+        };
+        let conversation = conversation.as_str().to_owned();
+        let request = request.to_owned();
+        store
+            .with_connection(move |db| {
+                // Serialize with the worker's checkpoint that takes a queued submission.
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let id: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM submissions WHERE conversation_id=?1 AND request_id=?2 AND status='Queued'",
+                        params![conversation, request],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(id) = id else {
+                    return Ok(false);
+                };
+                let mut record = read_record(&tx, &id)?.context("Queued submission missing")?;
+                let message = &record.request.message;
+                let from_tui = match message.source.interface.0.as_str() {
+                    "cli" => true,
+                    "web" => message.from_tui,
+                    _ => false,
+                };
+                if !from_tui
+                    || record.request.mode != BusyMode::FollowUp
+                    || record.request.control
+                    || record.telegram_wakeup_generation.is_some()
+                {
+                    return Ok(false);
+                }
+                record.status = SubmissionStatus::Cancelled;
+                write_record(&tx, &record)?;
+                tx.commit()?;
+                Ok(true)
+            })
+            .await
+    }
+
     pub(crate) async fn cancel_queued_input(
         &self,
         conversation: &SessionId,

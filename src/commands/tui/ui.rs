@@ -490,6 +490,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     }
     if app.scroll == 0 {
         working_state.push_str(language.pick(" · Esc to stop", " · Esc для остановки"));
+        if app.navigation.editing.is_none()
+            && (!app.input.trim().is_empty() || !app.input_images.is_empty())
+        {
+            working_state.push_str(language.pick(" · Tab to queue", " · Tab в очередь"));
+        }
     }
 
     let (animation_frame, state, versions) = if app.model_picker.is_some() {
@@ -615,7 +620,12 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             Span::raw(format!(" {animation_frame} {state}")),
             Span::styled(
                 format!(
-                    "{versions}{elapsed}{}{}{}",
+                    "{versions}{elapsed}{}{}{}{}",
+                    if app.can_show_recall_hint() {
+                        language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
+                    } else {
+                        ""
+                    },
                     if app.input_images.is_empty() {
                         String::new()
                     } else {
@@ -2204,6 +2214,24 @@ mod tests {
             app.compaction_progress.as_mut().unwrap().finished_at = Some(chrono::Utc::now());
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             assert!(lines(&terminal)[status_row].contains(working));
+        }
+    }
+
+    #[test]
+    fn tab_queue_hint_only_appears_with_a_draft_while_working() {
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            status: Status::Working,
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        for (draft, expected) in [("", false), ("  ", false), ("Follow-up", true), ("", false)] {
+            app.input = draft.into();
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            assert_eq!(
+                screen_lines(&terminal).any(|line| line.contains("Tab to queue")),
+                expected
+            );
         }
     }
 

@@ -315,6 +315,19 @@ async fn run_session_inner(
                             continue;
                         }
                         if app.tool_details_key(key) { redraw = true; continue; }
+                        if app.recall_queue_key(key) {
+                            if let Some(id) = app.queued_draft_to_recall() {
+                                match runner.recall_tui_follow_up(&session_id, &id.to_string()).await {
+                                    Ok(recalled) => {
+                                        app.finish_queue_recall(recalled);
+                                        refresh_waiting(&mut app, &runner, &session_id).await;
+                                    }
+                                    Err(error) => app.set_copy_notice(format!("{}: {error}", app.language.pick("Could not recall message", "Не удалось вернуть сообщение"))),
+                                }
+                            }
+                            redraw = true;
+                            continue;
+                        }
                         if images::key(key) { images::clipboard(&mut app).await; redraw = true; continue; }
                         match selection_command(&mut app, key) {
                             Some(SelectionCommand::Clear) => { app.navigation.escape = None; redraw = true; continue; }
@@ -405,7 +418,7 @@ async fn run_session_inner(
                                 }
                             }
                         }
-                        if let Some(input) = app.update(key) {
+                        if let Some((input, mode)) = app.update_with_mode(key) {
                             if app.navigation.editing.is_some() {
                                 match submit_edit(&mut app, &runner, &session_id, input).await {
                                     Ok(message) => { input_tx.send(message)?; }
@@ -482,8 +495,18 @@ async fn run_session_inner(
                             }
                             let mut message=images::message(&app, session_id.as_str(), input);
                             message.tui_directory = Some(directory.to_owned());
-                            match runner.submit(crate::agent::inbox::SubmissionRequest::new(&session_id,message.clone(),crate::agent::inbox::BusyMode::Steer)).await {
-                                Ok(_)=>{app.clear_input_images();input_tx.send(message)?;},
+                            match runner.submit(crate::agent::inbox::SubmissionRequest::new(&session_id,message.clone(),mode)).await {
+                                Ok(record)=>{
+                                    if mode == crate::agent::inbox::BusyMode::FollowUp
+                                        && record.status == crate::agent::inbox::SubmissionStatus::Queued
+                                        && let Ok(id) = uuid::Uuid::parse_str(&message.request_id)
+                                    {
+                                        app.remember_queued_draft(id, message.text.clone());
+                                    } else {
+                                        app.clear_input_images();
+                                    }
+                                    input_tx.send(message)?;
+                                },
                                 Err(error)=>{app.discard_pending_input(&message.text, message.images.len());app.input = message.text.clone(); app.input_cursor = app.input.len();app.push_kodrik_message(format!("{}: {error:#}", app.language.pick("Input was not confirmed", "Ввод не подтверждён")));app.status=Status::Error;}
                             }
                         }
@@ -1270,6 +1293,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     }
     if source_changed {
         app.waiting_messages.clear();
+        app.clear_queue_drafts();
         app.stats_report = None;
         app.compacting = false;
         app.compaction_progress = None;
