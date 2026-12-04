@@ -326,6 +326,7 @@ impl SqliteSessionStore {
             "CREATE INDEX IF NOT EXISTS web_sidebar_queued ON submissions(conversation_id)
              WHERE status='Queued';",
         )?;
+        super::branches::init_branches(&tx)?;
         tx.commit()?;
         import_legacy(&mut db, &directory)?;
         // SQLite derives sidecar permissions from the already-private main database.

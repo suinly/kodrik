@@ -363,10 +363,6 @@ impl Chat {
         Ok(view)
     }
 
-    async fn session_cost(&self, session: &Session) -> anyhow::Result<crate::billing::SessionCost> {
-        crate::billing::tracked_session_cost(&self.sessions, session).await
-    }
-
     async fn snapshot_view(
         &self,
         id: &str,
@@ -391,7 +387,9 @@ impl Chat {
         snapshot["read_revision"] = json!(crate::agent::session::activity::read_revision(
             &view.session
         ));
-        snapshot["token_usage"] = json!(view.session.token_usage());
+        let (usage, cost) =
+            crate::billing::dialogue_usage_and_cost(&self.sessions, &view.session).await?;
+        snapshot["token_usage"] = json!(usage);
         if let Some(run) = &view.run {
             snapshot["run_cost"] = json!(
                 crate::billing::run_cost(
@@ -403,7 +401,7 @@ impl Chat {
                 .await?
             );
         }
-        snapshot["session_cost"] = json!(self.session_cost(&view.session).await?);
+        snapshot["session_cost"] = json!(cost);
         snapshot["model"] = json!(self.runner.displayed_model(&view.session));
         snapshot["model_override"] = json!(view.session.model_override());
         snapshot["context_tokens"] = json!(view.session.input_tokens);
@@ -1661,6 +1659,97 @@ mod tests {
         let after = chat.snapshot(id.as_str()).await.unwrap();
         assert_eq!(after["busy"], false);
         assert!(after["revision"].as_i64().unwrap() > before["revision"].as_i64().unwrap());
+    }
+
+    #[tokio::test]
+    async fn edited_versions_share_the_dialogue_usage_but_not_the_context() -> anyhow::Result<()> {
+        use crate::agent::{llm::GenerationUsage, message::Message};
+
+        let data = tempfile::tempdir()?;
+        let chat = super::super::chat_tests::chat(data.path()).await;
+        let id = SessionId::new("original-version");
+        let branch_id = SessionId::new("edited-version");
+        let mut original = Session::new(id.clone());
+        original.push(Message::User(crate::agent::UserMessage {
+            content: "original message".into(),
+            browser_client_id: None,
+            browser_context: None,
+            images: vec![],
+            files: vec![],
+        }));
+        let mut edited = original.fork_before(branch_id.clone(), 0)?;
+        edited.push(Message::User(crate::agent::UserMessage {
+            content: "edited message".into(),
+            browser_client_id: None,
+            browser_context: None,
+            images: vec![],
+            files: vec![],
+        }));
+        let mut unrelated = Session::new(SessionId::new("unrelated-dialogue"));
+        for (session, call_id, input) in [
+            (&mut original, "original-call", 100),
+            (&mut edited, "edited-call", 200),
+            (&mut unrelated, "unrelated-call", 400),
+        ] {
+            let usage = GenerationUsage {
+                input_tokens: Some(input),
+                output_tokens: Some(20),
+                cached_tokens: Some(0),
+                total_tokens: Some(input + 20),
+            };
+            session.record_token_usage(usage);
+            session.input_tokens = Some(input);
+            chat.sessions.save(session).await?;
+            crate::billing::record_call(
+                &chat.sessions,
+                session.id().as_str(),
+                session.generation(),
+                crate::billing::Call {
+                    id: call_id,
+                    model: "test-model",
+                    kind: "chat",
+                    run_id: Some(call_id),
+                    origin: None,
+                    usage,
+                    rates: Some(crate::billing::Rates {
+                        input_usd_per_million: Some(1_000_000.0),
+                        output_usd_per_million: Some(1_000_000.0),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await?;
+        }
+        chat.sessions.with_connection(|db| {
+            db.execute("INSERT INTO web_chat_branches VALUES('edited-version','original-version','original-version',0)", [])?;
+            Ok(())
+        }).await?;
+
+        for (id, context) in [(&id, 100), (&branch_id, 200)] {
+            for snapshot in [
+                chat.snapshot(id.as_str()).await?,
+                chat.remote_snapshot(id).await.unwrap().run.unwrap(),
+            ] {
+                assert_eq!(snapshot["token_usage"]["total_tokens"], 340);
+                assert_eq!(snapshot["token_usage"]["requests"], 2);
+                assert_eq!(snapshot["session_cost"]["total_usd"], 340.0);
+                assert_eq!(snapshot["session_cost"]["partial"], false);
+                assert_eq!(snapshot["session_cost"]["models"][0]["count"], 2);
+                assert_eq!(snapshot["context_tokens"], context);
+            }
+        }
+        let history = crate::billing::model_history(
+            &chat.sessions,
+            branch_id.as_str(),
+            edited.generation(),
+            "test-model",
+            None,
+        )
+        .await?;
+        let history = serde_json::to_value(history)?;
+        assert_eq!(history["calls"].as_array().unwrap().len(), 2);
+        assert_eq!(history["calls"][1]["id"], "original-call");
+        Ok(())
     }
 
     #[tokio::test]

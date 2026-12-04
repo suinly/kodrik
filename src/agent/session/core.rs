@@ -107,6 +107,21 @@ impl Default for TokenUsage {
     }
 }
 
+impl TokenUsage {
+    pub(crate) fn merge(&mut self, other: Self) {
+        let add = |known: Option<u64>, next: Option<u64>| match (known, next) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        };
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = add(self.output_tokens, other.output_tokens);
+        self.cached_tokens = add(self.cached_tokens, other.cached_tokens);
+        self.total_tokens = add(self.total_tokens, other.total_tokens);
+        self.requests = self.requests.saturating_add(other.requests);
+        self.partial |= other.partial;
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Session {
     #[serde(default)]
@@ -207,21 +222,17 @@ impl Session {
     pub(crate) fn record_token_usage(&mut self, usage: crate::agent::llm::GenerationUsage) {
         self.legacy_cost_gap = self.legacy_cost_gap();
         let mut total = self.token_usage();
-        total.input_tokens = total
-            .input_tokens
-            .saturating_add(usage.input_tokens.unwrap_or(0));
-        let add = |known: Option<u64>, next: Option<u64>| match (known, next) {
-            (Some(a), Some(b)) => Some(a.saturating_add(b)),
-            (a, b) => a.or(b),
-        };
-        total.output_tokens = add(total.output_tokens, usage.output_tokens);
-        total.cached_tokens = add(total.cached_tokens, usage.cached_tokens);
-        total.total_tokens = add(total.total_tokens, usage.total_tokens);
-        total.requests = total.requests.saturating_add(1);
-        total.partial |= usage.input_tokens.is_none()
-            || usage.output_tokens.is_none()
-            || usage.cached_tokens.is_none()
-            || usage.total_tokens.is_none();
+        total.merge(TokenUsage {
+            input_tokens: usage.input_tokens.unwrap_or(0),
+            output_tokens: usage.output_tokens,
+            cached_tokens: usage.cached_tokens,
+            total_tokens: usage.total_tokens,
+            requests: 1,
+            partial: usage.input_tokens.is_none()
+                || usage.output_tokens.is_none()
+                || usage.cached_tokens.is_none()
+                || usage.total_tokens.is_none(),
+        });
         self.token_usage = Some(total);
     }
 

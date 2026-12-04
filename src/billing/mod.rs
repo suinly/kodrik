@@ -1,6 +1,6 @@
 use crate::agent::{
     llm::GenerationUsage,
-    session::{Session, SqliteSessionStore},
+    session::{Session, SqliteSessionStore, TokenUsage},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, params};
@@ -512,6 +512,20 @@ pub(crate) async fn record_call(
 
 const SCOPE: &str = "((session_id=?1 AND generation=?2) OR (child_id=?1 AND child_generation=?2))";
 
+// Branches own disjoint usage; sum their current generations without copying ledger rows.
+const DIALOGUE_MEMBERS: &str = "WITH root(id) AS (
+    SELECT coalesce((SELECT root_id FROM web_chat_branches WHERE session_id=?1),?1)
+), members(id) AS (
+    SELECT id FROM root UNION ALL
+    SELECT session_id FROM web_chat_branches WHERE root_id=(SELECT id FROM root)
+), generations(id,generation) AS (
+    SELECT ?1,?2 UNION ALL
+    SELECT s.id,coalesce(json_extract(CAST(s.payload AS TEXT),'$.generation'),'')
+    FROM members JOIN sessions s USING(id) WHERE s.id<>?1
+)";
+const DIALOGUE_SCOPE: &str = "((session_id,generation) IN (SELECT id,generation FROM generations)
+    OR (child_id,child_generation) IN (SELECT id,generation FROM generations))";
+
 fn read_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<CallCost> {
     Ok(CallCost {
         id: row.get(0)?,
@@ -538,7 +552,7 @@ pub(crate) async fn model_history(
     let (session, generation, model) =
         (session.to_owned(), generation.to_owned(), model.to_owned());
     store.with_connection(move |db| {
-        let mut stmt = db.prepare(&format!("SELECT id,model,kind,cost_usd,CASE WHEN child_id=?1 THEN child_run_id ELSE run_id END,rowid FROM model_calls WHERE {SCOPE} AND model=?3 AND (?4 IS NULL OR rowid<?4) ORDER BY rowid DESC LIMIT 101"))?;
+        let mut stmt = db.prepare(&format!("{DIALOGUE_MEMBERS} SELECT id,model,kind,cost_usd,CASE WHEN child_id=?1 THEN child_run_id ELSE run_id END,rowid FROM model_calls WHERE {DIALOGUE_SCOPE} AND model=?3 AND (?4 IS NULL OR rowid<?4) ORDER BY rowid DESC LIMIT 101"))?;
         let mut rows = stmt.query_map(params![session,generation,model,before], |r| Ok((read_call(r)?,r.get::<_,i64>(5)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let next = (rows.len() > 100).then(|| rows[99].1);
         rows.truncate(100);
@@ -559,20 +573,46 @@ pub(crate) async fn child_cost(
     }).await
 }
 
+#[cfg(test)]
 pub(crate) async fn session_cost(
     store: &SqliteSessionStore,
     session_id: &str,
     generation: &str,
 ) -> anyhow::Result<SessionCost> {
     let (session, generation) = (session_id.to_owned(), generation.to_owned());
-    store.with_connection(move |db| {
-        let (total_usd,partial,chat_calls) = db.query_row(&format!("SELECT COALESCE(SUM(cost_usd),0.0),COALESCE(MAX(partial),0),COALESCE(SUM(((session_id=?1 AND kind='chat') OR (child_id=?1 AND kind='subagent')) AND input_tokens IS NOT NULL),0) FROM model_calls WHERE {SCOPE}"), params![session,generation], |row| Ok((row.get(0)?,row.get(1)?,row.get::<_, i64>(2)?)))?;
-        let mut query = db.prepare(&format!("SELECT id,model,kind,cost_usd,CASE WHEN child_id=?1 THEN child_run_id ELSE run_id END FROM model_calls WHERE {SCOPE} ORDER BY rowid DESC LIMIT 20"))?;
-        let calls = query.query_map(params![session,generation], read_call)?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut stmt = db.prepare(&format!("SELECT model,COALESCE(SUM(cost_usd),0.0),MAX(partial),COUNT(*) FROM model_calls WHERE {SCOPE} GROUP BY model ORDER BY model"))?;
-        let models = stmt.query_map(params![session,generation], |r| Ok(ModelCost {model:r.get(0)?,total_usd:r.get(1)?,partial:r.get(2)?,count:r.get(3)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(SessionCost {total_usd,partial,calls,models,chat_calls: chat_calls as u64})
-    }).await
+    store
+        .with_connection(move |db| read_dialogue_cost(db, &session, &generation))
+        .await
+}
+
+fn read_dialogue_cost(
+    db: &Connection,
+    session: &str,
+    generation: &str,
+) -> anyhow::Result<SessionCost> {
+    let (total_usd,partial,chat_calls) = db.query_row(&format!("{DIALOGUE_MEMBERS} SELECT COALESCE(SUM(cost_usd),0.0),COALESCE(MAX(partial),0),COALESCE(SUM((((session_id=?1 AND generation=?2) AND kind='chat') OR ((child_id=?1 AND child_generation=?2) AND kind='subagent')) AND input_tokens IS NOT NULL),0) FROM model_calls WHERE {DIALOGUE_SCOPE}"), params![session,generation], |row| Ok((row.get(0)?,row.get(1)?,row.get::<_, i64>(2)?)))?;
+    let mut query = db.prepare(&format!("{DIALOGUE_MEMBERS} SELECT id,model,kind,cost_usd,CASE WHEN child_id=?1 THEN child_run_id ELSE run_id END FROM model_calls WHERE {DIALOGUE_SCOPE} ORDER BY rowid DESC LIMIT 20"))?;
+    let calls = query
+        .query_map(params![session, generation], read_call)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stmt = db.prepare(&format!("{DIALOGUE_MEMBERS} SELECT model,COALESCE(SUM(cost_usd),0.0),MAX(partial),COUNT(*) FROM model_calls WHERE {DIALOGUE_SCOPE} GROUP BY model ORDER BY model"))?;
+    let models = stmt
+        .query_map(params![session, generation], |r| {
+            Ok(ModelCost {
+                model: r.get(0)?,
+                total_usd: r.get(1)?,
+                partial: r.get(2)?,
+                count: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(SessionCost {
+        total_usd,
+        partial,
+        calls,
+        models,
+        chat_calls: chat_calls as u64,
+    })
 }
 
 #[derive(Serialize)]
@@ -585,11 +625,86 @@ pub(crate) async fn tracked_session_cost(
     store: &SqliteSessionStore,
     session: &Session,
 ) -> anyhow::Result<SessionCost> {
-    let mut cost = session_cost(store, session.id().as_str(), session.generation()).await?;
-    // The old aggregate cannot be repriced per call.
-    cost.partial |= !session.messages().is_empty()
-        && (session.legacy_cost_gap() || session.token_usage().requests > cost.chat_calls);
-    Ok(cost)
+    Ok(dialogue_usage_and_cost(store, session).await?.1)
+}
+
+pub(crate) async fn dialogue_token_usage(
+    store: &SqliteSessionStore,
+    session: &Session,
+) -> anyhow::Result<TokenUsage> {
+    let (id, generation) = (
+        session.id().as_str().to_owned(),
+        session.generation().to_owned(),
+    );
+    let mut usage = session.token_usage();
+    store
+        .with_connection(move |db| {
+            merge_branch_usage(db, &id, &generation, &mut usage, None)?;
+            Ok(usage)
+        })
+        .await
+}
+
+pub(crate) async fn dialogue_usage_and_cost(
+    store: &SqliteSessionStore,
+    session: &Session,
+) -> anyhow::Result<(TokenUsage, SessionCost)> {
+    let (id, generation) = (
+        session.id().as_str().to_owned(),
+        session.generation().to_owned(),
+    );
+    let mut usage = session.token_usage();
+    let has_history = !session.messages().is_empty();
+    let legacy_gap = session.legacy_cost_gap();
+    store
+        .with_connection(move |db| {
+            let tx = db.transaction()?;
+            let mut cost = read_dialogue_cost(&tx, &id, &generation)?;
+            cost.partial |= has_history && (legacy_gap || usage.requests > cost.chat_calls);
+            merge_branch_usage(&tx, &id, &generation, &mut usage, Some(&mut cost.partial))?;
+            tx.commit()?;
+            Ok((usage, cost))
+        })
+        .await
+}
+
+fn merge_branch_usage(
+    db: &Connection,
+    id: &str,
+    generation: &str,
+    usage: &mut TokenUsage,
+    mut cost_partial: Option<&mut bool>,
+) -> anyhow::Result<()> {
+    let mut stmt = db.prepare(&format!(
+        "{DIALOGUE_MEMBERS}
+        SELECT json_extract(CAST(s.payload AS TEXT),'$.token_usage'),
+               json_array_length(CAST(s.payload AS TEXT),'$.messages') > 0,
+               coalesce(json_extract(CAST(s.payload AS TEXT),'$.legacy_cost_gap'),0),
+               CASE WHEN ?3 THEN (SELECT COUNT(*) FROM model_calls
+                   WHERE session_id=g.id AND model_calls.generation=g.generation
+                     AND kind='chat' AND input_tokens IS NOT NULL) ELSE 0 END
+        FROM generations g JOIN sessions s ON s.id=g.id WHERE g.id<>?1"
+    ))?;
+    let mut rows = stmt.query(params![id, generation, cost_partial.is_some()])?;
+    while let Some(row) = rows.next()? {
+        let saved: Option<String> = row.get(0)?;
+        let has_history: bool = row.get(1)?;
+        let legacy_gap: bool = row.get(2)?;
+        let chat_calls = row.get::<_, i64>(3)? as u64;
+        if let Some(saved) = saved {
+            let branch: TokenUsage = serde_json::from_str(&saved)?;
+            if let Some(partial) = cost_partial.as_deref_mut() {
+                *partial |= has_history && (legacy_gap || branch.requests > chat_calls);
+            }
+            usage.merge(branch);
+        } else if has_history {
+            usage.partial = true;
+            if let Some(partial) = cost_partial.as_deref_mut() {
+                *partial = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn run_cost(

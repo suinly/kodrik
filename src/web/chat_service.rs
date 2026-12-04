@@ -466,13 +466,16 @@ impl Chat {
             start += 1;
         }
         let versions = Value::Null;
+        let (usage, cost) = crate::billing::dialogue_usage_and_cost(&self.sessions, &view.session)
+            .await
+            .map_err(internal)?;
         let mut run = json!({"busy":view.busy,"blocked_reason":view.blocked_reason,
             "queued":queued_summaries(&view.queued),
             "clear_completed_plan":!view.queued.is_empty(),
             "model":self.runner.displayed_model(&view.session),
-            "session_cost":self.session_cost(&view.session).await.map_err(internal)?,
+            "session_cost":cost,
             "model_override":view.session.model_override(),
-            "token_usage":view.session.token_usage(),
+            "token_usage":usage,
             "context_tokens":view.session.input_tokens,
             "context_limit":self.runner.context_window_tokens(&view.session),
             "context_compaction_threshold":self.runner.context_compaction_threshold(),

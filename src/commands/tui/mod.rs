@@ -459,14 +459,22 @@ async fn run_session_inner(
                                 continue;
                             }
                             if input == "/stats" {
-                                let report = match runner.load_session(session_id.clone()).await {
-                                    Ok(session) => stats::report(
+                                let load = async {
+                                    let session = runner.load_session(session_id.clone()).await?;
+                                    let usage = match runner.sqlite_store() {
+                                        Some(store) => crate::billing::dialogue_token_usage(&store, &session).await?,
+                                        None => session.token_usage(),
+                                    };
+                                    Ok::<_, anyhow::Error>(stats::report(
                                         app.language,
-                                        Some(&session.token_usage()),
+                                        Some(&usage),
                                         session.input_tokens,
                                         runner.context_window_tokens(&session).map(u64::from),
                                         runner.context_compaction_threshold(),
-                                    ),
+                                    ))
+                                };
+                                let report = match load.await {
+                                    Ok(report) => report,
                                     Err(error) => format!("{}: {error:#}", app.language.pick("Could not load token usage", "Не удалось загрузить статистику токенов")),
                                 };
                                 app.stats_report = Some(report);

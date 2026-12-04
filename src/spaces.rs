@@ -880,7 +880,7 @@ mod tests {
         fs::write(legacy.join(".owner-migration-complete"), "1\n").unwrap();
         let db = rusqlite::Connection::open(root.path().join("web/chat-sessions/state.sqlite3"))
             .unwrap();
-        db.execute_batch("CREATE TABLE web_chat_titles(conversation_id TEXT PRIMARY KEY,title TEXT NOT NULL); INSERT INTO web_chat_titles VALUES('web','Saved title'); CREATE TABLE web_chat_pins(root_id TEXT PRIMARY KEY); INSERT INTO web_chat_pins VALUES('web'); CREATE TABLE web_chat_branches(session_id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT NOT NULL,fork_index INTEGER NOT NULL); CREATE TABLE web_chat_selection(root_id TEXT PRIMARY KEY,session_id TEXT NOT NULL); INSERT INTO web_chat_selection VALUES('web','web');").unwrap();
+        db.execute_batch("CREATE TABLE web_chat_titles(conversation_id TEXT PRIMARY KEY,title TEXT NOT NULL); INSERT INTO web_chat_titles VALUES('web','Saved title'); INSERT INTO web_chat_pins VALUES('web'); INSERT INTO web_chat_selection VALUES('web','web');").unwrap();
         db.execute_batch("INSERT INTO web_chat_branches VALUES('web-branch','web','web',0); UPDATE web_chat_selection SET session_id='web-branch'; INSERT INTO runs VALUES('saved-run','web','web',1,1,X'01',NULL); INSERT INTO deliveries VALUES('saved-delivery','saved-run','web',X'02'); INSERT INTO compaction_jobs VALUES('web','saved-compaction','saved-run','Complete',X'03');").unwrap();
         drop(db);
         let destination = super::owner_data(root.path(), &config).unwrap();
