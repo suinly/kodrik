@@ -148,7 +148,10 @@ there and run `kodrik --data-dir /path/to/kodrik` (or
 Kodrik still uses `~/.kodrik`.
 
 Use `/new` for a fresh conversation and `/sessions` to reopen a saved one.
-Multiple terminal UI instances keep independent session selections.
+Multiple terminal UI instances keep independent session selections. Type `@` in
+the message composer to find files in the local launch directory by name or path.
+Use the arrow keys to select a result, Enter or Tab to insert its relative path
+without sending the message, or Esc to close the list. File contents aren't attached.
 Launch from the directory where you want shell and file tools to work.
 
 Use Ctrl+T to expand or collapse full received commands and tool results inline

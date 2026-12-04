@@ -394,6 +394,26 @@ mod tests {
     }
 
     #[test]
+    fn file_search_completion_preserves_an_adjacent_image() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::default();
+        app.enable_file_search_from(vec!["src/foo.rs".into()]);
+        app.insert_input("@foo");
+        let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
+            .unwrap();
+        attach(&mut app, image).unwrap();
+        app.input_cursor = "@foo".len();
+        assert!(
+            app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                .is_none()
+        );
+        assert_eq!(app.input, "src/foo.rs [Image 1]");
+        assert_eq!(app.input_images.len(), 1);
+        assert_eq!(app.image_markers, [(11..20, 1)]);
+    }
+
+    #[test]
     fn image_markers_are_numbered_and_inserted_at_the_cursor() {
         let mut app = App::default();
         let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))

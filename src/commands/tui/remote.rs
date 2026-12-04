@@ -1084,6 +1084,7 @@ pub(crate) async fn run_with(
     let mut app = App {
         language,
         remote_server: Some(config.server.to_string()),
+        file_search: super::file_search::FileSearch::new(remote.root.clone()),
         ..Default::default()
     };
     remote.projection.accept(&mut app, &remote.snapshot)?;
@@ -1156,6 +1157,7 @@ async fn event_loop(
     tokio::pin!(update);
     let mut checking_update = true;
     while !app.should_quit {
+        app.refresh_file_search().await;
         pages.refresh(app, |query, limit, offset| {
             let chat = remote.chat.clone();
             let root = remote.root.clone();
@@ -1303,6 +1305,7 @@ async fn event_loop(
                 }
                 match event {
                 Event::Key(key) if matches!(key.kind,KeyEventKind::Press|KeyEventKind::Repeat)=>{
+                    if matches!(key.code, KeyCode::Enter | KeyCode::Esc) && key.kind != KeyEventKind::Press { continue; }
                     if app.tool_details_key(key) { continue; }
                     if super::images::key(key) { super::images::clipboard(app).await; continue; }
                     match selection_command(app,key) {
@@ -1314,7 +1317,7 @@ async fn event_loop(
                         if app.remote_grant.is_none() && key.code==KeyCode::Enter && key.kind==KeyEventKind::Press && let Some((id,_))=app.sessions.as_ref().and_then(|rows|rows.get(app.session_index)) {
                             return remote.select(app,ChatCommand::Select{session_id:id.clone()}).await;
                         }
-                        if key.code==KeyCode::Esc && app.remote_grant.is_none() && app.sessions.is_none() && app.model_picker.is_none() && app.audit_picker.is_none() && app.language_choice.is_none() && app.approval.is_none() && app.navigation.selected.is_none() && app.navigation.editing.is_none() && app.command_suggestion().is_none() && matches!(app.status,Status::Working) {
+                        if key.code==KeyCode::Esc && app.remote_grant.is_none() && app.sessions.is_none() && app.model_picker.is_none() && app.audit_picker.is_none() && app.language_choice.is_none() && app.approval.is_none() && app.navigation.selected.is_none() && app.navigation.editing.is_none() && !app.has_composer_suggestions() && matches!(app.status,Status::Working) {
                             remote.chat.command(&remote.session,ChatCommand::Stop).await?;app.status=Status::Stopping;return Ok(());
                         }
                         let turn=app.selected_user_turn();

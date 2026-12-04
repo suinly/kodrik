@@ -2,6 +2,7 @@ mod app;
 mod approvals;
 mod clipboard;
 mod directory_prompt;
+mod file_search;
 mod herdr;
 mod images;
 mod instance;
@@ -162,6 +163,7 @@ async fn run_session_inner(
     let mut redraw = true;
     let mut drawn_size = None;
     let directory = std::env::current_dir()?.canonicalize()?;
+    app.file_search = file_search::FileSearch::new(directory.clone());
     let directory = directory
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("Non-UTF8 working directory"))?;
@@ -232,6 +234,7 @@ async fn run_session_inner(
             }
         });
         reporter.update(&app);
+        redraw |= app.refresh_file_search().await;
         if redraw {
             drawn_size = Some(crossterm::terminal::size()?);
             tui.draw(&mut app)?;
@@ -349,7 +352,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Esc && app.sessions.is_none() && recovering && app.command_suggestion().is_none() && app.language_choice.is_none() {
+                        if key.code == KeyCode::Esc && app.sessions.is_none() && recovering && !app.has_composer_suggestions() && app.language_choice.is_none() {
                             // Recovery is paused here, so queued work cannot start during cancellation.
                             while let Some(input) = runner.next_input(&session_id).await? {
                                 runner.cancel_queued_input(&session_id, &input.request_id).await?;
@@ -381,7 +384,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Esc && app.sessions.is_none() && app.command_suggestion().is_none() && app.language_choice.is_none() && matches!(app.status, Status::Working) {
+                        if key.code == KeyCode::Esc && app.sessions.is_none() && !app.has_composer_suggestions() && app.language_choice.is_none() && matches!(app.status, Status::Working) {
                             if let Some(cancel) = cancel_request.take() {
                                 let _ = cancel.send(());
                                 app.status = Status::Stopping;
@@ -389,7 +392,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Esc && app.sessions.is_none() && app.command_suggestion().is_none() && app.language_choice.is_none()
+                        if key.code == KeyCode::Esc && app.sessions.is_none() && !app.has_composer_suggestions() && app.language_choice.is_none()
                             && !matches!(app.status, Status::Working | Status::Recovering | Status::Stopping)
                         {
                             match runner.load_session(session_id.clone()).await {
@@ -705,7 +708,7 @@ fn selection_command(app: &mut App, key: KeyEvent) -> Option<SelectionCommand> {
         && app.approval.is_none()
         && app.navigation.selected.is_none()
         && app.navigation.editing.is_none()
-        && app.command_suggestion().is_none()
+        && !app.has_composer_suggestions()
     {
         app.view.clear_selection();
         app.scroll = 0;
@@ -788,6 +791,7 @@ fn reset_session(app: &mut App) {
     *app = App {
         language: app.language,
         model: std::mem::take(&mut app.model),
+        file_search: std::mem::take(&mut app.file_search),
         context_compaction_threshold: app.context_compaction_threshold,
         ..Default::default()
     };

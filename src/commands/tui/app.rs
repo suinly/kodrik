@@ -33,6 +33,7 @@ pub struct App {
     pub input_width: usize,
     pub commands_dismissed: bool,
     pub command_index: usize,
+    pub(super) file_search: super::file_search::FileSearch,
     pub language_choice: Option<usize>,
     pub sessions: Option<Vec<(crate::agent::session::SessionId, String)>>,
     pub sessions_loading: bool,
@@ -165,8 +166,8 @@ impl App {
         false
     }
 
-    pub fn command_suggestions(&self) -> Vec<(&'static str, &'static str)> {
-        if self.remote_grant.is_some()
+    fn composer_has_overlay(&self) -> bool {
+        self.remote_grant.is_some()
             || self.approval.is_some()
             || self.audit_picker.is_some()
             || self.model_picker.is_some()
@@ -175,7 +176,95 @@ impl App {
             || self.skill_picker.is_some()
             || self.navigation.selected.is_some()
             || self.navigation.editing.is_some()
+    }
+
+    fn file_token(&self) -> Option<(Range<usize>, &str)> {
+        if self.composer_has_overlay() || self.commands_dismissed || !self.file_search.enabled() {
+            return None;
+        }
+        let mut start = 0;
+        let mut end = self.input.len();
+        for (marker, _) in &self.image_markers {
+            if marker.end <= self.input_cursor {
+                start = start.max(marker.end);
+            } else if marker.start >= self.input_cursor {
+                end = end.min(marker.start);
+            } else {
+                return None;
+            }
+        }
+        let (range, query) =
+            super::file_search::token(&self.input[start..end], self.input_cursor - start)?;
+        Some((range.start + start..range.end + start, query))
+    }
+
+    pub(super) fn file_suggestions(&self) -> Option<(Option<Vec<&str>>, usize)> {
+        let (_, query) = self.file_token()?;
+        let matches = self.file_search.matches(query);
+        let index = matches.as_ref().map_or(0, |paths| {
+            self.command_index.min(paths.len().saturating_sub(1))
+        });
+        Some((matches, index))
+    }
+
+    pub(super) async fn refresh_file_search(&mut self) -> bool {
+        let open = self.file_token().is_some();
+        self.file_search.refresh(open).await
+    }
+
+    pub(super) fn has_composer_suggestions(&self) -> bool {
+        self.file_token().is_some() || self.command_suggestion().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn enable_file_search_from(&mut self, files: Vec<String>) {
+        self.file_search = super::file_search::FileSearch::from_files(files);
+    }
+
+    fn update_file_search(&mut self, key: KeyEvent) -> bool {
+        if !key.modifiers.is_empty()
+            || !matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Tab | KeyCode::Enter | KeyCode::Up | KeyCode::Down
+            )
         {
+            return false;
+        }
+        let Some((range, query)) = self.file_token() else {
+            return false;
+        };
+        if key.code == KeyCode::Esc {
+            self.commands_dismissed = true;
+            self.command_index = 0;
+            self.navigation.escape = None;
+            return true;
+        }
+        let Some(paths) = self.file_search.matches(query) else {
+            return true;
+        };
+        if paths.is_empty() {
+            return true;
+        }
+        let index = self.command_index.min(paths.len() - 1);
+        match key.code {
+            KeyCode::Tab | KeyCode::Enter => {
+                let mut replacement = paths[index].to_owned();
+                if !self.input[range.end..].starts_with(char::is_whitespace) {
+                    replacement.push(' ');
+                }
+                self.replace_input_range(range, &replacement);
+                self.commands_dismissed = true;
+                self.command_index = 0;
+            }
+            KeyCode::Up => self.command_index = (index + paths.len() - 1) % paths.len(),
+            KeyCode::Down => self.command_index = (index + 1) % paths.len(),
+            _ => unreachable!(),
+        }
+        true
+    }
+
+    pub fn command_suggestions(&self) -> Vec<(&'static str, &'static str)> {
+        if self.composer_has_overlay() {
             return Vec::new();
         }
         let mut commands = vec![
@@ -668,6 +757,9 @@ impl App {
             }
             return None;
         }
+        if self.update_file_search(key) {
+            return None;
+        }
         if let Some((command, _)) = self.command_suggestion()
             && self.navigation.editing.is_none()
             && key.modifiers.is_empty()
@@ -972,6 +1064,51 @@ mod tests {
         assert!(app.expire_copy_notice(second_deadline));
         assert!(app.copy_notice.is_none());
         assert!(!app.expire_copy_notice(second_deadline));
+    }
+
+    #[test]
+    fn file_search_completes_at_caret_without_submitting() {
+        for accept in [KeyCode::Tab, KeyCode::Enter] {
+            let mut app = App::default();
+            app.enable_file_search_from(vec!["docs/ответ.md".into(), "src/ответ.rs".into()]);
+            app.insert_input("Проверь @отвZZ пожалуйста");
+            app.input_cursor = "Проверь @отв".len();
+            assert_eq!(key(&mut app, KeyCode::Down), None);
+            assert_eq!(key(&mut app, accept), None);
+            assert_eq!(app.input, "Проверь src/ответ.rs пожалуйста");
+            assert!(app.waiting_messages.is_empty());
+            assert!(app.file_suggestions().is_none());
+        }
+    }
+
+    #[test]
+    fn file_search_escape_preserves_working_draft_and_email_is_not_a_query() {
+        let mut app = App {
+            status: Status::Working,
+            ..App::default()
+        };
+        app.enable_file_search_from(vec!["src/mail.rs".into()]);
+        app.insert_input("user@mail");
+        assert!(app.file_suggestions().is_none());
+        app.insert_input(" @mail");
+        assert!(app.file_suggestions().is_some());
+        assert_eq!(key(&mut app, KeyCode::Esc), None);
+        assert_eq!(app.input, "user@mail @mail");
+        assert!(matches!(app.status, Status::Working));
+        assert!(app.file_suggestions().is_none());
+        key(&mut app, KeyCode::Backspace);
+        assert!(app.file_suggestions().is_some());
+    }
+
+    #[test]
+    fn file_search_enter_does_not_send_when_there_are_no_matches() {
+        let mut app = App::default();
+        app.enable_file_search_from(vec![]);
+        app.insert_input("@missing");
+        assert_eq!(key(&mut app, KeyCode::Enter), None);
+        assert_eq!(app.input, "@missing");
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("@missing"));
     }
 
     fn key(app: &mut App, code: KeyCode) -> Option<String> {

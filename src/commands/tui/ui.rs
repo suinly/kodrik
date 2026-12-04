@@ -235,7 +235,75 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     } else {
         input_rows.len().min(6) as u16
     };
-    let command_height = (app.command_suggestions().len() as u16 + 3).max(3);
+    let files = app.file_suggestions();
+    let commands = app.command_suggestions();
+    let suggestions = if let Some((paths, selected)) = files {
+        let lines = match paths {
+            None => vec![Line::styled(
+                language.pick("   Searching project files…", "   Поиск файлов проекта…"),
+                Style::default().fg(Color::Gray),
+            )],
+            Some(paths) if paths.is_empty() => vec![Line::styled(
+                language.pick("   No matching files", "   Файлы не найдены"),
+                Style::default().fg(Color::Gray),
+            )],
+            Some(paths) => paths
+                .into_iter()
+                .enumerate()
+                .map(|(index, path)| {
+                    Line::styled(
+                        format!(
+                            " {} {}",
+                            if index == selected { ">" } else { " " },
+                            literal_text(path)
+                        ),
+                        Style::default().fg(if index == selected {
+                            Color::Yellow
+                        } else {
+                            Color::White
+                        }),
+                    )
+                })
+                .collect(),
+        };
+        Some((
+            lines,
+            language.pick(
+                "   ↑/↓ · Enter/Tab — insert path · Esc — close",
+                "   ↑/↓ · Enter/Tab — вставить путь · Esc — закрыть",
+            ),
+        ))
+    } else if !commands.is_empty() {
+        let selected = commands[app.command_index.min(commands.len() - 1)].0;
+        let lines = commands
+            .iter()
+            .map(|(command, description)| {
+                Line::styled(
+                    format!(
+                        " {} {command}  {description}",
+                        if *command == selected { ">" } else { " " }
+                    ),
+                    Style::default().fg(if *command == selected {
+                        Color::Yellow
+                    } else {
+                        Color::White
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        Some((
+            lines,
+            language.pick(
+                "   ↑/↓ · Enter — run · Tab — complete · Esc — close",
+                "   ↑/↓ · Enter — запуск · Tab — дополнить · Esc — закрыть",
+            ),
+        ))
+    } else {
+        None
+    };
+    let command_height = suggestions
+        .as_ref()
+        .map_or(3, |(lines, _)| lines.len() as u16 + 3);
     let footer_height = VIEWPORT_HEIGHT + input_lines - 1 + command_height - 3;
     let available_plan_height = area.height.saturating_sub(footer_height + 2);
     let summary = app.plan.as_deref().unwrap_or_default();
@@ -576,33 +644,9 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         Rect::new(layout[0].x, layout[0].y + 1, layout[0].width, 1),
     );
 
-    let commands = app.command_suggestions();
-    if !commands.is_empty() {
-        let selected = app.command_suggestion().unwrap().0;
-        let mut lines = commands
-            .iter()
-            .map(|(command, description)| {
-                Line::styled(
-                    format!(
-                        " {} {command}  {description}",
-                        if *command == selected { ">" } else { " " }
-                    ),
-                    Style::default().fg(if *command == selected {
-                        Color::Yellow
-                    } else {
-                        Color::White
-                    }),
-                )
-            })
-            .collect::<Vec<_>>();
+    if let Some((mut lines, hint)) = suggestions {
         lines.insert(0, Line::default());
-        lines.push(Line::styled(
-            language.pick(
-                "   ↑/↓ · Enter — run · Tab — complete · Esc — close",
-                "   ↑/↓ · Enter — запуск · Tab — дополнить · Esc — закрыть",
-            ),
-            Style::default().fg(Color::Gray),
-        ));
+        lines.push(Line::styled(hint, Style::default().fg(Color::Gray)));
         let height = (lines.len() as u16).min(layout[0].height.saturating_sub(1));
         frame.render_widget(Clear, layout[0]);
         frame.render_widget(
@@ -1203,6 +1247,27 @@ mod tests {
             .content
             .chunks(usize::from(buffer.area.width))
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+    }
+
+    #[test]
+    fn file_search_renders_matches_next_to_the_draft() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::default();
+        app.enable_file_search_from(vec!["docs/remote-tui.md".into(), "src/remote.rs".into()]);
+        app.insert_input("See @remote");
+        app.update(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let screen = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        assert!(screen.contains("docs/remote-tui.md"), "{screen}");
+        assert!(screen.contains("> src/remote.rs"), "{screen}");
+        assert!(screen.contains("See @remote"), "{screen}");
+
+        app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(!screen_lines(&terminal).any(|line| line.contains("src/remote.rs")));
+        assert!(screen_lines(&terminal).any(|line| line.contains("See @remote")));
     }
 
     #[test]
