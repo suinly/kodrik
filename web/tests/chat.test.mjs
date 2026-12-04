@@ -220,20 +220,27 @@ test('new chat applies the draft model before sending and preserves it across re
   } finally {await browser.close()}
 });
 
-test('mobile header hides conversation title and audit text without hiding the control',{timeout:60000},async()=>{
+test('mobile header centers the token and audit icons without hiding the controls',{timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
   try {
-    const page=await signedPage(browser,{viewport:{width:1280,height:900}});
+    const page=await signedPage(browser,{viewport:{width:1280,height:900},hasTouch:true});
     await page.goto(new URL(`app/chat/${id}`,base).href);
     const heading=page.locator('.conversation-heading');
     const audit=page.getByRole('button',{name:/Проверка инструментов:/});
     await expect(heading).toBeVisible();
     await expect(audit.locator('[data-slot="label"]')).toBeVisible();
     await page.setViewportSize({width:320,height:720});
-    await expect(heading).toBeHidden();
     await expect(audit).toBeVisible();
     await expect(audit.locator('[data-slot="label"]')).toBeHidden();
+    assert.ok(await page.evaluate(()=>matchMedia('(pointer: coarse)').matches));
+    for (const [button,icon] of [[audit,'[data-slot="leadingIcon"]'],[page.getByTestId('token-usage'),':scope > span:first-child']]) {
+      const bounds=await button.boundingBox();
+      const glyph=await button.locator(icon).boundingBox();
+      assert.ok(bounds && glyph);
+      const offset=glyph.x+glyph.width/2-(bounds.x+bounds.width/2);
+      assert.ok(Math.abs(offset)<1,`${await button.getAttribute('aria-label')}: icon offset ${offset}px`);
+    }
     await audit.click();
     await expect(page.getByRole('menuitemcheckbox',{name:/Спрашивать всегда/})).toBeVisible();
     await page.keyboard.press('Escape');

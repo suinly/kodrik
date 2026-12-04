@@ -20,6 +20,6 @@ const items=computed(()=>commandAuditModes.map(item=>({
 <template>
   <UDropdownMenu :items="items" :disabled="disabled" :content="{align:'end'}" :ui="{content:'w-72 max-w-[calc(100vw-1rem)]',itemDescription:'whitespace-normal'}">
     <UButton :icon="current.icon" :label="t(current.label)" :aria-label="t(profile ? 'Режим новых диалогов: {0}' : 'Проверка инструментов: {0}',t(current.label))"
-      :disabled="disabled" :loading="loading" :ui="compactMobile ? {label:'hidden sm:inline',trailingIcon:'hidden sm:block'} : undefined" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="sm" />
+      :disabled="disabled" :loading="loading" :class="{'max-sm:justify-center':compactMobile}" :ui="compactMobile ? {label:'hidden sm:inline',trailingIcon:'hidden sm:block'} : undefined" trailing-icon="i-lucide-chevron-down" color="neutral" variant="ghost" size="sm" />
   </UDropdownMenu>
 </template>

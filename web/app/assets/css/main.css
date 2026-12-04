@@ -181,6 +181,7 @@
 .reading-navbar .conversation-heading h1 { min-width: 0; overflow-wrap: break-word; font-size: 1.125rem; line-height: 1.5; }
 @media (max-width: 639px) {
   .reading-navbar .conversation-heading h1 { font-size: 0.9375rem; }
+  .reading-navbar [data-testid='token-usage'] { justify-content: center; }
   .reading-navbar [data-testid='token-usage'] > span:not(:first-child) { display: none; }
   .reading-navbar .conversation-rename,
   .reading-navbar .conversation-heading .conversation-origin { display: none; }
