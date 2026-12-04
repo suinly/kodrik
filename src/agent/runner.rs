@@ -541,6 +541,7 @@ impl AgentRunner {
                     session.id(),
                     &message,
                 );
+                let web_chat = message.is_web_chat();
                 if let Some(directory) = message.tui_directory {
                     session.tui_directory.get_or_insert(directory);
                 }
@@ -567,6 +568,7 @@ impl AgentRunner {
                     .map(|store| Checkpoint::new(store, &session_id, &session));
                 if let Some(cp) = checkpoint.as_mut() {
                     cp.ownership = guard.ownership.clone();
+                    cp.record.web_chat = web_chat;
                 }
                 if let Some(cp) = checkpoint.as_mut()
                     && let Some(record) = &submission

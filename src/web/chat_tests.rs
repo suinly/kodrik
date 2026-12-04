@@ -238,6 +238,41 @@ async fn dialogue_model_selection_survives_active_run_checkpoints() {
 struct FakeLlm;
 
 #[tokio::test]
+async fn rich_reply_guidance_applies_only_to_browser_turns() {
+    use crate::{
+        agent::session::SessionId,
+        gateway::{IncomingMessage, InterfaceId},
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let runner = AgentRunner::new(
+        Arc::new(Agent::new(
+            Arc::new(FakeLlm),
+            ToolRegistry::default(),
+            ContextBuilder::new("existing instructions"),
+        )),
+        Arc::new(SqliteSessionStore::open(data.path().to_path_buf()).unwrap()),
+    );
+    let id = SessionId::new(uuid::Uuid::new_v4().to_string());
+    for (interface, from_tui, expected) in [
+        ("web", false, "rich"),
+        ("web", true, "plain"),
+        ("telegram", false, "plain"),
+        ("webhook", false, "plain"),
+        ("web", false, "rich"),
+    ] {
+        let mut message = IncomingMessage::new(
+            InterfaceId(interface.into()),
+            id.as_str(),
+            "check rich reply guidance",
+        );
+        message.from_tui = from_tui;
+        let reply = runner.run(id.clone(), message, None).await.unwrap();
+        assert_eq!(reply.content, expected, "{interface}, from_tui={from_tui}");
+    }
+}
+
+#[tokio::test]
 async fn chat_form_actions_write_only_the_authenticated_users_dataset() {
     use crate::agent::{
         datasets::DatasetStore,
@@ -389,6 +424,17 @@ impl LlmProvider for FakeLlm {
                 _ => None,
             })
             .unwrap_or("");
+        if text == "check rich reply guidance" {
+            let rich = context.turn_clocks.iter().any(|(_, note)| {
+                note.contains("show_ui") && note.contains("without a separate request")
+            });
+            return Ok((
+                vec![Message::Assistant(AssistantMessage {
+                    content: if rich { "rich" } else { "plain" }.into(),
+                })],
+                None,
+            ));
+        }
         if context.instructions.contains("## Delegated task") {
             if text == "Проверить авторизацию" {
                 return std::future::pending().await;

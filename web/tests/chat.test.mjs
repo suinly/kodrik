@@ -3319,6 +3319,13 @@ test('chat UX groups technical steps, folds old documents and expands the latest
     await shell.click();
     await expect(shell).toBeFocused();
     await expect(page.locator('pre[data-stream="stdout"]')).toHaveCount(0);
+    snapshot.revision++;
+    const inline=doc('inline','::u-input{placeholder="Встроенный ответ"}\n::');
+    delete inline.output.url;
+    snapshot.messages[0].parts=[inline];
+    await expect(page.getByPlaceholder('Встроенный ответ')).toBeEditable();
+    await expect(page.getByRole('button',{name:'Развернуть документ',exact:true})).toHaveCount(0);
+    await expect(page.getByText('Снимок на момент создания. Данные на странице могут измениться.',{exact:true})).toHaveCount(0);
     assert.deepEqual(errors,[]);
   }finally{await browser.close();}
 });

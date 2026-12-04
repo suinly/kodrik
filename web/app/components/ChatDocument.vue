@@ -25,15 +25,15 @@ const description=computed(() => t("Снимок на момент создан�
 
 <template>
   <div class="min-w-0 space-y-3">
-    <div class="flex flex-wrap items-center gap-2">
-      <UButton v-if="url" :to="url" :target="linkTarget(url)" external :label="t('Открыть страницу')" icon="i-lucide-external-link" />
+    <div v-if="url" class="flex flex-wrap items-center gap-2">
+      <UButton :to="url" :target="linkTarget(url)" external :label="t('Открыть страницу')" icon="i-lucide-external-link" />
       <UModal v-model:open="expanded" fullscreen :title="title" :description="description">
         <UButton :label="t('Развернуть документ')" icon="i-lucide-maximize" color="neutral" variant="outline" />
         <template #close><UButton :aria-label="t('Закрыть документ')" icon="i-lucide-x" color="neutral" variant="ghost" /></template>
         <template #body><div ref="expandedBody" class="mx-auto w-full max-w-7xl" /></template>
       </UModal>
     </div>
-    <p class="text-xs text-muted">{{ description }}</p>
+    <p v-if="url" class="text-xs text-muted">{{ description }}</p>
     <!-- Move the same instance so local input and selection survive expanding. -->
     <Teleport :to="expandedBody ?? 'body'" :disabled="!expanded || !expandedBody">
       <UiDocument :document="document" :actions="actions" @prompt="emit('prompt',$event)" />

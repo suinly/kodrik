@@ -647,6 +647,7 @@ impl Agent {
             {
                 for record in cp.store.steering(&cp.record).await? {
                     let message = record.request.message;
+                    cp.record.web_chat = message.is_web_chat();
                     let mut input = UserMessage {
                         browser_client_id: message.browser_client_id,
                         browser_context: message.browser_context,
@@ -853,6 +854,11 @@ impl Agent {
                     cp.save(session, RunPhase::NeedModel, None).await?;
                 }
                 let mut context = self.context.build(session);
+                if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
+                    context.append_developer_note(
+                        include_str!("web_chat_reply.md").trim().to_owned(),
+                    );
+                }
                 if self.command_auditor.is_some() {
                     let mode = super::command_audit::effective_mode(session, checkpoint.as_deref())
                         .await?;

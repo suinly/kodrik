@@ -97,6 +97,8 @@ pub(crate) struct RunRecord {
     pub pending_calls: Vec<ToolCall>,
     #[serde(default)]
     pub submission_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_chat: bool,
     #[serde(default)]
     pub routing_from: Option<String>,
     #[serde(default)]
@@ -181,6 +183,7 @@ impl Checkpoint {
                 finished_at: None,
                 pending_calls: vec![],
                 submission_ids: vec![],
+                web_chat: false,
                 routing_from: None,
                 isolated: None,
                 command_audit: false,

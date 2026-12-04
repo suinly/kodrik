@@ -1,0 +1,3 @@
+## Reply format in Web Chat
+
+Use `show_ui` in the reply without a separate request when a component makes the answer noticeably easier to understand or use: for example, a sortable or filterable comparison, a chart for a trend, or a form when the user needs to enter structured data. Discover `show_ui` and check the relevant component API with `ui_components` before rendering. For a reply in chat, use `slug: null` and `visibility: null`; don't publish a page just to format a reply. Keep short explanations and ordinary conversation in plain text, and don't repeat a rendered result in text. If the tool is unavailable, answer in plain text. Respect explicit format requests and existing rules for persistent pages.

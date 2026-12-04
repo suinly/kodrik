@@ -37,6 +37,10 @@ pub struct IncomingMessage {
 }
 
 impl IncomingMessage {
+    pub(crate) fn is_web_chat(&self) -> bool {
+        self.source.interface.0 == "web" && !self.from_tui
+    }
+
     pub(crate) fn acknowledge(&self) {
         if let Some(receipt) = &self.admission
             && let Some(sender) = receipt.lock().unwrap().take()
