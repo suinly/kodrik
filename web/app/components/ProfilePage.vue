@@ -2,7 +2,7 @@
 import {base, checkedFetch, login, messageOf, type CommandAuditMode} from '../utils/api'
 import {t} from '../utils/i18n'
 
-type Profile = {name:string;owner:boolean;telegram_id:number|null;password_set:boolean}
+type Profile = {name:string;owner:boolean;telegram_id:number|null;password_set:boolean;server_version:string}
 const profile = ref<Profile|null>(null)
 const name = ref('')
 const loading = ref(false), saving = ref(false), changing = ref(false)
@@ -129,6 +129,7 @@ onMounted(()=>{void load();void loadAuditMode()})
         <UButton type="submit" :label="t(profile.password_set?'Изменить пароль':'Задать пароль')" icon="i-lucide-key-round" :loading="changing" :disabled="saving" />
       </form>
       <p v-else class="text-sm leading-relaxed text-muted">{{ t('Вход через Telegram. Парольный вход доступен только владельцу.') }}</p>
+      <p v-if="profile.server_version" class="text-sm text-muted">Kodrik v{{ profile.server_version }}</p>
     </template>
   </section>
 </template>

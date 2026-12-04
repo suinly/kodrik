@@ -336,7 +336,7 @@ pub struct View {
     padding: u16,
     last_scroll: usize,
     cached_width: u16,
-    pub(super) connection_line: Option<String>,
+    pub(super) startup_detail: String,
     pub(super) image_cell: Option<(u32, u32)>,
     pub(super) preview_sizes: std::collections::HashMap<usize, Vec<(usize, u16, u16)>>,
     picker: bool,
@@ -385,20 +385,26 @@ impl View {
             }
             self.cached_width = area.width;
             if !picker && area.width > 0 {
-                let connection = self.connection_line.as_deref().unwrap_or_default();
+                let detail = &self.startup_detail;
                 if self
                     .document
                     .blocks
                     .first()
-                    .is_none_or(|block| block.content != connection)
+                    .is_none_or(|block| block.content != *detail)
                 {
                     let logo_height = ui::logo_height(area.width);
-                    let height = logo_height + u16::from(!connection.is_empty());
+                    let version_row = logo_height + 1;
+                    let height = version_row + 1;
                     let mut logo = Buffer::empty(Rect::new(0, 0, area.width, height));
                     ui::render_logo(&mut logo);
-                    ui::render_connection_line(&mut logo, logo_height, connection);
+                    let line = if detail.is_empty() {
+                        ui::VERSION.to_owned()
+                    } else {
+                        format!("{} · {detail}", ui::VERSION)
+                    };
+                    ui::render_startup_line(&mut logo, version_row, &line);
                     let block = Arc::new(Block {
-                        content: connection.to_string(),
+                        content: detail.clone(),
                         role: None,
                         rows: (0..height).map(|y| Row::capture(&logo, y)).collect(),
                         previews: Vec::new(),
@@ -1006,7 +1012,7 @@ mod tests {
     fn logo_block_height_tracks_terminal_width() {
         let mut view = View::default();
         let mut scroll = 0;
-        for (width, expected_height) in [(80, 4), (20, 2), (40, 4)] {
+        for (width, expected_height) in [(80, 6), (20, 4), (40, 6)] {
             view.prepare(&[], Rect::new(0, 0, width, 24), 17, &mut scroll, false);
             assert_eq!(view.document.blocks[0].rows.len(), expected_height);
             assert_eq!(view.document.history_len(), expected_height);
@@ -1026,12 +1032,16 @@ mod tests {
         let message = Arc::clone(&view.document.blocks[1]);
         for status in ["connected", "disconnected"] {
             let line = format!("Remote · {status} · https://example.com/");
-            view.connection_line = Some(line.clone());
+            view.startup_detail = line.clone();
             view.prepare(&messages, area, 17, &mut scroll, false);
             let logo = &view.document.blocks[0];
-            assert_eq!(logo.rows.len(), 5);
-            assert!(logo.rows[3].source.trim().is_empty());
-            assert_eq!(logo.rows[4].source.trim(), line);
+            assert_eq!(logo.rows.len(), 6);
+            assert!(logo.rows[4].source.trim().is_empty());
+            assert_eq!(
+                logo.rows[5].source.trim(),
+                format!("{} · {line}", ui::VERSION)
+            );
+            assert!(logo.rows[0].source.trim().is_empty());
             assert!(Arc::ptr_eq(&message, &view.document.blocks[1]));
         }
     }

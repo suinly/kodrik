@@ -116,7 +116,7 @@ async fn profiles_require_authentication_and_isolate_names_without_changing_iden
     assert_eq!(status, 200);
     assert_eq!(
         owner,
-        json!({"name":"", "owner":true, "telegram_id":42, "password_set":true})
+        json!({"name":"", "owner":true, "telegram_id":42, "password_set":true, "server_version":env!("CARGO_PKG_VERSION")})
     );
     assert_eq!(
         f.request(
@@ -178,7 +178,7 @@ async fn profiles_require_authentication_and_isolate_names_without_changing_iden
         .await;
     assert_eq!(
         user,
-        json!({"name":"Bob", "owner":false, "telegram_id":7, "password_set":false})
+        json!({"name":"Bob", "owner":false, "telegram_id":7, "password_set":false, "server_version":env!("CARGO_PKG_VERSION")})
     );
     assert_eq!(
         f.request("GET", "api/profile", &f.owner, false, Value::Null)

@@ -80,14 +80,15 @@ test('owner explicitly compares request UUID and code, then approves and revokes
   } finally {await browser.close()}
 });
 
-test('invited profile shows device controls without owner password controls',async()=>{
+test('invited profile shows the server version and device controls without owner password controls',async()=>{
   const {page,browser,mount}=await componentPage('ProfilePage');
   try {
     const calls=[];
-    await page.route('**/api/profile',r=>r.fulfill({json:{name:'Guest',owner:false,telegram_id:1,password_set:false}}));
+    await page.route('**/api/profile',r=>r.fulfill({json:{name:'Guest',owner:false,telegram_id:1,password_set:false,server_version:'1.2.3-beta.1'}}));
     await page.route('**/api/devices**',r=>{calls.push(r.request().url());return r.fulfill({json:[]})});
     await mount();
     await expect(page.getByRole('textbox',{name:'Name',exact:true})).toHaveValue('Guest');
+    await expect(page.getByText('Kodrik v1.2.3-beta.1',{exact:true})).toBeVisible();
     await expect(page.getByRole('region',{name:'Device connections',exact:true})).toBeVisible();
     await expect(page.getByText('No registered devices.',{exact:true})).toBeVisible();
     assert.deepEqual(calls,['https://kodrik.test/nested/api/devices']);

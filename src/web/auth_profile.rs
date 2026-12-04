@@ -6,6 +6,7 @@ pub(crate) struct Profile {
     pub owner: bool,
     telegram_id: Option<u64>,
     password_set: bool,
+    server_version: &'static str,
 }
 
 #[derive(Serialize)]
@@ -107,6 +108,7 @@ impl Journal {
                 Identity::Telegram(user) => Some(*user),
             },
             password_set: owner && self.password_hash.is_some(),
+            server_version: env!("CARGO_PKG_VERSION"),
         }
     }
 

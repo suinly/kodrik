@@ -13,6 +13,7 @@ use crate::agent::command_audit::CommandAuditMode;
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const USER_TEXT_COLOR: Color = Color::Reset;
 pub const VIEWPORT_HEIGHT: u16 = 7;
+pub(super) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const LOGO: [&str; 3] = [
     "█  ▄ ▄▄▄▄ ▄▄▄█ ▄▄▄▄ ▀ █  ▄",
     "█▄▀  █  █ █  █ █  ▀ █ █▄▀",
@@ -26,7 +27,7 @@ const LOGO_COLORS: [Color; 3] = [
 ];
 
 pub fn logo_height(width: u16) -> u16 {
-    // Reserve one column on the left and one blank row below the logo.
+    // Reserve one column on the left and one blank row above the logo.
     if width.saturating_sub(1) >= LOGO[0].chars().count() as u16 {
         LOGO.len() as u16 + 1
     } else {
@@ -37,9 +38,9 @@ pub fn logo_height(width: u16) -> u16 {
 pub fn render_logo(buf: &mut Buffer) {
     let area = Rect {
         x: buf.area.x.saturating_add(1),
+        y: buf.area.y.saturating_add(1),
         width: buf.area.width.saturating_sub(1),
         height: buf.area.height.saturating_sub(1),
-        ..buf.area
     };
     if area.is_empty() {
         return;
@@ -58,10 +59,10 @@ pub fn render_logo(buf: &mut Buffer) {
     }
 }
 
-pub(super) fn render_connection_line(buf: &mut Buffer, y: u16, text: &str) {
+pub(super) fn render_startup_line(buf: &mut Buffer, y: u16, text: &str) {
     if !text.is_empty() && buf.area.width > 1 {
         Paragraph::new(text)
-            .style(Style::default().fg(Color::Yellow))
+            .style(Style::default().fg(Color::Gray))
             .render(Rect::new(1, y, buf.area.width - 1, 1), buf);
     }
 }
@@ -363,18 +364,20 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             }
         }
     }
-    app.view.connection_line = app.remote_server.as_deref().map(|server| {
+    app.view.startup_detail = if let Some(server) = app.remote_server.as_deref() {
         let status = match app.remote_connection {
-            Some("connected") => language.pick("connected", "подключено"),
-            Some("disconnected") => language.pick("disconnected", "нет связи"),
-            _ => language.pick("local access detached", "локальный доступ отключён"),
+            Some("connected") => language.pick("Connected", "Подключено"),
+            Some("disconnected") => language.pick("Disconnected", "Нет связи"),
+            _ => language.pick("Local access detached", "Локальный доступ отключён"),
         };
         format!(
             "{} · {status} · {}",
             language.pick("Remote", "Сервер"),
             literal_text(server)
         )
-    });
+    } else {
+        language.pick("Local", "Локально").into()
+    };
     app.view
         .prepare(history, area, history_height, &mut app.scroll, false);
     if let Some(index) = app.navigation.focus.take() {
@@ -1609,6 +1612,50 @@ mod tests {
     }
 
     #[test]
+    fn startup_banner_shows_client_version_and_connection_but_footer_does_not() {
+        use crate::i18n::Language::{En, Ru};
+        for (language, server, connection, detail) in [
+            (En, None, None, "Local"),
+            (
+                En,
+                Some("https://example.com/"),
+                Some("connected"),
+                "Remote · Connected · https://example.com/",
+            ),
+            (
+                Ru,
+                Some("https://example.com/"),
+                Some("connected"),
+                "Сервер · Подключено · https://example.com/",
+            ),
+        ] {
+            let mut app = App {
+                language,
+                remote_server: server.map(str::to_owned),
+                remote_connection: connection,
+                ..Default::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let rows: Vec<_> = screen_lines(&terminal).collect();
+            let version = concat!("v", env!("CARGO_PKG_VERSION"));
+            let logo_end = rows.iter().position(|row| row.contains(LOGO[2])).unwrap();
+            assert!(rows[logo_end + 1].trim().is_empty());
+            assert_eq!(rows[logo_end + 2].trim(), format!("{version} · {detail}"));
+            assert_eq!(
+                terminal.backend().buffer()[(1, (logo_end + 2) as u16)].fg,
+                Color::Gray
+            );
+            assert!(!rows.last().unwrap().contains(version));
+            for index in 0..20 {
+                app.push_kodrik_message(format!("message {index}"));
+            }
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            assert!(!screen_lines(&terminal).any(|row| row.contains(version)));
+        }
+    }
+
+    #[test]
     fn local_footer_shows_session_cost_without_rounding_small_charges_to_zero() {
         let mut app = App {
             model: "provider/model".into(),
@@ -1744,19 +1791,20 @@ mod tests {
     }
 
     #[test]
-    fn compact_logo_keeps_its_gradient_and_bottom_spacing() {
+    fn compact_logo_keeps_its_gradient_and_top_spacing() {
         let width = LOGO[0].chars().count() as u16 + 1;
         assert_eq!(logo_height(width), 4);
         let mut buffer = Buffer::empty(Rect::new(0, 0, width, logo_height(width)));
         render_logo(&mut buffer);
+        assert!((0..width).all(|x| buffer[(x, 0)].symbol() == " "));
         for (y, line) in LOGO.iter().enumerate() {
+            let row = y as u16 + 1;
             let actual = (0..width)
-                .map(|x| buffer[(x, y as u16)].symbol())
+                .map(|x| buffer[(x, row)].symbol())
                 .collect::<String>();
             assert_eq!(actual.trim_end(), format!(" {line}"));
-            assert_eq!(buffer[(1, y as u16)].fg, LOGO_COLORS[y]);
+            assert_eq!(buffer[(1, row)].fg, LOGO_COLORS[y]);
         }
-        assert!((0..width).all(|x| buffer[(x, 3)].symbol() == " "));
     }
 
     #[test]
@@ -1765,11 +1813,11 @@ mod tests {
         assert_eq!(logo_height(width), 2);
         let mut buffer = Buffer::empty(Rect::new(0, 0, width, logo_height(width)));
         render_logo(&mut buffer);
-        let first_row = (0..width)
-            .map(|x| buffer[(x, 0)].symbol())
+        let logo_row = (0..width)
+            .map(|x| buffer[(x, 1)].symbol())
             .collect::<String>();
-        assert_eq!(first_row.trim_end(), " kodrik");
-        assert!((0..width).all(|x| buffer[(x, 1)].symbol() == " "));
+        assert_eq!(logo_row.trim_end(), " kodrik");
+        assert!((0..width).all(|x| buffer[(x, 0)].symbol() == " "));
     }
 
     #[test]
