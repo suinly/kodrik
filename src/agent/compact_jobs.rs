@@ -529,6 +529,9 @@ impl Compactor {
                             .await?;
                     }
                     if job.status == "ready" {
+                        if !required {
+                            return Ok(());
+                        }
                         if let Some(saved) = cp
                             .store
                             .apply_compaction(session.id().as_str(), &job.id)
@@ -844,18 +847,21 @@ mod tests {
                 .unwrap();
             if !ready {
                 status(&cp.store, session.id().as_str(), "ready").await;
-                compactor
-                    .durable_boundary(
-                        &mut session,
-                        &ContextBuilder::new("rules"),
-                        &[],
-                        &mut cp,
-                        30000,
-                        None,
-                    )
-                    .await
-                    .unwrap();
             }
+            assert!(session.compaction().is_none());
+            session.input_tokens = Some(40000);
+            cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+            compactor
+                .durable_boundary(
+                    &mut session,
+                    &ContextBuilder::new("rules"),
+                    &[],
+                    &mut cp,
+                    30000,
+                    None,
+                )
+                .await
+                .unwrap();
             assert!(session.compaction().is_some());
             assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
             assert_eq!(
@@ -1250,12 +1256,11 @@ mod tests {
         assert_eq!(ready.model_calls, 2);
         assert_eq!(ready.unknown_calls, 1);
         compactor
-            .durable_boundary(
+            .force_durable(
                 &mut session,
                 &ContextBuilder::new("rules"),
                 &[],
                 &mut cp,
-                30000,
                 None,
             )
             .await

@@ -748,7 +748,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn compact_background_does_not_block_and_applies_over_appended_suffix() {
+    async fn compact_background_waits_for_threshold_and_preserves_appended_suffix() {
         use crate::agent::{
             run_state::{Checkpoint, RunPhase},
             session::SqliteSessionStore,
@@ -826,6 +826,22 @@ mod tests {
             prepared["progress"]["after_tokens"].is_null(),
             "prepared is not applied"
         );
+        compactor
+            .durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None)
+            .await
+            .unwrap();
+        assert!(session.compaction().is_none(), "applied below threshold");
+        assert_eq!(
+            store
+                .compaction_job(session.id().as_str())
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "ready"
+        );
+        session.input_tokens = Some(40000);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
         compactor
             .durable_boundary(&mut session, &builder, &[], &mut cp, 30000, Some(&progress))
             .await
