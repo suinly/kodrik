@@ -1,5 +1,6 @@
 /* Hallmark · v2.0.0 · redesign: full · shape: app screen · brand: Kodrik/Medeo · signature: one reading column */
 /* Critique: the sidebar, transcript and input used nearly the same surface; separate them without boxing in the answers. */
+/* Hallmark · restyle: radius only · soft outer surfaces, tighter controls · layout and brand unchanged. */
 @import "tailwindcss";
 @import "@nuxt/ui";
 
@@ -36,7 +37,7 @@
   font-display: swap;
 }
 
-/* Catppuccin Latte / Mocha. Component geometry stays with Nuxt UI. */
+/* Catppuccin Latte / Mocha. */
 @theme {
   --font-sans: "Medeo Sans", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
   --font-mono: "Medeo Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -46,6 +47,9 @@
 }
 
 :root {
+  --ui-radius: 0.375rem;
+  --app-radius-bubble: calc(var(--ui-radius) * 3);
+  --app-radius-panel: calc(var(--ui-radius) * 4);
   --ui-chart-1: var(--ui-primary);
   --ui-chart-2: #8839ef;
   --ui-chart-3: #179299;
@@ -191,7 +195,7 @@
 .chat-reading-room .chat-prompt {
   background: var(--chat-field);
   border: 1px solid var(--chat-line);
-  border-radius: 0.875rem;
+  border-radius: var(--app-radius-panel);
   padding: 0.625rem 0.75rem;
   --tw-ring-shadow: 0 0 transparent;
 }
@@ -200,7 +204,10 @@
   outline: 2px solid var(--ui-primary);
   outline-offset: 2px;
 }
-.chat-reading-room .reading-user-message { background: var(--chat-user); }
+.chat-reading-room .reading-user-message {
+  background: var(--chat-user);
+  border-radius: var(--app-radius-bubble);
+}
 
 html, body, #__nuxt { height: 100%; }
 html:has(.chat-viewport) { overflow: hidden; overscroll-behavior-y: none; }

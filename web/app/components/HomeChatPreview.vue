@@ -55,18 +55,18 @@ const dialog = computed(() => dialogs[active.value]!)
 </template>
 
 <style scoped>
-.preview-chat { display: grid; margin-block-start: 1.5rem; border: 1px solid var(--ui-border); border-radius: 0.75rem; background: var(--ui-bg); }
-.preview-rail { display: grid; align-content: start; gap: 0.25rem; padding: 0.75rem; border-bottom: 1px solid var(--ui-border); border-radius: 0.75rem 0.75rem 0 0; background: var(--ui-bg-elevated); }
-.preview-dialog { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem; border-radius: 0.375rem; text-align: start; color: var(--ui-text-toned); cursor: pointer; }
+.preview-chat { display: grid; margin-block-start: 1.5rem; border: 1px solid var(--ui-border); border-radius: var(--app-radius-panel); background: var(--ui-bg); }
+.preview-rail { display: grid; align-content: start; gap: 0.25rem; padding: 0.75rem; border-bottom: 1px solid var(--ui-border); border-start-start-radius: calc(var(--app-radius-panel) - 1px); border-start-end-radius: calc(var(--app-radius-panel) - 1px); background: var(--ui-bg-elevated); }
+.preview-dialog { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem; border-radius: calc(var(--ui-radius) * 1.5); text-align: start; color: var(--ui-text-toned); cursor: pointer; }
 .preview-dialog:hover { background: var(--ui-bg-accented); }
 .preview-dialog[aria-pressed="true"] { background: var(--ui-bg-accented); font-weight: 600; color: var(--ui-text-highlighted); }
 .preview-dialog[aria-pressed="true"] :deep(svg) { color: var(--ui-primary); }
 .preview-dialog:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
 .preview-thread { min-height: 23rem; padding: 1.25rem; overflow-wrap: anywhere; }
-.preview-prompt { width: fit-content; max-width: 90%; margin-inline-start: auto; margin-block-end: 1.5rem; padding: 0.75rem 1rem; border-radius: 0.625rem; background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
+.preview-prompt { width: fit-content; max-width: 90%; margin-inline-start: auto; margin-block-end: 1.5rem; padding: 0.75rem 1rem; border-radius: var(--app-radius-bubble); background: var(--ui-bg-elevated); color: var(--ui-text-highlighted); }
 @media (min-width: 48rem) {
   .preview-chat { grid-template-columns: minmax(13rem, 24%) minmax(0, 1fr); }
-  .preview-rail { border-bottom: 0; border-inline-end: 1px solid var(--ui-border); border-radius: 0.75rem 0 0 0.75rem; }
+  .preview-rail { border-bottom: 0; border-inline-end: 1px solid var(--ui-border); border-start-end-radius: 0; border-end-start-radius: calc(var(--app-radius-panel) - 1px); }
   .preview-thread { padding-inline: clamp(1.25rem, 4vw, 3.75rem); }
 }
 </style>

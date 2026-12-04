@@ -847,7 +847,7 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
 .sidebar-conversation .conversation-empty h1 { font-size: 1.25rem; line-height: 1.75rem; letter-spacing: -0.025em; }
 .sidebar-conversation .conversation-empty p { font-size: 0.875rem; line-height: 1.6; }
 .sidebar-conversation [data-testid='chat-composer'] { padding: 0.75rem; }
-.sidebar-conversation .chat-prompt { border-radius: 1rem; padding: 0.5rem; }
+.sidebar-conversation .chat-prompt { border-radius: var(--app-radius-bubble); padding: 0.5rem; }
 .sidebar-conversation .chat-editor :deep(.tiptap) { font-size: 0.875rem; }
 .sidebar-conversation .chat-keyboard-hint { display: none; }
 

@@ -213,7 +213,7 @@ kodrik</code></pre>
 .home-index article:first-child { padding-block-start: 0; }
 .home-index p { grid-column: 2; }
 .home-previews { display: grid; gap: var(--home-gap); margin-block-start: 2rem; }
-.home-previews img { display: block; width: 100%; height: auto; border: 1px solid var(--ui-border); border-radius: 0.5rem; }
+.home-previews img { display: block; width: 100%; height: auto; border: 1px solid var(--ui-border); border-radius: var(--app-radius-bubble); }
 .home-platforms { display: grid; gap: 1.25rem var(--home-gap); margin-block-start: 2rem; }
 .home-platforms li { min-width: 0; border-top: 1px solid var(--ui-border); padding-block-start: 0.875rem; }
 .home-platforms p { margin-block: 0.375rem 0.5rem; color: var(--ui-text-toned); }
@@ -221,7 +221,7 @@ kodrik</code></pre>
 .home-steps { margin-block-start: 1rem; counter-reset: home-step; }
 .home-steps li { counter-increment: home-step; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.65rem 1rem; align-items: start; border-top: 1px solid var(--ui-border); padding-block: 1rem; }
 .home-steps li::before { content: counter(home-step, decimal-leading-zero); font-variant-numeric: tabular-nums; color: var(--ui-primary); }
-.home-code { grid-column: 2; min-width: 0; overflow-x: auto; border-radius: 0.5rem; padding: 1rem; background: var(--ui-bg-muted); color: var(--ui-text-highlighted); font-size: 0.8125rem; line-height: 1.7; }
+.home-code { grid-column: 2; min-width: 0; overflow-x: auto; border-radius: calc(var(--ui-radius) * 2); padding: 1rem; background: var(--ui-bg-muted); color: var(--ui-text-highlighted); font-size: 0.8125rem; line-height: 1.7; }
 .home-link { color: var(--ui-text-toned); text-underline-offset: 0.2em; }
 .home-link:hover { color: var(--ui-primary); text-decoration: underline; }
 .home-page :deep(:is(a, button, input, select):focus-visible) { outline: 2px solid var(--ui-primary); outline-offset: 3px; }
