@@ -3714,20 +3714,20 @@ test('command approvals show exact arguments and require an explicit allow or re
   } finally {finishDecision?.();await browser.close();}
 });
 
-test('completed child task highlight has even space on both sides',{timeout:30000},async()=>{
+test('completed child task highlight has even space on both sides and its status aligns with the chevron',{timeout:30000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
   try {
     const page=await signedPage(browser);
     const snapshot={type:'snapshot',session_id:id,run_id:null,revision:1,busy:false,cancel_requested:false,phase:null,blocked_reason:null,
       live:{current:null,interrupted:null},plan:null,queued:[],messages:[],
-      subagents:[{id:'done',task:'Проверить тесты',status:'completed',model:null,result:null,error:null}]};
+      subagents:[{id:'done',task:'Проверить тесты и поведение длинного заголовка задачи, который занимает две строки даже на широком экране. '.repeat(3),status:'completed',model:null,result:null,error:null}]};
     await page.route('**/events',route=>route.fulfill({contentType:'text/event-stream',body:`data: ${JSON.stringify(snapshot)}\n\n`}));
     await page.route('**/run',route=>route.fulfill({json:snapshot}));
     await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     const panel=page.getByTestId('subagents-panel');
     await panel.getByRole('button',{name:/Дочерние задачи · 1/}).click();
-    const details=panel.getByRole('button',{name:'Подробности задачи «Проверить тесты»'});
+    const details=panel.getByRole('button',{name:/Подробности задачи «Проверить тесты/});
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
       await page.setViewportSize(viewport);
       await expect(details).toBeVisible();
@@ -3740,6 +3740,13 @@ test('completed child task highlight has even space on both sides',{timeout:3000
       });
       assert.ok(left>0 && Math.abs(left-right)<1,`uneven row inset: ${left}px left, ${right}px right`);
       assert.ok(paddingLeft>0 && paddingLeft===paddingRight,`uneven or missing content padding: ${paddingLeft}px left, ${paddingRight}px right`);
+      if(viewport.width===1280) {
+        const offset=await details.evaluate(button=>{
+          const center=element=>{const rect=element.getBoundingClientRect();return rect.top+rect.height/2};
+          return center(button.querySelector('#status-done'))-center(button.lastElementChild);
+        });
+        assert.ok(Math.abs(offset)<1,`status is ${offset}px off the chevron center`);
+      }
     }
   } finally {await browser.close();}
 });

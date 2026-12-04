@@ -57,7 +57,7 @@ const cost=(value:NonNullable<Subagent['cost']>)=>value.total_usd>0 && value.tot
               <span class="grid size-5 shrink-0 place-items-center" :class="state(agent).color">
                 <UIcon :name="state(agent).icon" aria-hidden="true" class="size-4" :class="{'motion-safe:animate-spin':agent.status==='running'}" />
               </span>
-              <span class="flex min-w-0 flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
+              <span class="flex min-w-0 flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                 <span class="line-clamp-2 text-sm font-semibold text-highlighted wrap-anywhere">{{ title(agent) }}</span>
                 <span :id="`status-${agent.id}`" class="shrink-0 text-xs font-medium" :class="state(agent).color">{{ status(agent) }}</span>
               </span>
