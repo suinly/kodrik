@@ -5,10 +5,6 @@ import {componentPage} from './devices.test.mjs';
 test('session cost distinguishes partial totals, very small costs, zero and missing prices',async t=>{
   const {page,browser,mount}=await componentPage('ChatTokenUsage');
   t.after(()=>browser.close());
-  await page.evaluate(()=>{
-    const {h}=VueForTests;
-    app.component('UPopover',{setup:(_,{slots})=>()=>h('div',[slots.default?.(),slots.content?.()])});
-  });
   await mount();
   const details=page.getByTestId('session-cost');
   await expect(details).toHaveCount(0);
@@ -17,7 +13,7 @@ test('session cost distinguishes partial totals, very small costs, zero and miss
     {id:'two',model:'vendor/free',kind:'title',cost_usd:0},
     {id:'three',model:'vendor/smart',kind:'review',cost_usd:null},
   ]}});
-  await expect(page.getByTestId('token-usage')).toContainText('≥$0.001234');
+  await expect(details).toContainText('≥$0.001234');
   await expect(details).toContainText('Incomplete tracking');
   const calls=details.getByTestId('model-call-group');
   await expect(calls.locator('details[open]')).toHaveCount(0);
@@ -35,7 +31,7 @@ test('session cost distinguishes partial totals, very small costs, zero and miss
   await expect(groups.filter({hasText:'vendor/repeated'})).toContainText(/chat.*\$0\.001.*title.*No data/);
   await expect(groups.filter({hasText:'vendor/repeated'}).locator('summary')).toContainText('≥$0.001');
   await page.evaluate(()=>{props.cost={total_usd:0.000000014,partial:false,calls:[]}});
-  await expect(page.getByTestId('token-usage')).toContainText('<$0.000001');
+  await expect(details).toContainText('<$0.000001');
   await expect(details).not.toContainText('Incomplete tracking');
 });
 
@@ -50,8 +46,6 @@ test('collapsed model groups load historical calls only when opened and show mor
     return route.fulfill({json:{calls:Array.from({length:last?1:100},(_,i)=>({id:`${last?'old':'new'}-${i}`,model:'vendor/old',kind:last?'first call':'chat',cost_usd:0.01})),next:last?null:2}});
   });
   await page.evaluate(()=>{
-    const {h}=VueForTests;
-    app.component('UPopover',{setup:(_,{slots})=>()=>h('div',[slots.default?.(),slots.content?.()])});
     props.sessionId='conversation';
     props.cost={total_usd:1.01,partial:false,calls:[],models:[{model:'vendor/old',count:101,total_usd:1.01,partial:false}]};
   });

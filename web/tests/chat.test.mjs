@@ -270,7 +270,7 @@ test('section rail shows unread counts independently of the loaded sidebar and c
   } finally {await browser.close()}
 });
 
-test('token statistics stay compact and show exact details on hover and focus',{timeout:60000},async()=>{
+test('token statistics open in the right panel only on activation',{timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
   try {
@@ -283,17 +283,29 @@ test('token statistics stay compact and show exact details on hover and focus',{
     const button=page.getByTestId('token-usage');
     await expect(button).toContainText('25%');
     await expect(page.getByTestId('token-usage-details')).toHaveCount(0);
-    await button.hover();
     const details=page.getByTestId('token-usage-details');
-    await expect(details).toBeVisible();
+    await button.hover();
+    await button.focus();
+    // The old popover opens after its hover/focus delay.
+    await expect.poll(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,400));
+      return details.count();
+    },{timeout:1000}).toBe(0);
+    await button.press('Enter');
+    const panel=page.getByRole('complementary',{name:'Статистика диалога'});
+    await expect(panel.getByTestId('token-usage-details')).toBeVisible();
+    const [main,right]=await Promise.all([page.getByTestId('chat-transcript').boundingBox(),panel.boundingBox()]);
+    assert.ok(main.x+main.width<=right.x+1);
     await expect(details).toContainText('Входящие');
     await expect(details).toContainText('Исходящие');
     await expect(details).toContainText('500');
     await expect(details).toContainText('Кэш входит');
     await expect(details.getByTestId('session-cost')).toHaveCount(0);
-    await page.mouse.move(0,0);
+    await panel.getByRole('button',{name:'Закрыть статистику диалога'}).press('Escape');
+    await expect(details).toBeHidden();
+    await expect(button).toBeFocused();
     await page.setViewportSize({width:390,height:844});
-    await button.focus();
+    await button.click();
     await expect(details).toBeVisible();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   } finally {await browser.close()}
@@ -315,7 +327,7 @@ test('chat shows partial session costs with priced, free and unpriced model call
     await page.goto(new URL(`app/chat/${id}`,base).href);
     const button=page.getByTestId('token-usage');
     await expect(button).toContainText(/0,001234/);
-    await button.focus();
+    await button.click();
     const cost=page.getByTestId('session-cost');
     await expect(cost).toContainText('Учёт неполный');
     const calls=cost.getByTestId('model-call-group');
@@ -609,8 +621,14 @@ test('desktop opens a read-only child transcript on the right without replacing 
     await panel.getByRole('button',{name:'Закрыть диалог с сабагентом'}).click();
     await expect(panel).toBeHidden();
     await expect(row).toBeFocused();
+    const statistics=page.getByRole('complementary',{name:'Статистика диалога'});
     await row.click();
     await expect(panel).toBeVisible();
+    await page.getByTestId('token-usage').click();
+    await expect(statistics).toBeVisible();
+    await expect(panel).toBeHidden();
+    await row.click();
+    await expect(statistics).toBeHidden();
     await page.setViewportSize({width:390,height:844});
     await expect(panel).toBeHidden();
     const expanded=await row.getAttribute('aria-expanded');
@@ -3817,10 +3835,10 @@ test('child task panel shows live outcomes and handles cancellation without losi
     const stop=active.getByRole('button',{name:'Остановить задачу «Проверить авторизацию»',exact:true});
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
       await page.setViewportSize(viewport);
-      const header=await activeDetails.boundingBox(), action=await stop.boundingBox();
-      assert.ok(Math.abs(header.y+header.height/2-action.y-action.height/2)<1,
-        `Stop must be vertically centered against the full task summary at ${viewport.width}px`);
-      assert.ok(action.x>=header.x+header.width-1,'Stop and the details control must not overlap');
+      await expect.poll(()=>activeDetails.evaluate(button=>{
+        const [header,action]=[button,button.nextElementSibling].map(el=>el.getBoundingClientRect());
+        return {centered:Math.abs(header.top+header.height/2-action.top-action.height/2)<1,separate:action.left>=header.right-1};
+      }),{message:`Stop is centered and separate from the task summary at ${viewport.width}px`}).toEqual({centered:true,separate:true});
       await page.locator('html').evaluate(el=>el.classList.toggle('dark',innerWidth<640));
       await stop.hover();
       await page.screenshot({path:`/tmp/kodrik-subagents-active-${viewport.width}.png`,fullPage:true,animations:'disabled'});

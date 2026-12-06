@@ -569,6 +569,8 @@ export const en = {
   'Сохраняется…': 'Saving…',
   'Сохранение этой формы недоступно.': 'Saving is unavailable for this form.',
   'Сабагент · только просмотр': 'Subagent · read only',
+  'Статистика диалога': 'Conversation statistics',
+  'Закрыть статистику диалога': 'Close conversation statistics',
   'Диалог с сабагентом': 'Subagent conversation',
   'Закрыть диалог с сабагентом': 'Close subagent conversation',
   'Сообщений пока нет.': 'No messages yet.',

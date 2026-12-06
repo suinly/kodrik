@@ -14,23 +14,32 @@ import type {Wakeup} from '../utils/wakeups'
 const props = defineProps<{ conversation: Conversation; draftState: ConversationDraft; blocked: boolean;browserSidebar?:boolean;active?:boolean;initialSnapshot?:Snapshot;navigationRevision?:number;initialSearch?:string;searchOpen?:boolean;start?:()=>Promise<Conversation|undefined>;wakeupsById?:ReadonlyMap<string,Wakeup> }>()
 const desktop = useMediaQuery('(min-width: 1024px)')
 const canInspectChild = computed(()=>desktop.value && !props.browserSidebar && !props.conversation.subagent)
-const inspectedChild = ref<string>()
-const childTranscript = useTemplateRef('childTranscript')
-let childTrigger: HTMLElement | undefined
-async function inspectChild(id:string,trigger:HTMLElement) {
-  inspectedChild.value=id
-  childTrigger=trigger
+const sidePanel = ref<{kind:'child';id:string}|{kind:'statistics'}>()
+const sidePanelView = useTemplateRef('sidePanelView')
+const statisticsOpen = computed(()=>sidePanel.value?.kind==='statistics')
+const inspectedChild = computed(()=>sidePanel.value?.kind==='child' ? sidePanel.value.id : undefined)
+let panelTrigger: HTMLElement | undefined
+async function openSidePanel(panel:NonNullable<typeof sidePanel.value>,trigger:HTMLElement) {
+  sidePanel.value=panel
+  panelTrigger=trigger
   await nextTick()
-  childTranscript.value?.focusClose()
+  sidePanelView.value?.focusClose()
 }
-function closeChildTranscript(restoreFocus=true) {
-  inspectedChild.value=undefined
-  if(restoreFocus) childTrigger?.focus()
-  childTrigger=undefined
+function inspectChild(id:string,trigger:HTMLElement) {
+  void openSidePanel({kind:'child',id},trigger)
 }
-watch([canInspectChild,()=>props.active],([enabled,active])=>{
-  if(!enabled || active===false) closeChildTranscript(false)
-})
+function toggleStatistics(trigger:HTMLElement) {
+  if(statisticsOpen.value) closeSidePanel()
+  else void openSidePanel({kind:'statistics'},trigger)
+}
+function closeSidePanel(restoreFocus=true) {
+  sidePanel.value=undefined
+  const trigger=panelTrigger
+  panelTrigger=undefined
+  if(restoreFocus) void nextTick(()=>trigger?.focus())
+}
+watch(canInspectChild,enabled=>{if(!enabled && inspectedChild.value) closeSidePanel(false)})
+watch(()=>props.active,active=>{if(active===false) closeSidePanel(false)})
 const home = computed(() => !!props.start)
 const homeView = !!props.start
 const tabBridge = createTabBridge(window)
@@ -409,7 +418,7 @@ const runCost=computed(()=>snapshot.value?.run_cost)
 const contextTokens=computed(()=>snapshot.value?.context_tokens)
 const contextLimit=computed(()=>snapshot.value?.context_limit)
 const contextCompactionThreshold=computed(()=>snapshot.value?.context_compaction_threshold)
-defineExpose({openBrowserSettings:()=>tabBridge.settings(),focusInput,focusSearch,setCommandAudit,commandAuditMode,commandAuditDisabled,savingCommandAudit,environment,tokenUsage,sessionCost,runCost,contextTokens,contextLimit,contextCompactionThreshold})
+defineExpose({statisticsOpen,toggleStatistics,openBrowserSettings:()=>tabBridge.settings(),focusInput,focusSearch,setCommandAudit,commandAuditMode,commandAuditDisabled,savingCommandAudit,environment,tokenUsage,sessionCost,runCost,contextTokens,contextLimit,contextCompactionThreshold})
 watch([editorLocked,()=>prompt.value?.editor,()=>t('Сообщение')], async ([locked,editor,label],previous) => {
   if(!editor) return
   // UEditor applies options only at creation; keep its live instance in sync.
@@ -858,7 +867,16 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
     <div v-if="homeView" aria-hidden="true" class="min-h-0" />
     </div>
     </div>
-    <ChatSubagentTranscript v-if="canInspectChild && selectedChild" :key="selectedChild.id" ref="childTranscript" :agent="selectedChild" @close="closeChildTranscript()" />
+    <ChatSidePanel v-if="statisticsOpen || canInspectChild && selectedChild" ref="sidePanelView"
+      :id="statisticsOpen ? 'chat-statistics' : 'chat-subagent-transcript'"
+      :title="statisticsOpen ? t('Статистика диалога') : t('Диалог с сабагентом')"
+      :close-label="statisticsOpen ? t('Закрыть статистику диалога') : t('Закрыть диалог с сабагентом')"
+      :subtitle="statisticsOpen ? undefined : selectedChild?.task.trim().split('\n')[0]"
+      :overlay="!desktop || browserSidebar" @close="closeSidePanel()">
+      <ChatTokenUsage v-if="statisticsOpen" :session-id="conversation.id" :usage="tokenUsage" :cost="sessionCost" :run-cost="runCost"
+        :context="contextTokens" :limit="contextLimit" :threshold="contextCompactionThreshold" />
+      <ChatSubagentTranscript v-else-if="selectedChild" :key="selectedChild.id" :agent="selectedChild" />
+    </ChatSidePanel>
   </section>
 </template>
 
