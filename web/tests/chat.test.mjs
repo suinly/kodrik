@@ -571,7 +571,7 @@ test('a stale in-flight read retries the newer visible answer',{timeout:60000},a
   } finally {await browser.close()}
 });
 
-test('opening a child conversation from the sidebar stays read-only without selection errors',{timeout:60000},async()=>{
+test('desktop opens a read-only child transcript on the right without replacing the parent chat',{timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   await request('send',{id,text:'subagents'});
   let child;
@@ -585,16 +585,39 @@ test('opening a child conversation from the sidebar stays read-only without sele
     const page=await signedPage(browser);
     await page.setViewportSize({width:1280,height:900});
     const selections=[];
-    page.on('request',req=>{if(req.url().endsWith(`/sessions/${child.id}/select`)) selections.push(req.url())});
-    await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
-    await page.locator(`[data-conversation-id="${child.id}"]`).click();
-    await expect(page.locator('.message').getByText('Проверка тестов завершена',{exact:true})).toBeVisible();
-    await expect(page.getByText('Сабагент · только просмотр',{exact:true}).last()).toBeVisible();
-    await expect(page.getByRole('textbox',{name:'Сообщение',exact:true})).toHaveCount(0);
-    await expect(page.getByText('Диалог удалён или не найден.',{exact:true})).toHaveCount(0);
+    page.on('request',req=>{
+      if(decodeURIComponent(req.url()).endsWith(`/sessions/${child.id}/select`)) selections.push(req.url());
+    });
+    const parentUrl=new URL(`app/chat/${encodeURIComponent(id)}`,base).href;
+    await page.goto(parentUrl);
+    const composer=page.getByRole('textbox',{name:'Сообщение',exact:true});
+    await composer.fill('Черновик родительского чата');
+    const tasks=page.getByTestId('subagents-panel');
+    const summary=tasks.getByRole('button',{name:/^Дочерние задачи/});
+    if(await summary.getAttribute('aria-expanded')==='false') await summary.click();
+    const row=tasks.getByTestId(`subagent-${child.id}`).getByRole('button',{name:/Подробности задачи/});
+    const panel=page.getByRole('complementary',{name:'Диалог с сабагентом'});
+    await expect(panel).toBeHidden();
+    await row.click();
+    await expect(panel.locator('.message').getByText('Проверка тестов завершена',{exact:true})).toBeVisible();
+    await expect(panel.getByRole('textbox')).toHaveCount(0);
+    await expect(page).toHaveURL(parentUrl);
+    await expect(composer).toHaveText('Черновик родительского чата');
+    const [main,right]=await Promise.all([page.getByTestId('chat-transcript').boundingBox(),panel.boundingBox()]);
+    assert.ok(main.x + main.width <= right.x + 1);
+    assert.ok(right.x + right.width <= 1281);
+    await panel.getByRole('button',{name:'Закрыть диалог с сабагентом'}).click();
+    await expect(panel).toBeHidden();
+    await expect(row).toBeFocused();
+    await row.click();
+    await expect(panel).toBeVisible();
+    await page.setViewportSize({width:390,height:844});
+    await expect(panel).toBeHidden();
+    const expanded=await row.getAttribute('aria-expanded');
+    await row.click();
+    await expect(row).toHaveAttribute('aria-expanded',expanded==='true'?'false':'true');
+    await expect(panel).toBeHidden();
     assert.deepEqual(selections,[]);
-    await page.reload();
-    await expect(page.locator('.message').getByText('Проверка тестов завершена',{exact:true})).toBeVisible();
   } finally {await browser.close()}
 });
 
@@ -615,7 +638,7 @@ test('stopped conversations without queued messages do not show the obsolete run
   } finally {await browser.close()}
 });
 
-test('sidebar keeps subagents below their parent with indentation across pagination and search', {timeout:60000},async()=>{
+test('sidebar hides subagents on desktop and mobile, including search results', {timeout:60000},async()=>{
   const {id}=await(await request('sessions',{})).json();
   const browser=await chromium.launch({headless:true});
   try {
@@ -635,30 +658,23 @@ test('sidebar keeps subagents below their parent with indentation across paginat
     const nav=page.getByRole('navigation',{name:'История диалогов',exact:true});
     const parent=nav.locator(`[data-conversation-id="${id}"]`);
     const task=nav.locator(`[data-conversation-id="${child.id}"]`);
-    await expect(task).toBeVisible();
-    assert.deepEqual((await nav.locator('[data-conversation-id]').evaluateAll(nodes=>nodes.map(node=>node.dataset.conversationId))).slice(0,3),[id,child.id,'parent-1']);
-    const parentBox=await parent.boundingBox(),childBox=await task.boundingBox();
-    assert.ok(childBox.x>=parentBox.x+16 && childBox.y>=parentBox.y+parentBox.height);
-    await expect(task).toContainText('Сабагент · только просмотр');
-    await page.screenshot({path:'/tmp/kodrik-sidebar-children-desktop.png',fullPage:true,animations:'disabled'});
+    await expect(parent).toBeVisible();
+    await expect(task).toHaveCount(0);
+    await expect(nav.locator('[data-conversation-id]')).toHaveCount(30);
     await nav.getByRole('button',{name:'Показать ещё',exact:true}).click();
     await expect(nav.locator('[data-conversation-id="later-parent"]')).toBeVisible();
     assert.ok(offsets.includes(30),JSON.stringify(offsets));
     assert.ok(!offsets.includes(31),JSON.stringify(offsets));
     await page.getByRole('button',{name:'Поиск диалогов',exact:true}).click();
     await page.getByRole('textbox',{name:'Поиск диалогов',exact:true}).fill('Child task');
-    await expect(nav.locator('[data-conversation-id]')).toHaveCount(1);
-    await expect(task).toBeVisible();
-    await expect(task.locator('..')).not.toHaveClass(/sidebar-child/);
+    await expect(page.getByText('Диалоги не найдены.',{exact:true})).toBeVisible();
+    await expect(task).toHaveCount(0);
     await page.getByRole('textbox',{name:'Поиск диалогов',exact:true}).fill('');
     await expect(parent).toBeVisible();
     await page.setViewportSize({width:390,height:844});
     await page.getByRole('button',{name:'Показать диалоги',exact:true}).click();
-    await expect(task).toBeVisible();
-    const mobileParent=await parent.boundingBox(),mobileChild=await task.boundingBox();
-    assert.ok(mobileChild.x>=mobileParent.x+16 && mobileChild.y>=mobileParent.y+mobileParent.height);
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await page.screenshot({path:'/tmp/kodrik-sidebar-children-mobile.png',fullPage:true,animations:'disabled'});
+    await expect(parent).toBeVisible();
+    await expect(task).toHaveCount(0);
   } finally {await browser.close()}
 });
 
@@ -3835,8 +3851,11 @@ test('child task panel shows live outcomes and handles cancellation without losi
     await expect(stop).toHaveCount(0);
     await expect(active.getByRole('alert')).toHaveCount(0);
     await expect(composer).toHaveText('Черновик остаётся на месте');
+    await page.setViewportSize({width:390,height:844});
     const done=panel.getByTestId('subagent-companion:subagent:done');
-    await done.getByRole('button',{name:'Подробности задачи «Проверить тесты»',exact:true}).press('Enter');
+    const doneDetails=done.getByRole('button',{name:'Подробности задачи «Проверить тесты»',exact:true});
+    await expect(doneDetails).toHaveAttribute('aria-expanded','false');
+    await doneDetails.press('Enter');
     await expect(done.getByText(/^Профиль:/)).toHaveCount(0);
     await expect(done.getByTestId('child-token-usage')).toHaveText('Токены: ≥123 · Ответы модели: 2');
     await expect(done.getByText('Найдены две проверки',{exact:true})).toBeVisible();
@@ -3903,7 +3922,9 @@ test('child task controls work with live delegation and snapshots',{timeout:6000
     await expect(panel.getByText('В работе',{exact:true})).toHaveCount(1);
     await expect(panel.getByText('Готово',{exact:true})).toBeVisible();
     await panel.getByRole('button',{name:'Подробности задачи «Проверить тесты»',exact:true}).click();
-    await expect(panel.getByText('Проверка тестов завершена',{exact:true})).toBeVisible();
+    const transcript=page.getByRole('complementary',{name:'Диалог с сабагентом'});
+    await expect(transcript.getByText('Проверка тестов завершена',{exact:true})).toBeVisible();
+    await transcript.getByRole('button',{name:'Закрыть диалог с сабагентом'}).click();
     for(const viewport of [{width:1280,height:900},{width:390,height:844}]) {
       await page.setViewportSize(viewport);
       await expect(input).toBeInViewport();

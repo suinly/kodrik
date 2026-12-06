@@ -8,10 +8,29 @@ import {compactionActive,formatCompaction} from '../utils/compaction'
 import { TableKit } from '@tiptap/extension-table'
 import { TaskList, TaskItem } from '@tiptap/extension-list'
 import { Slice } from '@tiptap/pm/model'
-import {useDocumentVisibility, useWindowFocus} from '@vueuse/core'
+import {useDocumentVisibility, useMediaQuery, useWindowFocus} from '@vueuse/core'
 import type {Wakeup} from '../utils/wakeups'
 
 const props = defineProps<{ conversation: Conversation; draftState: ConversationDraft; blocked: boolean;browserSidebar?:boolean;active?:boolean;initialSnapshot?:Snapshot;navigationRevision?:number;initialSearch?:string;searchOpen?:boolean;start?:()=>Promise<Conversation|undefined>;wakeupsById?:ReadonlyMap<string,Wakeup> }>()
+const desktop = useMediaQuery('(min-width: 1024px)')
+const canInspectChild = computed(()=>desktop.value && !props.browserSidebar && !props.conversation.subagent)
+const inspectedChild = ref<string>()
+const childTranscript = useTemplateRef('childTranscript')
+let childTrigger: HTMLElement | undefined
+async function inspectChild(id:string,trigger:HTMLElement) {
+  inspectedChild.value=id
+  childTrigger=trigger
+  await nextTick()
+  childTranscript.value?.focusClose()
+}
+function closeChildTranscript(restoreFocus=true) {
+  inspectedChild.value=undefined
+  if(restoreFocus) childTrigger?.focus()
+  childTrigger=undefined
+}
+watch([canInspectChild,()=>props.active],([enabled,active])=>{
+  if(!enabled || active===false) closeChildTranscript(false)
+})
 const home = computed(() => !!props.start)
 const homeView = !!props.start
 const tabBridge = createTabBridge(window)
@@ -124,6 +143,7 @@ const prompt = useTemplateRef('prompt')
 const editorExtensions = [TableKit, TaskList, TaskItem]
 const transcript = useTemplateRef('transcript')
 const transcriptContent = useTemplateRef('transcriptContent')
+const selectedChild = computed(()=>snapshot.value?.subagents?.find(child=>child.id===inspectedChild.value))
 const editorLocked = computed(() => loading.value || submitting.value || savingModel.value || props.blocked || authExpired.value || !!props.conversation.subagent)
 const locked = computed(() => editorLocked.value || stopping.value || resuming.value || busy.value && !!snapshot.value?.cancel_requested)
 const hasDraft = computed(() => !!draft.value.trim() || !!files.value.length)
@@ -684,7 +704,8 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
 </script>
 
 <template>
-  <section :aria-label="t('Разговор с Кодриком')" class="flex min-h-0 flex-1 flex-col" :class="{'sidebar-conversation':browserSidebar}">
+  <section :aria-label="t('Разговор с Кодриком')" class="flex min-h-0 flex-1" :class="{'sidebar-conversation':browserSidebar}">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <div v-if="searchOpen || search.trim()" class="reading-column mx-auto flex w-full max-w-3xl shrink-0 items-center gap-1 px-4 py-2 sm:px-6">
       <UInput ref="searchInput" v-model="search" :aria-label="t('Поиск в диалоге')" :placeholder="t('Найти в диалоге…')" icon="i-lucide-search" size="sm" class="min-w-0 flex-1" @keydown.enter.prevent="showMatch(matchIndex+1)" @keydown.esc="closeSearch" />
       <template v-if="search.trim()">
@@ -752,7 +773,7 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
           :label="t('Добавить файлы и фото')" :description="t('До 10 вложений · фото до 20 MiB · файлы до 20 MB')"
           icon="i-lucide-paperclip" class="max-h-56 overflow-y-auto" @update:model-value="selectFiles" />
         <ChatSubagents v-if="snapshot?.subagents?.length" :agents="snapshot.subagents" :stopping="childStopping" :problems="childProblems" :disabled="editorLocked"
-          @stop="stopChild" @refresh="reload()" />
+          :side-panel="canInspectChild" :selected="inspectedChild" @inspect="inspectChild" @stop="stopChild" @refresh="reload()" />
         <section v-if="snapshot?.plan" :aria-label="t('План выполнения')" data-testid="composer-plan" class="rounded-xl border border-default bg-default px-2.5">
           <UAccordion :items="[{label:currentPlanStep ? t('План · {0}',currentPlanStep) : t('План'),icon:'i-lucide-list-checks',value:'plan'}]"
             :ui="{body:'max-h-64 overflow-y-auto overscroll-contain pb-2.5',trigger:'gap-2.5 px-1.5 py-2.5 text-start font-semibold',label:'min-w-0 flex-1',leadingIcon:'text-muted'}">
@@ -836,6 +857,8 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
     </div>
     <div v-if="homeView" aria-hidden="true" class="min-h-0" />
     </div>
+    </div>
+    <ChatSubagentTranscript v-if="canInspectChild && selectedChild" :key="selectedChild.id" ref="childTranscript" :agent="selectedChild" @close="closeChildTranscript()" />
   </section>
 </template>
 

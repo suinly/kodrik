@@ -2,7 +2,7 @@
 import {createReusableTemplate, useDocumentVisibility, useIntervalFn, useMediaQuery} from '@vueuse/core'
 import {locale, t} from '../utils/i18n'
 import { api, base, checkedFetch, endpoint, login, messageOf, type Conversation, type ConversationDraft, type PublishedPage, type Snapshot } from '../utils/api'
-import {conversationTitle,shortConversationTitle,conversationRows,conversationPageSize} from '../utils/chat-presentation'
+import {conversationTitle,shortConversationTitle,conversationPageSize} from '../utils/chat-presentation'
 import {useWebhooks} from '../utils/webhooks'
 import {useWakeups, wakeupCountdown, wakeupStatus} from '../utils/wakeups'
 import {initializePush, pushEnabled, updatePushPresence, refreshPushPermission} from '../utils/push'
@@ -159,7 +159,7 @@ const management = ref<'rename'|'delete'|null>(null)
 const title = ref('')
 const saving = ref(false)
 const drafts = reactive<Record<string,ConversationDraft>>({})
-const visibleSessions = computed(()=>conversationRows(sessions.value).map(session=>({
+const visibleSessions = computed(()=>sessions.value.filter(session=>!session.subagent).map(session=>({
   ...session,nextWakeup:owner.value ? wakeups.nextByConversation.get(session.root_id ?? session.id) : undefined,
 })))
 function countdown(dueAt:string) {return wakeupCountdown(dueAt,countdownNow.value,countdownFormat.value)}
@@ -822,7 +822,7 @@ onMounted(() => {
       <template v-if="section==='chat' || showEvents">
       <p v-if="markReadError" role="alert" class="text-sm text-error">{{ markReadError }}</p>
       <nav :aria-label="t(showEvents?'История событий':'История диалогов')" class="reading-history flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain" @scroll.passive="scrollSessions">
-        <div v-for="session in visibleSessions" :key="session.root_id ?? session.id" :class="{'sidebar-child':session.nested}" :data-parent-id="session.parent_id ?? undefined" class="sidebar-row relative flex shrink-0 items-center">
+        <div v-for="session in visibleSessions" :key="session.root_id ?? session.id" class="sidebar-row relative flex shrink-0 items-center">
         <UButton
           :aria-label="conversationRowLabel(session)" :title="conversationRowLabel(session)" :data-conversation-id="session.id" color="neutral"
           :variant="(selected?.root_id ?? selected?.id) === (session.root_id ?? session.id) ? 'soft' : 'ghost'"
@@ -830,7 +830,7 @@ onMounted(() => {
           :disabled="creating" class="sidebar-item sidebar-item-with-actions"
           @click="select(unreadOnly && !search.trim() && session.unread_session_id ? {...session,id:session.unread_session_id} : session)">
           <span v-if="session.pinned || !session.busy" class="relative inline-flex shrink-0 text-muted">
-            <UIcon :name="session.pinned?'i-lucide-pin':session.subagent?'i-lucide-bot':session.webhook?'i-lucide-webhook':'i-lucide-message-square'" :aria-label="session.pinned?t('Закреплённый диалог'):undefined" class="size-4 shrink-0" />
+            <UIcon :name="session.pinned?'i-lucide-pin':session.webhook?'i-lucide-webhook':'i-lucide-message-square'" :aria-label="session.pinned?t('Закреплённый диалог'):undefined" class="size-4 shrink-0" />
             <span v-if="session.unread" role="img" :aria-label="t('Непрочитанный ответ')" :title="t('Непрочитанный ответ')" class="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-error" />
           </span>
           <span v-if="session.busy" class="relative inline-flex shrink-0 text-muted">
@@ -841,7 +841,6 @@ onMounted(() => {
             <UChatShimmer v-if="session.title_pending" :text="shortConversationTitle(session.title)" data-testid="title-shimmer" :aria-label="t('Создаю название диалога')" class="block truncate motion-reduce:animate-none" />
             <span v-else class="block truncate">{{ shortConversationTitle(conversationTitle(session)) }}</span>
             <span v-if="session.webhook" class="block truncate text-xs font-normal text-muted">{{ session.webhook.name }}</span>
-            <span v-if="session.subagent" class="block truncate text-xs font-normal text-muted">{{ t('Сабагент · только просмотр') }}</span>
             <span v-if="session.snippet" class="block truncate text-xs font-normal text-muted">{{ session.snippet }}</span>
             <span v-if="session.updated_at || session.nextWakeup" class="flex min-w-0 items-center gap-2 text-xs font-normal text-muted">
               <time v-if="session.updated_at" :datetime="session.updated_at" class="min-w-0 truncate">{{ dateFormat.format(new Date(session.updated_at)) }}</time>
@@ -852,7 +851,7 @@ onMounted(() => {
             </span>
           </span>
         </UButton>
-        <UDropdownMenu v-if="!session.subagent" :items="[{label:session.pinned?t('Открепить диалог'):t('Закрепить диалог'),icon:session.pinned?'i-lucide-pin-off':'i-lucide-pin',onSelect:()=>togglePin(session)},{label:t('Переименовать'),icon:'i-lucide-pencil',onSelect:()=>manage(session,'rename')},{label:t('Удалить диалог'),icon:'i-lucide-trash-2',color:'error',disabled:session.busy,onSelect:()=>manage(session,'delete')}]">
+        <UDropdownMenu :items="[{label:session.pinned?t('Открепить диалог'):t('Закрепить диалог'),icon:session.pinned?'i-lucide-pin-off':'i-lucide-pin',onSelect:()=>togglePin(session)},{label:t('Переименовать'),icon:'i-lucide-pencil',onSelect:()=>manage(session,'rename')},{label:t('Удалить диалог'),icon:'i-lucide-trash-2',color:'error',disabled:session.busy,onSelect:()=>manage(session,'delete')}]">
           <UButton icon="i-lucide-ellipsis" :aria-label="t('Действия с диалогом «{0}»', conversationTitle(session))" color="neutral" variant="ghost" size="sm" class="sidebar-action sidebar-secondary absolute right-1" />
         </UDropdownMenu>
         </div>
@@ -860,7 +859,7 @@ onMounted(() => {
         <UButton v-if="listError || hasMore" :label="listError ? t('Повторить загрузку') : t('Показать ещё')" :loading="listing" color="neutral" variant="link" class="shrink-0 justify-center" @click="listError && retryReset ? refresh() : loadSessions()" />
         <p v-else-if="listing" role="status" class="text-sm text-muted"> {{ t("Загружаю диалоги…") }} </p>
       </nav>
-      <p v-if="!listing && !listError && !sessions.length" class="text-sm text-muted">{{ unreadOnly ? t(showEvents?'Нет непрочитанных событий.':'Нет непрочитанных диалогов.') : search.trim() ? t(showEvents?'События не найдены.':'Диалоги не найдены.') : t(showEvents?'Здесь появятся события вебхуков.':'Здесь появятся ваши разговоры.') }}</p>
+      <p v-if="!listing && !listError && !visibleSessions.length && !hasMore" class="text-sm text-muted">{{ unreadOnly ? t(showEvents?'Нет непрочитанных событий.':'Нет непрочитанных диалогов.') : search.trim() ? t(showEvents?'События не найдены.':'Диалоги не найдены.') : t(showEvents?'Здесь появятся события вебхуков.':'Здесь появятся ваши разговоры.') }}</p>
       </template>
       <PageCatalog v-else-if="section==='pages'" :selected="selectedPage?.slug" :revision="pageCatalogRevision" @open="openPage" @delete="confirmPageDeletion" />
       <nav v-else-if="section==='users' && owner" :aria-label="t('Пользователи')" class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain">
