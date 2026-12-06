@@ -166,7 +166,7 @@ use their separate existing budget.
 
 `retry` accepts only Parked, non-cancelled runs and restores their interrupted
 phase with one manual allowance, including when restart_limit is 0. It preserves
-wakeup deadlines/model budgets, isolation provenance and tool replay policies.
+isolation provenance and tool replay policies.
 Normal recovery must then run: restart the relevant CLI/TUI/gateway/web service,
 or trigger the matching conversation's recovery. The wakeup scheduler checks on
 its next tick. The command itself never executes a recovered run with local CLI

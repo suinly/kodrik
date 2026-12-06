@@ -107,7 +107,7 @@ not mistaken for an empty, successfully migrated database.
 | `remote/journal-created` | Laptop receipt identity marker and initialization lock; preserve with the receipt database |
 | `companion.json` | Learned lessons, interests and their evidence |
 | `proactive.json` | Last daily attempt date and last delivered initiative message |
-| `wakeups.json` | Agent instructions, bound source chat/session, UTC deadline, execution/delivery state, saved message and last error; up to 8 MiB, no automatic eviction |
+| `wakeups.json` | Agent instructions, bound source chat/session, UTC due time, execution/delivery state, saved message and last error; up to 8 MiB, no automatic eviction |
 | `wakeups.lock`, `wakeups-scheduler.lock` | Wakeup store updates and single-scheduler ownership |
 | `reminders.json` | Preserved legacy reminders: source chat, UTC deadline, delivery state and last error; up to 8 MiB, no automatic eviction |
 | `reminders.lock`, `reminders-scheduler.lock` | Reminder store updates and single-scheduler ownership |
@@ -218,9 +218,8 @@ their source files/directories. Delivery receipts survive history deletion;
 remote operation/attachment metadata follows its run's foreign-key lifetime.
 Run payloads also retain the active-attempt marker, consecutive recovery count,
 interrupted phase for parking, one-shot manual retry allowance, confirmed history
-length for run snapshots, model attempts,
-provider retry count, `next_retry_at`, and optional
-wakeup model/deadline limits. Ordinary durable generation persists each attempt
+length for run snapshots, model attempts, provider retry count, and `next_retry_at`.
+Ordinary durable generation persists each attempt
 and backoff before waiting; the provider performs one request per attempt.
 `Retry-After` survives restart. Retrying a model request may incur another charge.
 Bounded research and custom session-only consumers retain their previous wrapper.

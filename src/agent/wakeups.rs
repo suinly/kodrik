@@ -24,7 +24,7 @@ fn wakeup_prompt(task: &Reminder, now: DateTime<Utc>) -> String {
     format!(
         "{WAKEUP_EVENT_HEADER}Continue in this dialogue and check whether the work is still relevant. Use your ordinary tools and skills within existing permissions. \
          You may finish silently or schedule a concrete follow-up. Do not switch sessions. \
-         You have at most 16 model calls and five minutes. Return ONLY JSON {{\"message\":null}} for silent completion \
+         Return ONLY JSON {{\"message\":null}} for silent completion \
          or {{\"message\":\"useful message for the source dialogue\"}} with 1–1200 characters. Quiet hours may defer delivery. Task data:\n{}",
         serde_json::json!({"instruction": task.text, "due_at": task.due_at, "actual_time": now})
     )
@@ -122,21 +122,10 @@ impl AgentRunner {
                     recipient: task.recipient,
                     session: source.to_owned(),
                 };
-                let outcome = WAKEUP_CONTEXT
-                    .scope(
-                        Some(context),
-                        tokio::time::timeout(
-                            Duration::from_secs(300),
-                            self.agent.run_bounded(&mut session, input, 16),
-                        ),
-                    )
-                    .await;
-                let result = match outcome {
-                    Ok(result) => result.and_then(wakeup_result),
-                    Err(_) => Err(anyhow::anyhow!(
-                        "Wakeup execution timed out; tool outcomes may be unknown"
-                    )),
-                };
+                let result = WAKEUP_CONTEXT
+                    .scope(Some(context), self.agent.run_wakeup(&mut session, input))
+                    .await
+                    .and_then(wakeup_result);
                 session.finish_interrupted_tools();
                 self.sessions.save(&session).await?;
                 let store = store.clone();
@@ -256,7 +245,7 @@ impl AgentRunner {
             {
                 Ok(submitted) => submitted,
                 // Input can be admitted after the initial busy check. Nothing ran,
-                // so put the wakeup back in the queue without starting its deadline.
+                // so put the wakeup back in the queue.
                 Err(error)
                     if error
                         .downcast_ref::<crate::agent::inbox::AdmissionRejected>()
@@ -304,9 +293,6 @@ impl AgentRunner {
             }
             cp.ownership = Some(ownership.clone());
             cp.record.submission_ids.push(submitted.id.clone());
-            cp.record.model_limit = Some(16);
-            // Human approval waits count against the same bounded execution deadline.
-            cp.record.deadline_at = Some(durable.deadline_at);
             (cp, session, false)
         };
         if resume

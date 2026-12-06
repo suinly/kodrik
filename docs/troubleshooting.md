@@ -127,8 +127,8 @@ while either file is pending. Invalid receipts are renamed to
 Use `kodrik runs --store local|owner|web list` with the actual store selector, then
 `show <id>`. `crash_limit` means repeated interrupted attempts in one phase;
 `automatic_recovery_disabled` means restart_limit is 0. Fix the underlying cause
-before `retry <id>`, or use `cancel <id>` to stop it permanently. Retrying does not
-reset a wakeup's original deadline and cannot make an unknown tool outcome safe.
+before `retry <id>`, or use `cancel <id>` to stop it permanently. Retrying cannot
+make an unknown tool outcome safe.
 
 `unsupported_run_version` or `invalid_run_checkpoint` blocks execution. Preserve
 the database and use a compatible binary or restore a verified backup; do not

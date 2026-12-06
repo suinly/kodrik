@@ -71,7 +71,7 @@ generation for tool audit and approvals, including when scheduled from a webhook
 conversation. They use the source session's policy rather than a later global
 profile setting. A missing, replaced or non-personal source cannot silently gain
 trusted execution; legacy unbound wakeups retain fail-closed approval handling.
-See [Companion](companion.md) for wakeup execution and recovery limits.
+See [Companion](companion.md) for wakeup execution and recovery.
 
 ## Manage through the agent
 

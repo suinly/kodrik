@@ -93,7 +93,8 @@ pub(crate) enum Status {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DurableWakeup {
     pub request: crate::agent::inbox::SubmissionRequest,
-    pub deadline_at: DateTime<Utc>,
+    #[serde(default, rename = "deadline_at", skip_serializing)]
+    _legacy_deadline_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_generation: Option<String>,
 }
@@ -479,7 +480,7 @@ impl ReminderStore {
             }
             record.durable = Some(DurableWakeup {
                 request,
-                deadline_at: now + chrono::Duration::minutes(5),
+                _legacy_deadline_at: None,
                 source_generation,
             });
             record.status = Status::Running;

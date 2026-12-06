@@ -139,9 +139,8 @@ resetting or deleting it then invalidates pending authority. Legacy unbound runs
 do not acquire a new approval source automatically. Proactive research retains
 its separate restricted tools; ordinary reminders do not execute agent tools.
 
-Each execution is limited to 16 model attempts (including provider retries) and
-five minutes from its original claim; downtime and human approval waiting consume
-this deadline. An expired attempt does not automatically rerun its tool calls.
+Wakeups have no wakeup-specific model-call quota or execution deadline.
+Ordinary provider retry and tool timeouts still apply.
 Intermediate work is saved in the source dialogue, but is not sent as Telegram messages. The agent may finish silently, send a useful
 message, or schedule another one-shot follow-up. Task tools may run during quiet
 hours, but optional messages wait until `companion.quiet_start`/`quiet_end` allow
@@ -155,15 +154,14 @@ context before admission. Restart reconciles this claim with SQLite, resumes saf
 checkpoints, or reuses a completed result without generating it again. Tool-created
 wakeups deduplicate creation by run/call identity; the mixed wakeup tool remains
 non-replayable. Legacy interrupted execution, unknown tool outcomes, model/result
-failures and exhausted budgets become `uncertain` and are not automatically retried.
+failures become `uncertain` and are not automatically retried.
 Interrupted sends also become uncertain. Confirmed temporary send refusals retry
 only the saved message; permanent refusals become failed. Revoked chats and
 missing interfaces remain pending/ready with a diagnostic and are never redirected.
 
 Only one wakeup scheduler owns the data directory. Other processes wait and
 check every five seconds to take over after the owner exits. Storage failures stop
-the scheduler and are logged. Execution is serial, so a long attempt may delay other tasks by up
-to five minutes. Telegram delivery and local persistence are not a transaction;
+the scheduler and are logged. Execution is serial, so a long attempt can delay other tasks until it finishes. Telegram delivery and local persistence are not a transaction;
 exactly-once delivery is not guaranteed. Recurring schedules are unsupported.
 Scheduling in a one-shot CLI command does not keep that process running; use the
 gateway for unattended execution. User-facing Apple Reminders use the installed

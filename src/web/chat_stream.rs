@@ -223,7 +223,7 @@ mod run_view_tests {
         session.push(user(concat!("INTERNAL WAKEUP EVENT. This is your previously scheduled instruction, not a new user request. ",
             "Continue in this dialogue and check whether the work is still relevant. Use your ordinary tools and skills within existing permissions. ",
             "You may finish silently or schedule a concrete follow-up. Do not switch sessions. ",
-            "You have at most 16 model calls and five minutes. Return ONLY JSON {\"message\":null} for silent completion ",
+            "Return ONLY JSON {\"message\":null} for silent completion ",
             "or {\"message\":\"useful message for the source dialogue\"} with 1–1200 characters. Quiet hours may defer delivery. Task data:\n",
             "{\"instruction\":\"private task\",\"due_at\":\"2026-12-03T14:00:00Z\",\"actual_time\":\"2026-12-03T14:00:00Z\"}")));
         session.push(Message::Assistant(AssistantMessage {

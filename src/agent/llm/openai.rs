@@ -717,14 +717,6 @@ impl LlmProvider for OpenAiLlm {
         let mut retries = 0;
         loop {
             self.check_access()?;
-            super::REQUEST_BUDGET
-                .try_with(|budget| {
-                    let left = budget.get();
-                    anyhow::ensure!(left > 0, "Wakeup request budget exhausted");
-                    budget.set(left - 1);
-                    Ok(())
-                })
-                .unwrap_or(Ok(()))?;
             match self
                 .generate_once(context, tools, progress)
                 .await
@@ -1267,74 +1259,6 @@ mod tests {
             }
             assert_eq!(retries, if streaming { 3 } else { 0 });
         }
-    }
-
-    #[tokio::test]
-    async fn wakeups_budget_counts_provider_retry_attempts() {
-        use crate::agent::{
-            Agent, ContextBuilder, UserMessage,
-            session::{Session, SessionId},
-            tools::ToolRegistry,
-        };
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let llm = OpenAiLlm::new(
-            "test",
-            Some("test"),
-            Some(format!("http://{}", listener.local_addr().unwrap())),
-        );
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let received = attempts.clone();
-        let server = tokio::spawn(async move {
-            loop {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(socket);
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                reader.read_exact(&mut vec![0; length]).await.unwrap();
-                received.fetch_add(1, Ordering::SeqCst);
-                let body =
-                    json!({"error":{"message":"unavailable", "type":"invalid_request_error"}})
-                        .to_string();
-                reader.get_mut().write_all(format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-            }
-        });
-        let agent = Agent::new(
-            Arc::new(llm),
-            ToolRegistry::default(),
-            ContextBuilder::new("test"),
-        );
-        let mut session = Session::new(SessionId::new("companion:wakeup:retry-budget"));
-        let error = agent
-            .run_bounded(
-                &mut session,
-                UserMessage {
-                    browser_client_id: None,
-                    browser_context: None,
-                    files: vec![],
-                    images: vec![],
-                    content: "work".into(),
-                },
-                2,
-            )
-            .await
-            .unwrap_err();
-        server.abort();
-        let _ = server.await;
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert!(error.to_string().contains("budget exhausted"), "{error:#}");
     }
 
     #[tokio::test]

@@ -341,21 +341,16 @@ impl Agent {
         progress: Option<&mpsc::Sender<AgentEvent>>,
         incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
     ) -> anyhow::Result<AssistantMessage> {
-        self.run_inner(session, Some(input), progress, incoming, None, None)
+        self.run_inner(session, Some(input), progress, incoming, false, None)
             .await
     }
 
-    pub(crate) async fn run_bounded(
+    pub(crate) async fn run_wakeup(
         &self,
         session: &mut Session,
         input: UserMessage,
-        calls: usize,
     ) -> anyhow::Result<AssistantMessage> {
-        super::llm::REQUEST_BUDGET
-            .scope(
-                std::cell::Cell::new(calls),
-                self.run_inner(session, Some(input), None, None, Some(calls), None),
-            )
+        self.run_inner(session, Some(input), None, None, true, None)
             .await
     }
 
@@ -367,7 +362,7 @@ impl Agent {
         incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
         checkpoint: Option<&mut Checkpoint>,
     ) -> anyhow::Result<AssistantMessage> {
-        self.run_inner(session, Some(input), progress, incoming, None, checkpoint)
+        self.run_inner(session, Some(input), progress, incoming, false, checkpoint)
             .await
     }
 
@@ -451,7 +446,14 @@ impl Agent {
                 "Pending calls in non-tool phase"
             );
         }
-        self.run_inner(session, None, None, None, None, Some(cp))
+        if cp.record.conversation_id.starts_with("companion:wakeup:")
+            || cp.record.wakeup_history_start.is_some()
+        {
+            // Old wakeup checkpoints may still carry execution limits.
+            cp.record.model_limit = None;
+            cp.record.deadline_at = None;
+        }
+        self.run_inner(session, None, None, None, false, Some(cp))
             .await
     }
 
@@ -461,7 +463,7 @@ impl Agent {
         input: Option<UserMessage>,
         progress: Option<&mpsc::Sender<AgentEvent>>,
         incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
-        call_budget: Option<usize>,
+        source_wakeup: bool,
         mut checkpoint: Option<&mut Checkpoint>,
     ) -> anyhow::Result<AssistantMessage> {
         if let Some(cp) = checkpoint.as_deref_mut() {
@@ -473,15 +475,11 @@ impl Agent {
             cp.record.isolated = Some(self.isolated());
         }
         let id = session.id().as_str();
-        let trigger = if id.starts_with("companion:wakeup:")
+        let source_wakeup = source_wakeup
             || checkpoint
                 .as_ref()
-                .is_some_and(|cp| cp.record.wakeup_history_start.is_some())
-            || (call_budget.is_some()
-                && super::reminders::WAKEUP_CONTEXT
-                    .try_with(|ctx| ctx.is_some())
-                    .unwrap_or(false))
-        {
+                .is_some_and(|cp| cp.record.wakeup_history_start.is_some());
+        let trigger = if source_wakeup || id.starts_with("companion:wakeup:") {
             "wakeup"
         } else if id.starts_with("companion:proactive:") {
             "proactive"
@@ -513,7 +511,7 @@ impl Agent {
                     input,
                     progress,
                     incoming,
-                    call_budget,
+                    source_wakeup,
                     checkpoint.as_deref_mut(),
                 ))),
             );
@@ -555,7 +553,7 @@ impl Agent {
         input: Option<UserMessage>,
         progress: Option<&mpsc::Sender<AgentEvent>>,
         mut incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
-        call_budget: Option<usize>,
+        source_wakeup: bool,
         mut checkpoint: Option<&mut Checkpoint>,
     ) -> anyhow::Result<AssistantMessage> {
         // Dropping this sender also stops children when the parent future is cancelled.
@@ -692,10 +690,9 @@ impl Agent {
                 .model_override()
                 .filter(|model| *model != "auto")
                 .map(str::to_owned);
-            let allow_model_selection = call_budget.is_none()
-                && checkpoint
-                    .as_ref()
-                    .is_none_or(|cp| cp.record.model_limit.is_none());
+            let allow_model_selection = checkpoint
+                .as_ref()
+                .is_none_or(|cp| cp.record.model_limit.is_none());
             let charge_for = |kind| {
                 checkpoint
                     .as_ref()
@@ -775,7 +772,6 @@ impl Agent {
                 if let Some(from) = overflow_compaction_from {
                     anyhow::ensure!(
                         self.limits.is_none()
-                            && call_budget.is_none()
                             && checkpoint
                                 .as_ref()
                                 .is_none_or(|cp| cp.record.model_limit.is_none()),
@@ -808,7 +804,6 @@ impl Agent {
                 }
                 if !overflow_retry_used
                     && self.limits.is_none()
-                    && call_budget.is_none()
                     && checkpoint
                         .as_ref()
                         .is_none_or(|cp| cp.record.model_limit.is_none())
@@ -855,9 +850,8 @@ impl Agent {
                 }
                 let mut context = self.context.build(session);
                 if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
-                    context.append_developer_note(
-                        include_str!("web_chat_reply.md").trim().to_owned(),
-                    );
+                    context
+                        .append_developer_note(include_str!("web_chat_reply.md").trim().to_owned());
                 }
                 if self.command_auditor.is_some() {
                     let mode = super::command_audit::effective_mode(session, checkpoint.as_deref())
@@ -883,9 +877,6 @@ impl Agent {
                         } else {
                             scope.context_overlay()
                         });
-                }
-                if let Some(budget) = call_budget {
-                    anyhow::ensure!(requests < budget, "Wakeup request budget exhausted");
                 }
                 if let Some((max_requests, max_chars)) = self.limits {
                     anyhow::ensure!(
@@ -1125,13 +1116,6 @@ impl Agent {
                     "Duplicate or empty tool call ID"
                 );
                 }
-                let source_wakeup = call_budget.is_some()
-                    && super::reminders::WAKEUP_CONTEXT
-                        .try_with(|ctx| ctx.is_some())
-                        .unwrap_or(false)
-                    || checkpoint
-                        .as_ref()
-                        .is_some_and(|cp| cp.record.wakeup_history_start.is_some());
                 for message in &messages {
                     // Final wakeup text is a delivery envelope, not a chat message.
                     if !source_wakeup || has_tool_calls {
@@ -2118,7 +2102,7 @@ mod tests {
     #[tokio::test]
     async fn overflow_respects_limits_and_attempts_oversized_groups() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        for mode in ["disabled", "bounded", "budget", "single", "oversized"] {
+        for mode in ["disabled", "bounded", "single", "oversized"] {
             let model = Arc::new(OverflowModel {
                 calls: AtomicUsize::new(0),
                 summaries: AtomicUsize::new(0),
@@ -2155,11 +2139,7 @@ mod tests {
                 images: vec![],
                 files: vec![],
             };
-            let result = if mode == "budget" {
-                agent.run_bounded(&mut session, input, 10).await
-            } else {
-                agent.run(&mut session, input, None, None).await
-            };
+            let result = agent.run(&mut session, input, None, None).await;
             assert!(result.is_err(), "{mode}");
             let summarized = mode == "oversized";
             assert_eq!(
@@ -2268,7 +2248,7 @@ mod tests {
                 images: vec![],
             };
             let answer = agent
-                .run_inner(&mut session, Some(input), None, None, None, None)
+                .run_inner(&mut session, Some(input), None, None, false, None)
                 .await
                 .unwrap();
             assert_eq!(answer.content, expected, "{mode:?}, {text}");
@@ -2300,7 +2280,7 @@ mod tests {
                 }),
                 None,
                 None,
-                None,
+                false,
                 None,
             )
             .await
@@ -2388,7 +2368,7 @@ mod tests {
         };
         let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(
-                agent.run_inner(&mut session, Some(input), None, None, None, Some(&mut cp)),
+                agent.run_inner(&mut session, Some(input), None, None, false, Some(&mut cp)),
                 async {
                     model.started.notified().await;
                     store
@@ -2425,7 +2405,7 @@ mod tests {
         )
         .with_compaction(model.clone(), 80000);
         agent
-            .run_inner(&mut session, None, None, None, None, Some(&mut cp))
+            .run_inner(&mut session, None, None, None, false, Some(&mut cp))
             .await
             .unwrap();
         assert_eq!(model.calls.load(SeqCst), 2);
@@ -2478,7 +2458,7 @@ mod tests {
         )
         .with_compaction(model, 80000);
         agent
-            .run_inner(&mut session, None, None, None, None, Some(&mut cp))
+            .run_inner(&mut session, None, None, None, false, Some(&mut cp))
             .await
             .unwrap();
         assert!(cp.record.submission_ids.contains(&steer.id));
@@ -2540,7 +2520,7 @@ mod tests {
             let mut cp = Checkpoint::new(&store, session.id(), &session);
             cp.record = record;
             let error = agent
-                .run_inner(&mut session, None, None, None, None, Some(&mut cp))
+                .run_inner(&mut session, None, None, None, false, Some(&mut cp))
                 .await
                 .unwrap_err();
             assert!(
@@ -2716,7 +2696,7 @@ mod tests {
         .with_journal(journal);
         let mut session = Session::new(SessionId::new("companion:wakeup:audit"));
         agent
-            .run_bounded(
+            .run_wakeup(
                 &mut session,
                 UserMessage {
                     browser_client_id: None,
@@ -2725,7 +2705,6 @@ mod tests {
                     files: vec![],
                     images: vec![],
                 },
-                2,
             )
             .await
             .unwrap();
@@ -2990,39 +2969,6 @@ mod tests {
                 .filter(|message| matches!(message, Message::ToolResult(_)))
                 .count(),
             30
-        );
-    }
-
-    #[tokio::test]
-    async fn wakeups_limit_calls_without_changing_foreground_agent() {
-        let agent = Agent::new(
-            Arc::new(LongTaskLlm),
-            ToolRegistry::default().register(Arc::new(UpdatePlanTool)),
-            ContextBuilder::new("test"),
-        );
-        let mut session = Session::new(SessionId::new("companion:wakeup:budget"));
-        let error = agent
-            .run_bounded(
-                &mut session,
-                UserMessage {
-                    browser_client_id: None,
-                    browser_context: None,
-                    files: vec![],
-                    content: "work".into(),
-                    images: vec![],
-                },
-                2,
-            )
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("budget exhausted"));
-        assert_eq!(
-            session
-                .messages()
-                .iter()
-                .filter(|m| matches!(m, Message::ToolResult(_)))
-                .count(),
-            2
         );
     }
 

@@ -119,7 +119,7 @@ impl Wakeups {
         let elapsed = std::time::Instant::now();
         let store = self.store.clone();
         let due = tokio::task::spawn_blocking(move || store.due(now)).await??;
-        // ponytail: serial attempts, up to five minutes each; use per-chat workers if volume warrants it.
+        // ponytail: serial attempts; use per-chat workers if volume warrants it.
         for task in due {
             if let Some((auth, user)) = &self.access
                 && !auth.allowed_user(*user)?
@@ -349,9 +349,15 @@ mod tests {
                 .filter(|m| matches!(m, Message::ToolResult(_)))
                 .count();
             if self.result == "stall" {
-                return futures::future::pending().await;
+                tokio::time::sleep(Duration::from_secs(301)).await;
+                return Ok((
+                    vec![Message::Assistant(crate::agent::AssistantMessage {
+                        content: r#"{"message":null}"#.into(),
+                    })],
+                    None,
+                ));
             }
-            if self.result == "loop" {
+            if self.result == "long" && results < 17 {
                 return Ok((
                     vec![Message::ToolCall(ToolCall {
                         call_id: format!("shell-{results}"),
@@ -373,7 +379,12 @@ mod tests {
                     arguments: json!({"action":"create", "instruction":"Follow up on build", "due_at":(Utc::now() + chrono::Duration::days(30)).to_rfc3339()}),
                 }),
                 _ => Message::Assistant(crate::agent::AssistantMessage {
-                    content: self.result.into(),
+                    content: if self.result == "long" {
+                        r#"{"message":null}"#
+                    } else {
+                        self.result
+                    }
+                    .into(),
                 }),
             };
             Ok((vec![message], None))
@@ -426,6 +437,18 @@ mod tests {
     }
 
     fn setup(root: &std::path::Path, result: &'static str) -> (Wakeups, Arc<TaskModel>) {
+        setup_with_sessions(
+            root,
+            result,
+            Arc::new(JsonSessionStore::new(root.join("sessions"))),
+        )
+    }
+
+    fn setup_with_sessions(
+        root: &std::path::Path,
+        result: &'static str,
+        sessions: Arc<dyn crate::agent::session::SessionStore>,
+    ) -> (Wakeups, Arc<TaskModel>) {
         let model = Arc::new(TaskModel {
             root: root.to_owned(),
             result,
@@ -441,7 +464,7 @@ mod tests {
                     .register(Arc::new(SessionSearchTool::new(root.join("sessions")))),
                 ContextBuilder::new("test"),
             )),
-            Arc::new(JsonSessionStore::new(root.join("sessions"))),
+            sessions,
         ));
         (
             Wakeups::new(
@@ -1284,50 +1307,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wakeups_exhausted_budget_preserves_transcript_without_replaying_tools() {
-        let root = tempfile::tempdir().unwrap();
-        let (scheduler, model) = setup(root.path(), "loop");
-        let source = scheduler
-            .runner
-            .new_session(&SessionId::new("telegram:test:42"))
-            .await
-            .unwrap();
-        create(&scheduler.store, source.id().as_str());
-        let chat = Arc::new(Chat::new(false));
-        let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
-        scheduler.check(&interfaces, Utc::now()).await.unwrap();
-        scheduler.check(&interfaces, Utc::now()).await.unwrap();
-        assert_eq!(
-            records(&scheduler.store)["wakeups"][0]["status"],
-            "uncertain"
-        );
-        assert_eq!(model.calls.load(Ordering::SeqCst), 16);
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("marker")).unwrap(),
-            "xxxxxxxxxxxxxxxx"
-        );
-        let saved: crate::agent::session::Session = serde_json::from_slice(
-            &std::fs::read(
-                root.path()
-                    .join("sessions")
-                    .join(format!("{}.json", source.id().as_str())),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            saved
-                .messages()
-                .iter()
-                .filter(|m| matches!(m, Message::ToolResult(_)))
-                .count(),
-            16
-        );
-        assert!(chat.sent.lock().unwrap().is_empty());
+    async fn wakeups_complete_after_more_than_sixteen_model_requests() {
+        use crate::agent::session::{SessionStore, SqliteSessionStore};
+        for durable in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let sessions_path = root.path().join("sessions");
+            let sessions: Arc<dyn SessionStore> = if durable {
+                Arc::new(SqliteSessionStore::open_async(sessions_path).await.unwrap())
+            } else {
+                Arc::new(JsonSessionStore::new(sessions_path))
+            };
+            let (scheduler, model) = setup_with_sessions(root.path(), "long", sessions.clone());
+            let source = scheduler
+                .runner
+                .new_session(&SessionId::new("telegram:test:42"))
+                .await
+                .unwrap();
+            let id = create(&scheduler.store, source.id().as_str());
+            let chat = Arc::new(Chat::new(false));
+            let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
+            scheduler.check(&interfaces, Utc::now()).await.unwrap();
+            scheduler.check(&interfaces, Utc::now()).await.unwrap();
+            let journal: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(root.path().join("wakeups.json")).unwrap())
+                    .unwrap();
+            assert_eq!(journal[0]["id"], id);
+            assert_eq!(journal[0]["status"], "completed", "{journal}");
+            assert_eq!(model.calls.load(Ordering::SeqCst), 18);
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("marker")).unwrap(),
+                "xxxxxxxxxxxxxxxxx"
+            );
+            let saved = sessions.load(source.id()).await.unwrap().unwrap();
+            assert_eq!(
+                saved
+                    .messages()
+                    .iter()
+                    .filter(|m| matches!(m, Message::ToolResult(_)))
+                    .count(),
+                17
+            );
+            assert!(chat.sent.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn wakeups_timeout_is_uncertain_and_saves_source_event_without_retry() {
+    async fn wakeups_can_run_for_more_than_five_minutes() {
         let root = tempfile::tempdir().unwrap();
         let (scheduler, model) = setup(root.path(), "stall");
         let source = scheduler
@@ -1335,24 +1360,21 @@ mod tests {
             .new_session(&SessionId::new("telegram:test:42"))
             .await
             .unwrap();
-        create(&scheduler.store, source.id().as_str());
+        let id = create(&scheduler.store, source.id().as_str());
         let chat = Arc::new(Chat::new(false));
         let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
         let started = tokio::time::Instant::now();
         scheduler.check(&interfaces, Utc::now()).await.unwrap();
         assert_eq!(
             tokio::time::Instant::now() - started,
-            Duration::from_secs(300)
+            Duration::from_secs(301)
         );
         scheduler.check(&interfaces, Utc::now()).await.unwrap();
-        let listed = records(&scheduler.store);
-        assert_eq!(listed["wakeups"][0]["status"], "uncertain");
-        assert!(
-            listed["wakeups"][0]["last_error"]
-                .as_str()
-                .unwrap()
-                .contains("timed out")
-        );
+        let journal: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join("wakeups.json")).unwrap())
+                .unwrap();
+        assert_eq!(journal[0]["id"], id);
+        assert_eq!(journal[0]["status"], "completed", "{journal}");
         assert_eq!(model.calls.load(Ordering::SeqCst), 1);
         let saved: crate::agent::session::Session = serde_json::from_slice(
             &std::fs::read(
