@@ -1,3 +1,4 @@
+use super::exec_jobs::{CURRENT_EXEC_SCOPE, HOST_JOBS, is_job_call};
 use crate::agent::tools::{Tool, ToolOutput};
 use anyhow::Context;
 use schemars::{JsonSchema, schema_for};
@@ -63,6 +64,14 @@ impl LiveCapture {
             stderr: String::from_utf8_lossy(&capture.stderr).into_owned(),
         })
     }
+
+    pub(crate) fn tail(&self) -> LiveOutput {
+        let capture = self.0.lock().unwrap();
+        LiveOutput {
+            stdout: String::from_utf8_lossy(&capture.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&capture.stderr).into_owned(),
+        }
+    }
 }
 
 pub(crate) fn replace_live(output: LiveOutput) {
@@ -91,6 +100,30 @@ pub(crate) struct ExecCommandArgs {
     pub(crate) timeout_ms: Option<u64>,
 }
 
+pub(crate) fn foreground_parameters() -> serde_json::Value {
+    let mut schema = schema_for!(ExecCommandArgs);
+    schema.insert(
+        "required".into(),
+        serde_json::json!(["cmd", "workdir", "timeout_ms"]),
+    );
+    schema.to_value()
+}
+
+pub(crate) fn parse_command(properties: serde_json::Value) -> anyhow::Result<ExecCommandArgs> {
+    let args: ExecCommandArgs = serde_json::from_value(properties)?;
+    anyhow::ensure!(!args.cmd.trim().is_empty(), "cmd must not be empty");
+    deadline(&args)?;
+    Ok(args)
+}
+
+fn deadline(args: &ExecCommandArgs) -> anyhow::Result<tokio::time::Instant> {
+    let timeout_ms = args.timeout_ms.unwrap_or(30_000);
+    anyhow::ensure!(timeout_ms > 0, "timeout_ms must be positive");
+    tokio::time::Instant::now()
+        .checked_add(Duration::from_millis(timeout_ms))
+        .context("timeout_ms is too large")
+}
+
 #[derive(Default)]
 pub struct ExecCommandTool;
 
@@ -101,20 +134,24 @@ impl Tool for ExecCommandTool {
     }
 
     fn description(&self) -> String {
-        "Run a shell command through /bin/sh -c on Unix or PowerShell on Windows with Kodrik's process permissions. Returns stdout, stderr, exit_code (null if signaled), timed_out, stdout_truncated and stderr_truncated. Retains the first and last 512 KiB per stream with a marker when the middle is omitted. Full raw output of truncated streams is saved in private temporary files, returned as stdout_path/stderr_path (null for untruncated streams). Read sections with sed or tail through exec_command; files remain until removed or the OS cleans its temporary directory. Timeout defaults to 30 seconds; returns captured output on timeout. Timeout and cancellation stop the process group. No interactive input or persistent sessions.".into()
+        "Run a shell command through /bin/sh -c on Unix or PowerShell on Windows with Kodrik's process permissions. Default foreground: returns stdout/stderr (first and last 512 KiB per stream), exit_code, timeout and truncation flags, and private stdout_path/stderr_path for the full streams if truncated. Timeout defaults to 30 seconds. Set background=true to return a job_id after launch. Use exec_job on the same execution target to check, wait for or stop it. Jobs belong to this conversation and execution target, are not restored on restart, and device jobs stop when their lease ends. Foreground cancellation, job stop and timeout stop the process group. No interactive input.".into()
     }
 
     fn parameters(&self) -> serde_json::Value {
-        let mut schema = schema_for!(ExecCommandArgs);
-        // OpenAI strict mode requires nullable fields to be present as well.
-        schema.insert(
-            "required".into(),
-            serde_json::json!(["cmd", "workdir", "timeout_ms"]),
-        );
-        schema.to_value()
+        let mut schema = foreground_parameters();
+        schema["properties"]["cmd"]["type"] = serde_json::json!(["string", "null"]);
+        schema["properties"]["background"] = serde_json::json!({"type":["boolean","null"]});
+        schema["required"] = serde_json::json!(["cmd", "workdir", "timeout_ms", "background"]);
+        schema
     }
 
     async fn execute(&self, properties: serde_json::Value) -> anyhow::Result<ToolOutput> {
+        if is_job_call(&properties) {
+            let scope = CURRENT_EXEC_SCOPE
+                .try_with(Clone::clone)
+                .context("Background commands require an active conversation")?;
+            return HOST_JOBS.execute(scope, properties, None).await;
+        }
         execute(properties, None).await
     }
 }
@@ -133,14 +170,28 @@ pub(crate) async fn execute_until(
     supervisor: Option<std::sync::Arc<crate::remote::supervisor::Supervisor>>,
     stop: impl std::future::Future<Output = ()>,
 ) -> anyhow::Result<(ToolOutput, bool)> {
-    let args: ExecCommandArgs = serde_json::from_value(properties)?;
-    anyhow::ensure!(!args.cmd.trim().is_empty(), "cmd must not be empty");
-    let timeout_ms = args.timeout_ms.unwrap_or(30_000);
-    anyhow::ensure!(timeout_ms > 0, "timeout_ms must be positive");
-    let deadline = tokio::time::Instant::now()
-        .checked_add(Duration::from_millis(timeout_ms))
-        .context("timeout_ms is too large")?;
+    let mut properties = properties;
+    if let Some(fields) = properties.as_object_mut() {
+        for key in ["background", "job_id", "action"] {
+            if fields.get(key).is_some_and(|value| {
+                value.is_null() || (key == "background" && value.as_bool() == Some(false))
+            }) {
+                fields.remove(key);
+            }
+        }
+    }
+    run(parse_command(properties)?, supervisor, stop, None).await
+}
 
+pub(crate) async fn run(
+    args: ExecCommandArgs,
+    supervisor: Option<Arc<crate::remote::supervisor::Supervisor>>,
+    stop: impl std::future::Future<Output = ()>,
+    started: Option<tokio::sync::oneshot::Sender<()>>,
+) -> anyhow::Result<(ToolOutput, bool)> {
+    let deadline = deadline(&args)?;
+    let background = started.is_some();
+    tokio::pin!(stop);
     #[cfg(windows)]
     let supervisor = Some(match supervisor {
         Some(supervisor) => supervisor,
@@ -176,8 +227,8 @@ pub(crate) async fn execute_until(
     if let Some(workdir) = &args.workdir {
         command.current_dir(workdir);
     }
-    let mut stdout_output = CommandOutput::new()?;
-    let mut stderr_output = CommandOutput::new()?;
+    let mut stdout_output = CommandOutput::new(background)?;
+    let mut stderr_output = CommandOutput::new(background)?;
     let mut child = command.spawn().context("Failed to start shell command")?;
     let pid = child.id().context("Shell has no process ID")?;
     let mut group = ProcessGroup {
@@ -187,15 +238,26 @@ pub(crate) async fn execute_until(
     if let Some(supervisor) = &supervisor {
         supervisor.register_group(pid)?;
         use tokio::io::AsyncWriteExt;
-        child
-            .stdin
-            .take()
-            .context("Missing launch gate")?
-            .write_all(b"GO\n")
-            .await?;
+        let mut gate = child.stdin.take().context("Missing launch gate")?;
+        if let Some(started) = &started {
+            anyhow::ensure!(!started.is_closed(), "Background launch cancelled");
+            tokio::select! {
+                biased;
+                _ = &mut stop => anyhow::bail!("Background launch cancelled"),
+                _ = tokio::time::sleep_until(deadline) => anyhow::bail!("Background launch timed out"),
+                result = gate.write_all(b"GO\n") => result?,
+            }
+        } else {
+            gate.write_all(b"GO\n").await?;
+        }
     }
     let mut stdout = child.stdout.take().context("Shell stdout is unavailable")?;
     let mut stderr = child.stderr.take().context("Shell stderr is unavailable")?;
+    if let Some(started) = started {
+        started
+            .send(())
+            .map_err(|_| anyhow::anyhow!("Background launch cancelled"))?;
+    }
 
     let collection = tokio::time::timeout_at(deadline, async {
         tokio::try_join!(
@@ -313,13 +375,17 @@ struct CommandOutput {
 }
 
 impl CommandOutput {
-    fn new() -> std::io::Result<Self> {
+    fn new(background: bool) -> std::io::Result<Self> {
         Ok(Self {
-            file: Some(
-                tempfile::Builder::new()
-                    .prefix("kodrik-output-")
-                    .tempfile()?,
-            ),
+            file: if background {
+                None
+            } else {
+                Some(
+                    tempfile::Builder::new()
+                        .prefix("kodrik-output-")
+                        .tempfile()?,
+                )
+            },
             head: Vec::new(),
             tail: VecDeque::new(),
             truncated: false,
@@ -327,7 +393,7 @@ impl CommandOutput {
     }
 
     fn persist_if_truncated(&mut self) -> anyhow::Result<Option<std::path::PathBuf>> {
-        if !self.truncated {
+        if !self.truncated || self.file.is_none() {
             return Ok(None);
         }
         let (_, path) = self
@@ -343,10 +409,15 @@ impl CommandOutput {
         // Write before updating the preview so a disk error cannot silently lose output.
         // ponytail: synchronous 8 KiB writes avoid cancellation midway through a write;
         // move capture to a dedicated worker if slow temporary storage becomes a problem.
-        self.file
-            .as_mut()
-            .expect("capture file exists while reading")
-            .write_all(bytes)?;
+        let Some(file) = self.file.as_mut() else {
+            self.tail.extend(bytes);
+            if self.tail.len() > LIVE_BYTES_PER_STREAM {
+                self.tail.drain(..self.tail.len() - LIVE_BYTES_PER_STREAM);
+                self.truncated = true;
+            }
+            return Ok(());
+        };
+        file.write_all(bytes)?;
         const HALF_LIMIT: usize = 524_288;
         let head_count = bytes.len().min(HALF_LIMIT - self.head.len());
         self.head.extend_from_slice(&bytes[..head_count]);
@@ -396,9 +467,108 @@ pub(crate) fn report_live(stdout: &[u8], stderr: &[u8]) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use crate::agent::tools::{ExecCommandTool, Tool};
+    use crate::agent::tools::{ExecCommandTool, ExecJobTool, Tool};
     use serde_json::json;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn background_job_returns_before_exit_and_is_private_to_the_conversation() {
+        use super::CURRENT_EXEC_SCOPE;
+        let directory = tempfile::tempdir().unwrap();
+        let session = ("dialogue".to_owned(), uuid::Uuid::new_v4().to_string());
+        let started = tokio::time::timeout(
+            Duration::from_secs(3),
+            CURRENT_EXEC_SCOPE.scope(session.clone(), ExecCommandTool.execute(json!({
+                "cmd": "printf ready; while [ ! -f release ]; do sleep 0.02; done; printf done >&2; exit 7",
+                "workdir": directory.path(), "timeout_ms": 10_000, "background": true,
+            }))),
+        ).await.unwrap().unwrap().output;
+        let id = started["job_id"].as_str().unwrap();
+        let status = json!({"job_id":id,"action":"status"});
+        assert!(
+            CURRENT_EXEC_SCOPE
+                .scope(
+                    (session.0.clone(), "other generation".into()),
+                    ExecJobTool.execute(status.clone())
+                )
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let output = CURRENT_EXEC_SCOPE
+                    .scope(session.clone(), ExecJobTool.execute(status.clone()))
+                    .await
+                    .unwrap()
+                    .output;
+                if output["stdout"] == "ready" {
+                    assert_eq!(output["status"], "running");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            super::HOST_JOBS
+                .snapshot(&session.0, Some(&session.1))
+                .active,
+            1
+        );
+        assert_eq!(
+            super::HOST_JOBS
+                .snapshot(&session.0, Some("other generation"))
+                .active,
+            0
+        );
+        std::fs::write(directory.path().join("release"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while super::HOST_JOBS
+                .snapshot(&session.0, Some(&session.1))
+                .active
+                != 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let output = CURRENT_EXEC_SCOPE
+            .scope(
+                session,
+                ExecJobTool.execute(json!({"job_id":id,"action":"wait"})),
+            )
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(output["status"], "exited");
+        assert_eq!(output["exit_code"], 7);
+        assert_eq!(output["stderr"], "done");
+    }
+
+    #[tokio::test]
+    async fn background_job_stop_reaps_and_timeout_keeps_only_bounded_output() {
+        use super::CURRENT_EXEC_SCOPE;
+        let scope = ("test".into(), uuid::Uuid::new_v4().to_string());
+        CURRENT_EXEC_SCOPE.scope(scope, async {
+            let started = ExecCommandTool.execute(json!({"cmd":"sleep 60","background":true})).await.unwrap().output;
+            let id = &started["job_id"];
+            assert!(ExecCommandTool.execute(json!({"cmd":"exit 0","job_id":id,"action":"stop"})).await.is_err());
+            let stopped = ExecJobTool.execute(json!({"job_id":id,"action":"stop"})).await.unwrap().output;
+            assert_eq!(stopped["status"], "stopped");
+            assert_eq!(stopped["timed_out"], false);
+
+            let started = ExecCommandTool.execute(json!({"cmd":"head -c 8192 /dev/zero | tr '\\000' x; printf end; sleep 60","background":true,"timeout_ms":600})).await.unwrap().output;
+            let result = ExecJobTool.execute(json!({"job_id":started["job_id"],"action":"wait"})).await.unwrap().output;
+            assert_eq!(result["status"], "timed_out");
+            assert_eq!(result["stdout_truncated"], true);
+            assert!(result["stdout_path"].is_null());
+            let stdout = result["stdout"].as_str().unwrap();
+            assert!(stdout.ends_with("end"));
+            assert!(stdout.len() < 2200);
+        }).await;
+    }
 
     #[tokio::test]
     async fn executes_in_workdir_and_returns_output_and_exit_code() {
@@ -501,7 +671,7 @@ mod tests {
     #[test]
     fn removes_unpublished_capture_files_on_drop() {
         for size in [10, 1_500_000] {
-            let mut output = super::CommandOutput::new().unwrap();
+            let mut output = super::CommandOutput::new(false).unwrap();
             let path = output.file.as_ref().unwrap().path().to_owned();
             output.push(&vec![0xff; size]).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), vec![0xff; size]);

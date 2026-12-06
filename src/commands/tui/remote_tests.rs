@@ -483,6 +483,37 @@ fn remote_tool_display_uses_short_name_and_device_without_internal_ids() {
 }
 
 #[test]
+fn remote_background_shell_shows_device_status_and_expandable_output() {
+    let mut view = snapshot();
+    let part = &mut view.messages[1]["parts"][0];
+    part["toolName"] = json!("local__exec__opaque");
+    part["origin"] = json!({"label":"macbook-pro","project_root":"/project","tool_id":"exec_job","environment":{"generation":"27a00aff-d9da-43ee-874d-1174f180c23c"}});
+    part["input"] = json!({"job_id":"abc","action":"wait"});
+    part["output"] = json!({"job_id":"abc","status":"exited","exit_code":0,"stdout":"one\ntwo\nthree\nfour\nfive\nsix","stdout_truncated":true});
+    let mut app = App::default();
+    remote::project(&mut app, &view).unwrap();
+    let row = app
+        .messages
+        .iter()
+        .find(|row| matches!(row.role, AppMessageRole::Tool(_)))
+        .unwrap();
+    assert!(
+        row.content.starts_with(
+            "exec_job · macbook-pro — done\n$ wait · job_id: abc\n│ Job: exit 0\n│ one"
+        )
+    );
+    assert!(!row.content.contains("│ six"));
+    app.tools_expanded = true;
+    let expanded = app.display_messages();
+    let row = expanded
+        .iter()
+        .find(|row| matches!(row.role, AppMessageRole::Tool(_)))
+        .unwrap();
+    assert!(row.content.contains("│ six\n│ Output truncated"));
+    assert!(!row.content.contains("\"job_id\""));
+}
+
+#[test]
 fn remote_tool_projection_uses_the_same_header_and_argument_rows() {
     let mut view = snapshot();
     let part = &mut view.messages[1]["parts"][0];

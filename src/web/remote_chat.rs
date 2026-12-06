@@ -9,6 +9,10 @@ pub(super) fn routes(state: WebState) -> Router<WebState> {
         .route("/api/remote/chat/sessions", get(sessions))
         .route("/api/remote/chat/sessions/{id}", get(snapshot))
         .route(
+            "/api/remote/chat/sessions/{id}/background-jobs",
+            get(background_jobs).post(stop_background_job),
+        )
+        .route(
             "/api/remote/chat/sessions/{id}/next-wakeup",
             get(next_wakeup),
         )
@@ -141,6 +145,40 @@ async fn next_wakeup(
         return Err(error(StatusCode::NOT_FOUND, "Conversation not found"));
     }
     Ok(Json(chat.wakeups.next_wakeup(id).await.map_err(internal)?))
+}
+
+async fn background_jobs(
+    Extension(state): Extension<WebState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::agent::tools::exec_jobs::JobSnapshot>, Response> {
+    let chat = state.chat().map_err(IntoResponse::into_response)?;
+    let session = chat.session(&id).await?;
+    if session.webhook_instruction.is_some() {
+        return Err(error(StatusCode::NOT_FOUND, "Conversation not found"));
+    }
+    Ok(Json(crate::agent::tools::exec_jobs::HOST_JOBS.snapshot(
+        session.id().as_str(),
+        Some(session.generation()),
+    )))
+}
+
+async fn stop_background_job(
+    Extension(state): Extension<WebState>,
+    Path(id): Path<String>,
+    Json(job_id): Json<uuid::Uuid>,
+) -> Result<Json<bool>, Response> {
+    let chat = state.chat().map_err(IntoResponse::into_response)?;
+    let session = chat.session(&id).await?;
+    if session.webhook_instruction.is_some() {
+        return Err(error(StatusCode::NOT_FOUND, "Conversation not found"));
+    }
+    Ok(Json(
+        crate::agent::tools::exec_jobs::HOST_JOBS.request_stop(
+            session.id().as_str(),
+            Some(session.generation()),
+            job_id,
+        ),
+    ))
 }
 
 async fn command(

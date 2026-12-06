@@ -100,12 +100,19 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
                             result.content.output["status"].clone(),
                         )
                         .is_ok();
+                    let job_outcome = part["toolName"].as_str().is_some_and(|name| {
+                        matches!(name, "exec_job" | "exec_command") || name.starts_with("local__exec__")
+                    }) && matches!(part["input"]["action"].as_str(), Some("status" | "wait" | "stop"))
+                        && part["input"]["job_id"].is_string()
+                        && result.content.output["job_id"] == part["input"]["job_id"]
+                        && result.content.output["status"].is_string();
                     if result
                         .content
                         .output
                         .get("error")
                         .is_some_and(|value| !value.is_null())
                         && !child_outcome
+                        && !job_outcome
                     {
                         part["state"] = json!("output-error");
                         part["errorText"] = json!(result.content.output.to_string());

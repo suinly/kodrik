@@ -59,6 +59,43 @@ use terminal::Tui;
 
 type LiveToolImages = Arc<Mutex<HashMap<String, Vec<crate::agent::Image>>>>;
 
+fn is_stop_job(input: &str) -> bool {
+    input.split_whitespace().next() == Some("/stop-job")
+}
+
+fn stop_job_id(input: &str) -> Option<uuid::Uuid> {
+    let mut args = input.split_whitespace().skip(1);
+    let id = uuid::Uuid::parse_str(args.next()?).ok()?;
+    args.next().is_none().then_some(id)
+}
+
+fn job_stop_notice(app: &mut App, result: anyhow::Result<Option<bool>>) {
+    let message = match result {
+        Ok(Some(true)) => app.language.pick(
+            "Background stop requested",
+            "Запрошена остановка фоновой задачи",
+        ),
+        Ok(Some(false)) => app.language.pick(
+            "No active background job with that ID",
+            "Нет активной фоновой задачи с таким ID",
+        ),
+        Ok(None) => app
+            .language
+            .pick("Usage: /stop-job JOB_ID", "Использование: /stop-job JOB_ID"),
+        Err(error) => {
+            app.set_copy_notice(format!(
+                "{}: {error:#}",
+                app.language.pick(
+                    "Could not confirm stop request",
+                    "Не удалось подтвердить запрос на остановку"
+                )
+            ));
+            return;
+        }
+    };
+    app.set_copy_notice(message.into());
+}
+
 pub async fn run(config: &Config, slot: Option<NonZeroU64>) -> anyhow::Result<()> {
     let language_path = crate::config::data_dir()?.join("tui-language");
     let language = load_language(&language_path, Language::from_environment())?;
@@ -263,6 +300,7 @@ async fn run_session_inner(
                 app.messages.clear();
                 app.history_images.clear();
                 app.full_tools.clear();
+                app.job_rows.clear();
                 app.live_tools.clear();
                 app.shown_approvals.clear();
                 app.pending_tools.clear();
@@ -442,6 +480,14 @@ async fn run_session_inner(
                                 continue;
                             }
                             if models::handle_command(&mut app, &runner, &session_id, &input).await {
+                                redraw = true;
+                                continue;
+                            }
+                            if is_stop_job(&input) {
+                                let result = stop_job_id(&input).map(|id| {
+                                    app.session.as_ref().is_some_and(|session| crate::agent::tools::exec_jobs::HOST_JOBS.request_stop(session.as_str(), Some(&app.session_generation), id))
+                                });
+                                job_stop_notice(&mut app, Ok(result));
                                 redraw = true;
                                 continue;
                             }
@@ -663,6 +709,11 @@ async fn run_session_inner(
                 }
             }
             _ = tick.tick() => {
+                let jobs = app.session.as_ref().map_or_else(Default::default, |session| {
+                    crate::agent::tools::exec_jobs::HOST_JOBS.snapshot(session.as_str(), Some(&app.session_generation))
+                });
+                redraw |= std::mem::replace(&mut app.background_jobs, jobs.active) != jobs.active;
+                redraw |= app.merge_job_updates(jobs.updates);
                 redraw |= app.view.tick(&mut app.scroll);
                 redraw |= app.expire_copy_notice(std::time::Instant::now());
                 if app.sessions_loading || matches!(app.status, Status::Recovering | Status::Working | Status::Stopping) {
@@ -1197,7 +1248,13 @@ async fn select_message_version(
 }
 
 fn restore_history(app: &mut App, session: &Session) {
+    if app.session.as_ref() != Some(session.id()) || app.session_generation != session.generation()
+    {
+        app.background_jobs = 0;
+        app.job_updates.clear();
+    }
     app.session = Some(session.id().clone());
+    app.session_generation = session.generation().to_owned();
     app.plan = None;
     app.plan_completed = false;
     for message in session.messages() {
@@ -1269,8 +1326,14 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     };
     restore_history(&mut saved, session);
     let source_changed = app.session != saved.session;
+    app.session_generation = saved.session_generation;
+    if source_changed {
+        app.job_updates.clear();
+    }
+    let jobs_changed = app.merge_job_updates(saved.job_updates);
     if !source_changed
         && app.full_tools == saved.full_tools
+        && app.job_rows == saved.job_rows
         && app.pending_tools == saved.pending_tools
         && app.live_tools.is_empty()
         && transcript::same_images(&app.history_images, &saved.history_images)
@@ -1284,7 +1347,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
             .zip(&saved.messages)
             .all(|(a, b)| a.role == b.role && a.content == b.content)
     {
-        return false;
+        return jobs_changed;
     }
     let selected_turn = app
         .navigation
@@ -1300,6 +1363,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
         app.cancel_message_navigation();
     }
     if source_changed {
+        app.background_jobs = 0;
         app.waiting_messages.clear();
         app.clear_queue_drafts();
         app.stats_report = None;
@@ -1309,6 +1373,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     app.messages = saved.messages;
     app.history_images = saved.history_images;
     app.full_tools = saved.full_tools;
+    app.job_rows = saved.job_rows;
     app.live_tools.clear();
     if source_changed {
         app.tools_expanded = false;
@@ -1525,6 +1590,9 @@ fn project_progress(
         } => {
             app.cancel_message_navigation();
             app.session = Some(session_id);
+            app.session_generation.clear();
+            app.background_jobs = 0;
+            app.job_updates.clear();
             app.versions.clear();
             app.compacting = false;
             app.compaction_progress = None;
@@ -1541,6 +1609,7 @@ fn project_progress(
                 .unwrap_or(app.messages.len());
             app.messages = app.messages.split_off(boundary);
             transcript::keep_suffix(&mut app.full_tools, boundary);
+            transcript::keep_suffix(&mut app.job_rows, boundary);
             transcript::keep_suffix(&mut app.history_images, boundary);
             app.tools_expanded = false;
             app.context_tokens = None;
@@ -1647,21 +1716,64 @@ fn project_progress(
                 .map(|message| tool_call_name(&message.content))
                 .unwrap_or_default();
             let waiting = tool == "wait_agent";
-            let command_result = (tool == "exec_command" || tool.is_empty())
+            let shell = tool == "exec_command";
+            let unknown = tool.is_empty();
+            let patch = tool == "apply_patch";
+            let job = (shell || tool == "exec_job")
+                .then(|| output["job_id"].as_str().zip(output["status"].as_str()))
+                .flatten();
+            let launch = shell
+                && app.messages.get(full_index).is_some_and(|row| {
+                    row.content.lines().next().is_some_and(|header| {
+                        header.rsplit_once(" — ").is_some_and(|(header, _)| {
+                            header.ends_with(app.language.pick(" — background", " — в фоне"))
+                        })
+                    })
+                });
+            if let Some((id, status)) = job
+                && let Ok(id) = uuid::Uuid::parse_str(id)
+            {
+                if launch && matches!(status, "running" | "stopping") {
+                    app.job_rows.insert(full_index, id);
+                } else if !launch && status != "running" {
+                    app.merge_job_updates([(id, output.clone())]);
+                }
+            }
+            let job_snapshot = job.is_some() && !launch;
+            let command_result = (shell || unknown)
                 .then(|| output.get("exit_code"))
                 .flatten()
                 .filter(|_| !failed);
-            let files = (tool == "apply_patch" && !failed)
+            let files = (patch && !failed)
                 .then(|| output["changed_files"].as_array())
                 .flatten();
             let full = app.full_tools.entry(full_index).or_default();
-            let result = if command_result.is_some() {
+            let result = if command_result.is_some() || job.is_some() {
                 String::new()
             } else {
                 transcript::result_payload(&output, failed)
             };
             let preview = || transcript::result_preview(&result, app.language);
-            let (failed, status, mut details) = if failed {
+            let (failed, status, mut details) = if let Some((id, _)) = job {
+                let (state, label) = job_display(&output, app.language);
+                let mut details = String::new();
+                if !full.ends_with(&format!(" · job_id: {}", short(id, 80))) {
+                    let row = format!("│ job_id: {}", short(id, 80));
+                    append_tool_details(full, &row);
+                    details = row;
+                }
+                if job_snapshot {
+                    let snapshot = format!("│ {}: {label}", app.language.pick("Job", "Задача"));
+                    append_tool_details(full, &snapshot);
+                    append_tool_details(&mut details, &snapshot);
+                }
+                append_tool_details(&mut details, &preview_job_output(&output, app.language));
+                if job_snapshot {
+                    (false, app.language.pick("done", "готово").into(), details)
+                } else {
+                    (failed || state == ToolState::Failed, label, details)
+                }
+            } else if failed {
                 (
                     true,
                     app.language.pick("failed", "ошибка").into(),
@@ -1702,12 +1814,17 @@ fn project_progress(
             };
             let state = if failed {
                 ToolState::Failed
-            } else if waiting && output["status"] == "running" {
+            } else if (waiting && output["status"] == "running")
+                || (launch
+                    && job.is_some_and(|(_, status)| matches!(status, "running" | "stopping")))
+            {
                 ToolState::Running
             } else {
                 ToolState::Success
             };
-            let expanded = if command_result.is_some() {
+            let expanded = if job.is_some() {
+                expanded_job_output(&output, app.language)
+            } else if command_result.is_some() {
                 expanded_command_output(&output, app.language)
             } else if files.is_some() {
                 let mut extra = output;
@@ -1762,6 +1879,44 @@ fn project_progress(
         }
     }
     false
+}
+
+fn job_display(output: &serde_json::Value, language: Language) -> (ToolState, String) {
+    let status = output["status"].as_str().unwrap_or_default();
+    let active = matches!(status, "running" | "stopping");
+    let code = output["exit_code"].as_i64();
+    let label = match status {
+        "running" => language.pick("running", "выполняется").into(),
+        "stopping" => language.pick("stopping", "останавливается").into(),
+        "stopped" => language.pick("stopped", "остановлен").into(),
+        "timed_out" => language.pick("timed out", "время ожидания истекло").into(),
+        "exited" if let Some(code) = code => {
+            format!("{} {code}", language.pick("exit", "код выхода"))
+        }
+        _ => language.pick("failed", "ошибка").into(),
+    };
+    let state = if active {
+        ToolState::Running
+    } else if status == "stopped" || (status == "exited" && code == Some(0)) {
+        ToolState::Success
+    } else {
+        ToolState::Failed
+    };
+    (state, label)
+}
+
+fn preview_job_output(output: &serde_json::Value, language: Language) -> String {
+    output["error"].as_str().map_or_else(
+        || command_output(output, language),
+        |error| transcript::result_preview(error, language),
+    )
+}
+
+fn expanded_job_output(output: &serde_json::Value, language: Language) -> String {
+    output["error"].as_str().map_or_else(
+        || expanded_command_output(output, language),
+        transcript::expanded_result,
+    )
 }
 
 fn tool_call_name(content: &str) -> &str {
@@ -1825,9 +1980,21 @@ fn tool_call_display(name: &str, args: &serde_json::Value, language: Language) -
     if shell && let Some(ms) = args["timeout_ms"].as_u64() {
         header.push_str(&format!(" — {}", duration(ms)));
     }
+    if shell && args["background"] == true {
+        header.push_str(language.pick(" — background", " — в фоне"));
+    }
     header.push_str(language.pick(" — running", " — выполняется"));
 
-    let full = if shell && let Some(cmd) = args["cmd"].as_str() {
+    let full = if (shell || tool == "exec_job")
+        && args["cmd"].is_null()
+        && let (Some(action @ ("status" | "wait" | "stop")), Some(id)) =
+            (args["action"].as_str(), args["job_id"].as_str())
+    {
+        let line = format!("$ {action} · job_id: {}", short(id, 80));
+        header.push('\n');
+        header.push_str(&line);
+        line
+    } else if shell && let Some(cmd) = args["cmd"].as_str() {
         let mut chars = cmd.trim().chars();
         let preview: String = chars.by_ref().take(120).collect();
         header.push_str(&format!(
@@ -1838,9 +2005,10 @@ fn tool_call_display(name: &str, args: &serde_json::Value, language: Language) -
         let mut full = format!("$ {cmd}");
         // The recognized options are already in the header; retain any other supplied options.
         if let Some(mut extra) = args.as_object().cloned() {
-            for key in ["cmd", "workdir", "timeout_ms"] {
+            for key in ["cmd", "workdir", "timeout_ms", "background"] {
                 extra.remove(key);
             }
+            extra.retain(|_, value| !value.is_null());
             if !extra.is_empty() {
                 append_tool_details(&mut full, &transcript::payload(&Value::Object(extra)));
             }
@@ -2006,7 +2174,11 @@ fn patch_summary(
 }
 
 fn selected_command_stream(output: &serde_json::Value) -> Option<(&'static str, &str)> {
-    let streams = if output["exit_code"].as_i64() == Some(0) && output["timed_out"] != true {
+    let streams = if output["exit_code"].as_i64() == Some(0) && output["timed_out"] != true
+        || matches!(
+            output["status"].as_str(),
+            Some("running" | "stopping" | "stopped")
+        ) {
         ["stdout", "stderr"]
     } else {
         ["stderr", "stdout"]
@@ -3102,6 +3274,117 @@ mod tests {
             app.messages[0].role,
             AppMessageRole::Tool(ToolState::Failed)
         ));
+    }
+
+    #[test]
+    fn background_status_row_keeps_completed_check_and_original_snapshot() {
+        use serde_json::json;
+        let id = uuid::Uuid::new_v4();
+        let mut app = App::default();
+        show_progress(
+            &mut app,
+            AgentEvent::ToolStarted {
+                call_id: "status".into(),
+                name: "exec_job".into(),
+                arguments: json!({"action":"status","job_id":id}),
+            },
+        );
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "status".into(),
+                failed: false,
+                output: json!({"job_id":id,"status":"running","stdout":"started"}),
+            },
+        );
+        assert!(app.display_messages()[0].content.contains(" — done"));
+        app.merge_job_updates([(
+            id,
+            json!({"status":"exited","exit_code":0,"stdout":"started\nfinished"}),
+        )]);
+        for expanded in [false, true] {
+            app.tools_expanded = expanded;
+            let rows = app.display_messages();
+            assert_eq!(rows.len(), 1);
+            assert!(matches!(
+                rows[0].role,
+                AppMessageRole::Tool(ToolState::Success)
+            ));
+            assert!(
+                rows[0]
+                    .content
+                    .starts_with("exec_job — done\n$ status · job_id:")
+            );
+            assert_eq!(rows[0].content.matches("│ started").count(), 1);
+            assert!(rows[0].content.contains("│ Job: running"));
+            assert!(!rows[0].content.contains("│ finished"));
+        }
+    }
+
+    #[test]
+    fn background_launch_row_displays_completion_without_another_tool_call() {
+        use serde_json::json;
+        let id = uuid::Uuid::new_v4();
+        let mut app = App::default();
+        show_progress(
+            &mut app,
+            AgentEvent::ToolStarted {
+                call_id: "launch".into(),
+                name: "exec_command".into(),
+                arguments: json!({"cmd":"cargo test","background":true}),
+            },
+        );
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "launch".into(),
+                failed: false,
+                output: json!({"job_id":id,"status":"running"}),
+            },
+        );
+        assert!(
+            app.display_messages()[0]
+                .content
+                .contains("background — running")
+        );
+        app.job_updates.insert(
+            id,
+            json!({"status":"exited","exit_code":7,"stderr":"one\ntwo\nthree\nfour\nfive\nsix"}),
+        );
+        let rows = app.display_messages();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]
+                .content
+                .starts_with("exec_command — background — exit 7\n$ cargo test")
+        );
+        assert!(matches!(
+            rows[0].role,
+            AppMessageRole::Tool(ToolState::Failed)
+        ));
+        assert!(!rows[0].content.contains("│ six"));
+        app.tools_expanded = true;
+        assert!(app.display_messages()[0].content.contains("│ six"));
+    }
+
+    #[test]
+    fn background_shell_uses_command_rows_and_job_status_instead_of_json() {
+        let mut app = App::default();
+        for (index, (input, output, header, body, state)) in [
+            (serde_json::json!({"cmd":"cargo test","background":true,"job_id":null,"action":null}), serde_json::json!({"job_id":"abc","status":"running"}), "exec_command — background — running", "$ cargo test\n│ job_id: abc", ToolState::Running),
+            (serde_json::json!({"job_id":"abc","action":"status"}), serde_json::json!({"job_id":"abc","status":"running","stdout":"test output","stderr":""}), "exec_command — done", "$ status · job_id: abc\n│ Job: running\n│ test output", ToolState::Success),
+            (serde_json::json!({"job_id":"abc","action":"stop"}), serde_json::json!({"job_id":"abc","status":"stopped","exit_code":null}), "exec_command — done", "$ stop · job_id: abc\n│ Job: stopped", ToolState::Success),
+            (serde_json::json!({"job_id":"abc","action":"wait"}), serde_json::json!({"job_id":"abc","status":"exited","exit_code":2,"stderr":"shell error"}), "exec_command — done", "$ wait · job_id: abc\n│ Job: exit 2\n│ shell error", ToolState::Success),
+            (serde_json::json!({"job_id":"abc","action":"wait"}), serde_json::json!({"job_id":"abc","status":"failed","error":"worker error"}), "exec_command — done", "$ wait · job_id: abc\n│ Job: failed\n│ worker error", ToolState::Success),
+            (serde_json::json!({"job_id":"abc","action":"wait"}), serde_json::json!({"job_id":"abc","status":"timed_out","exit_code":null,"timed_out":true}), "exec_command — done", "$ wait · job_id: abc\n│ Job: timed out", ToolState::Success),
+        ].into_iter().enumerate() {
+            let call_id = index.to_string();
+            show_progress(&mut app, AgentEvent::ToolStarted { call_id:call_id.clone(), name:"exec_command".into(), arguments:input });
+            show_progress(&mut app, AgentEvent::ToolFinished { call_id, failed:output["error"].is_string(), output });
+            assert_eq!(app.messages[index].content, format!("{header}\n{body}"));
+            assert!(matches!(&app.messages[index].role, AppMessageRole::Tool(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)));
+            assert!(!app.full_tools[&index].contains('"'));
+        }
     }
 
     #[test]

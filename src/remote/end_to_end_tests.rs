@@ -102,8 +102,10 @@ impl LlmProvider for Model {
             let tool = local_tools
                 .iter()
                 .find(|tool| {
-                    tool.audit_target()
-                        .is_some_and(|target| target.tool_kind == kind)
+                    (kind != ToolKind::Exec || tool.parameters()["properties"]["cmd"].is_object())
+                        && tool
+                            .audit_target()
+                            .is_some_and(|target| target.tool_kind == kind)
                 })
                 .ok_or_else(|| anyhow::anyhow!("missing local {id}"))?;
             Ok((

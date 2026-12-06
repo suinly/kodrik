@@ -319,6 +319,17 @@ project. Choosing a working directory is not an OS security boundary.
 
 ## Disconnect, sleep and uncertain outcomes
 
+Native `exec_command` on the device also supports `background: true`. Use
+`exec_job` on the same device with the returned `job_id` and `action: status`,
+`wait` or `stop`. Its result is a snapshot, not updated after the call returns. A job spans turns but belongs to the current conversation
+and device lease; detach or lost lease stops it. A launch receipt confirms the
+launch, not successful completion of the command. Do not retry an uncertain
+launch without checking its receipt and effects.
+The agent status line shows the current conversation's active jobs on the
+server and attached device next to the elapsed time. The original command row
+updates automatically. To stop a job directly from the TUI, enter
+`/stop-job JOB_ID` using the ID on that row.
+
 The environment uses heartbeats every **5 seconds** and a **15-second lease**.
 Disconnect, lease expiry or detected suspend/resume stops admission and initiates
 cleanup. Normal exit, SIGTERM and explicit detach do the same. A child supervisor

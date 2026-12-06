@@ -26,9 +26,9 @@ use crate::{
         system_one::SystemOne,
         tools::{
             ApplyPatchTool, CompanionTool, ContextReadTool, DatasetsTool, EncyclopediaTool,
-            ExecCommandTool, MemoryTool, PublishPageTool, SessionSearchTool, TelegramReplyTool,
-            TelegramResultsTool, ToolRegistry, UpdatePlanTool, ViewImageTool, WakeupTool,
-            WebReadTool, WebSearchTool,
+            ExecCommandTool, ExecJobTool, MemoryTool, PublishPageTool, SessionSearchTool,
+            TelegramReplyTool, TelegramResultsTool, ToolRegistry, UpdatePlanTool, ViewImageTool,
+            WakeupTool, WebReadTool, WebSearchTool,
         },
     },
     config::{Config, ProviderConfig, ResolvedModel, data_dir},
@@ -357,6 +357,7 @@ pub(crate) async fn build_app_with_access(
     } else {
         tools = tools
             .register(Arc::new(ExecCommandTool))
+            .register(Arc::new(ExecJobTool))
             .register(Arc::new(ViewImageTool))
             .register(Arc::new(ApplyPatchTool));
         if let Some(settings) = crate::web::Settings::from_config(&config.web)? {

@@ -1405,7 +1405,12 @@ impl Agent {
                                                                 }),
                                                             super::tools::browser_context::CURRENT_SESSION.scope(
                                                                 session.id().as_str().to_owned(),
-                                                                super::tools::browser_context::CURRENT_BROWSER_CLIENT.scope(browser_client_id.clone(), registry.execute(&call.name, call.arguments.clone())),
+                                                                super::tools::browser_context::CURRENT_BROWSER_CLIENT.scope(browser_client_id.clone(),
+                                                                    super::tools::exec_jobs::CURRENT_EXEC_SCOPE.scope(
+                                                                        (session.id().as_str().to_owned(), session.generation().to_owned()),
+                                                                        registry.execute(&call.name, call.arguments.clone()),
+                                                                    ),
+                                                                ),
                                                             ),
                                                         ),
                                                     ),
@@ -1439,12 +1444,17 @@ impl Agent {
 
                         let shell_failed = call.name == "exec_command"
                             && !failed
-                            && (output.output["timed_out"] == true
-                                || output.output["exit_code"].as_i64() != Some(0));
+                            && if output.output["job_id"].is_string() {
+                                output.output["status"] == "failed"
+                            } else {
+                                output.output["timed_out"] == true
+                                    || output.output["exit_code"].as_i64() != Some(0)
+                            };
                         let details = if call.name == "exec_command" && !failed {
                             serde_json::json!({
                                 "exit_code": output.output["exit_code"].as_i64(),
                                 "timed_out": output.output["timed_out"].as_bool(),
+                                "job_status": output.output["status"].as_str(),
                                 "stdout_bytes": output.output["stdout"].as_str().map(str::len),
                                 "stderr_bytes": output.output["stderr"].as_str().map(str::len),
                             })

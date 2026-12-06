@@ -374,7 +374,8 @@ The agent chooses tools from your request; these names are not slash commands.
 | `stop_agent` | Cancel a child and its queued inputs while retaining its history |
 | `telegram_reply` | Send media, polls, locations or posts to the active Telegram chat, or to the owner's private Telegram chat from other interfaces |
 | `telegram_results` | Read saved poll results in the active Telegram chat or the configured owner's private chat; unavailable in guest mode |
-| `exec_command` | Run commands in Bashkit for isolated chats; native shell for CLI/TUI and the owner's private chat |
+| `exec_command` | Run commands in Bashkit for isolated chats; native shell (including managed background jobs) for CLI/TUI and the owner's private chat |
+| `exec_job` | Check, wait for or stop a native background job on the same execution target |
 | `apply_patch` | Edit files |
 | `publish_page` | Publish or update a public/private web page; available to the owner across interfaces when web is enabled |
 | `ui_components` | Discover available Nuxt UI tags and inspect a component's package API and MDC adapter rules |

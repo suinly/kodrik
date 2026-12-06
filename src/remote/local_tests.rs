@@ -72,6 +72,113 @@ async fn shell_external_workdir_and_missing_directory_return_receipts() {
     env.close().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn background_job_receipt_is_not_replayed_and_lease_close_stops_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = LocalEnvironment::open(&config(dir.path(), true), dir.path())
+        .await
+        .unwrap();
+    let mut call = invocation(
+        "exec_command",
+        json!({
+            "cmd":"echo $$ > group; printf x >> launches; sleep 60", "background":true, "timeout_ms":60_000,
+        }),
+    );
+    env.attach(
+        Uuid::new_v4(),
+        call.environment.clone(),
+        call.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let first = env.execute(call.clone()).await.unwrap();
+    let id = first.result.unwrap().output["job_id"].clone();
+    assert!(id.is_string());
+    assert_eq!(env.background_jobs(&call.session_id).active, 1);
+    assert_eq!(env.background_jobs(&SessionId::new("other")).active, 0);
+    let duplicate = env.execute(call.clone()).await.unwrap();
+    assert_eq!(duplicate.result.unwrap().output["job_id"], id);
+    assert_eq!(env.background_jobs(&call.session_id).active, 1);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !dir.path().join("launches").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    call.call_id = "status".into();
+    call.tool_id = "exec_job".into();
+    call.arguments = json!({"job_id":id,"action":"status"});
+    assert_eq!(
+        env.execute(call.clone())
+            .await
+            .unwrap()
+            .result
+            .unwrap()
+            .output["status"],
+        "running"
+    );
+    env.close().await.unwrap();
+    assert_eq!(env.background_jobs(&call.session_id).active, 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("launches")).unwrap(),
+        "x"
+    );
+    let pid: i32 = std::fs::read_to_string(dir.path().join("group"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(-pid, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+    assert!(env.execute(call).await.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_job_can_be_stopped_from_its_own_device_dialogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = LocalEnvironment::open(&config(dir.path(), true), dir.path())
+        .await
+        .unwrap();
+    let call = invocation("exec_command", json!({"cmd":"sleep 30", "background":true}));
+    env.attach(
+        Uuid::new_v4(),
+        call.environment.clone(),
+        call.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let output = env
+        .execute(call.clone())
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+        .output;
+    let id = serde_json::from_value(output["job_id"].clone()).unwrap();
+    assert!(!env.stop_background_job(&SessionId::new("other"), id));
+    assert!(env.stop_background_job(&call.session_id, id));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let jobs = env.background_jobs(&call.session_id);
+            if jobs.active == 0 {
+                assert_eq!(jobs.updates[&id]["status"], "stopped");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!env.stop_background_job(&call.session_id, id));
+    env.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn selected_text_artifact_requires_scoped_invocation_and_current_generation() {
     let dir = tempfile::tempdir().unwrap();

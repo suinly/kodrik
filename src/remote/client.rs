@@ -543,6 +543,30 @@ impl ChatClient {
             .await
     }
 
+    pub(crate) async fn background_jobs(
+        &self,
+        session: &SessionId,
+    ) -> anyhow::Result<crate::agent::tools::exec_jobs::JobSnapshot> {
+        self.json(
+            self.http
+                .get(self.url(Some(session), Some("background-jobs"))?),
+        )
+        .await
+    }
+
+    pub(crate) async fn stop_background_job(
+        &self,
+        session: &SessionId,
+        id: uuid::Uuid,
+    ) -> anyhow::Result<bool> {
+        self.json(
+            self.http
+                .post(self.url(Some(session), Some("background-jobs"))?)
+                .json(&id),
+        )
+        .await
+    }
+
     pub(crate) async fn sessions(&self) -> anyhow::Result<serde_json::Value> {
         self.json(self.http.get(self.url(None, None)?)).await
     }

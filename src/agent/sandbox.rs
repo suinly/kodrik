@@ -13,7 +13,7 @@ use serde_json::json;
 use super::{
     Image,
     tools::{
-        ApplyPatchTool, ExecCommandTool, Tool, ToolOutput, ViewImageTool,
+        ApplyPatchTool, Tool, ToolOutput, ViewImageTool,
         apply_patch::{self, ApplyPatchArgs, Operation},
         exec_command::ExecCommandArgs,
         view_image::ViewImageArgs,
@@ -443,7 +443,7 @@ impl Tool for SandboxTool {
     }
     fn parameters(&self) -> serde_json::Value {
         let mut schema = match self.name {
-            "exec_command" => ExecCommandTool.parameters(),
+            "exec_command" => super::tools::exec_command::foreground_parameters(),
             "apply_patch" => ApplyPatchTool.parameters(),
             "view_image" => ViewImageTool.parameters(),
             _ => unreachable!(),

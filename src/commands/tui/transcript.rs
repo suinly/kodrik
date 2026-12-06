@@ -139,8 +139,26 @@ fn preview_lines<'a>(
 impl App {
     pub fn remove_full_tool(&mut self, index: usize) {
         remove_row(&mut self.full_tools, index);
+        remove_row(&mut self.job_rows, index);
         remove_row(&mut self.live_tools, index);
         remove_row(&mut self.history_images, index);
+    }
+
+    pub(super) fn merge_job_updates(
+        &mut self,
+        updates: impl IntoIterator<Item = (uuid::Uuid, serde_json::Value)>,
+    ) -> bool {
+        let mut changed = false;
+        for (id, output) in updates {
+            if self.job_updates.get(&id).is_some_and(|old| {
+                old == &output || (old["status"] != "stopping" && output["status"] == "stopping")
+            }) {
+                continue;
+            }
+            self.job_updates.insert(id, output);
+            changed = true;
+        }
+        changed
     }
 
     pub fn tool_details_key(&mut self, key: KeyEvent) -> bool {
@@ -192,6 +210,26 @@ impl App {
                         message.content.push('\n');
                         message.content.push_str(expand_hint(self.language));
                     }
+                }
+                if let Some(output) = self
+                    .job_rows
+                    .get(&index)
+                    .and_then(|id| self.job_updates.get(id))
+                {
+                    let (state, label) = super::job_display(output, self.language);
+                    message.role = super::AppMessageRole::Tool(state);
+                    let end = message.content.find('\n').unwrap_or(message.content.len());
+                    if let Some((header, _)) = message.content[..end].rsplit_once(" — ") {
+                        message
+                            .content
+                            .replace_range(header.len()..end, &format!(" — {label}"));
+                    }
+                    let details = if self.tools_expanded {
+                        super::expanded_job_output(output, self.language)
+                    } else {
+                        super::preview_job_output(output, self.language)
+                    };
+                    super::append_tool_details(&mut message.content, &details);
                 }
                 if let Some(output) = self.live_tools.get(&index) {
                     for (stream, text) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {

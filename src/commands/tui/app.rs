@@ -22,6 +22,10 @@ pub struct App {
     pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
     pub(super) wakeup_countdown: Option<String>,
+    pub(super) background_jobs: usize,
+    pub(super) job_updates: HashMap<uuid::Uuid, serde_json::Value>,
+    pub(super) job_rows: HashMap<usize, uuid::Uuid>,
+    pub(super) session_generation: String,
     pub(super) stats_report: Option<String>,
     pub compacting: bool,
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
@@ -407,6 +411,13 @@ impl App {
                 self.language.pick(
                     "Choose tool mode: /audit [allow-all|review|ask|read-only|status] [SESSION_ID]",
                     "Выбор режима: /audit [allow-all|review|ask|read-only|status] [SESSION_ID]",
+                ),
+            ),
+            (
+                "/stop-job",
+                self.language.pick(
+                    "Stop a background command: /stop-job JOB_ID",
+                    "Остановить фоновую команду: /stop-job JOB_ID",
                 ),
             ),
             (
@@ -944,7 +955,8 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Tab
                 if (!matches!(self.status, Status::Recovering | Status::Stopping)
-                    || super::approvals::is_command(&self.input))
+                    || super::approvals::is_command(&self.input)
+                    || super::is_stop_job(&self.input))
                     && (!self.input.trim().is_empty() || !self.input_images.is_empty()) =>
             {
                 if !self.input_images.is_empty()
@@ -959,6 +971,7 @@ impl App {
                                 | "/attach"
                                 | "/detach"
                                 | "/skills"
+                                | "/stop-job"
                                 | "/older"
                                 | "/retry"
                         )
@@ -1014,6 +1027,7 @@ impl App {
                         Some("/language" | "/models" | "/model")
                     )
                     || super::approvals::is_command(command)
+                    || super::is_stop_job(command)
                 {
                     return Some(command.to_owned());
                 }
@@ -1720,7 +1734,7 @@ mod tests {
     fn sessions_command_and_picker_navigation() {
         let mut app = App::default();
         app.insert_input("/");
-        assert_eq!(app.command_suggestions().len(), 10);
+        assert_eq!(app.command_suggestions().len(), 11);
         key(&mut app, KeyCode::Down);
         assert_eq!(app.command_suggestion().unwrap().0, "/sessions");
         key(&mut app, KeyCode::Up);
@@ -1736,6 +1750,7 @@ mod tests {
             vec![
                 ("/sessions", "Select a session"),
                 ("/stats", "Show session token usage"),
+                ("/stop-job", "Stop a background command: /stop-job JOB_ID"),
                 ("/skills", "Select local skills")
             ]
         );
@@ -1767,6 +1782,22 @@ mod tests {
         assert_eq!(app.session_index, 0);
         key(&mut app, KeyCode::Esc);
         assert!(app.sessions.is_none());
+    }
+
+    #[test]
+    fn stop_job_is_a_tui_command_not_a_queued_message() {
+        let mut app = App {
+            status: Status::Working,
+            ..Default::default()
+        };
+        let input = format!("/stop-job {}", uuid::Uuid::new_v4());
+        app.insert_input(&input);
+        assert_eq!(
+            key(&mut app, KeyCode::Enter).as_deref(),
+            Some(input.as_str())
+        );
+        assert!(app.waiting_messages.is_empty());
+        assert!(matches!(app.status, Status::Working));
     }
 
     #[test]

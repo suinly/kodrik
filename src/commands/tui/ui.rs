@@ -615,12 +615,21 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             .is_some_and(|(tokens, threshold)| {
                 threshold > 0 && tokens >= threshold - threshold / 10
             });
+    let background = if app.background_jobs == 0 {
+        String::new()
+    } else {
+        format!(
+            " · {}: {}",
+            language.pick("Background", "В фоне"),
+            app.background_jobs
+        )
+    };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::raw(format!(" {animation_frame} {state}")),
             Span::styled(
                 format!(
-                    "{versions}{elapsed}{}{}{}{}",
+                    "{versions}{elapsed}{background}{}{}{}{}",
                     if app.can_show_recall_hint() {
                         language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
                     } else {
@@ -1589,6 +1598,44 @@ mod tests {
             .collect::<String>();
         assert!(row.contains(" · cx/gpt-6.2-sol · kodrik"), "{row}");
         assert!(!row.contains("connected"), "{row}");
+    }
+
+    #[test]
+    fn agent_status_shows_live_background_count_next_to_elapsed_time() {
+        let mut app = App {
+            language: crate::i18n::Language::Ru,
+            model: "provider/model".into(),
+            status: Status::Done,
+            task_started_at: Some(chrono::DateTime::UNIX_EPOCH),
+            task_finished_at: Some(chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(5)),
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for count in [2, 1, 0] {
+            app.background_jobs = count;
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let row = (0..80)
+                .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
+                .collect::<String>();
+            assert!(row.contains("provider/model"), "{row}");
+            assert!(!row.contains("В фоне"), "{row}");
+            let status = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(80)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .find(|row| row.contains("Готово · 0:05"))
+                .unwrap();
+            if count > 0 {
+                assert!(
+                    status.contains(&format!("0:05 · В фоне: {count}")),
+                    "{status}"
+                );
+            } else {
+                assert!(!status.contains("В фоне"), "{status}");
+            }
+        }
     }
 
     #[test]

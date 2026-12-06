@@ -432,6 +432,7 @@ struct Remote {
     previews: Option<PreviewLoader>,
     snapshot: RemoteChatSnapshot,
     uncertain: Option<ChatCommand>,
+    detached_jobs: crate::agent::tools::exec_jobs::JobSnapshot,
     root: PathBuf,
 }
 impl Remote {
@@ -623,6 +624,7 @@ impl Remote {
         self.binding_failed = false;
         if let Some(binding) = self.binding.as_mut() {
             let result = binding.close().await;
+            self.detached_jobs = binding.environment.background_jobs(&binding.session);
             self.binding.take();
             result?;
         }
@@ -639,6 +641,7 @@ impl Remote {
         self.observer.take();
         self.epoch += 1;
         self.session = id;
+        self.detached_jobs = Default::default();
         self.projection = Projection::default();
         self.snapshot = snapshot;
         self.uncertain = None;
@@ -756,6 +759,26 @@ impl Remote {
             .unwrap_or(local))
     }
     async fn input(&mut self, app: &mut App, input: String, follow_up: bool) -> anyhow::Result<()> {
+        if app.navigation.editing.is_none() && is_stop_job(&input) {
+            let result = match stop_job_id(&input) {
+                None => Ok(None),
+                Some(id)
+                    if self.binding.as_ref().is_some_and(|binding| {
+                        binding.session == self.session
+                            && binding.environment.stop_background_job(&self.session, id)
+                    }) =>
+                {
+                    Ok(Some(true))
+                }
+                Some(id) => self
+                    .chat
+                    .stop_background_job(&self.session, id)
+                    .await
+                    .map(Some),
+            };
+            job_stop_notice(app, result);
+            return Ok(());
+        }
         if app.navigation.editing.is_some()
             && self.pending.is_none()
             && !(self.uncertain.is_some() && input.trim() == "/retry")
@@ -1100,6 +1123,7 @@ pub(crate) async fn run_with(
         previews: None,
         snapshot,
         uncertain: None,
+        detached_jobs: Default::default(),
 
         root: std::env::current_dir()?.canonicalize()?,
     };
@@ -1141,6 +1165,7 @@ async fn event_loop(
     wakeup_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut wakeup_requests = JoinSet::new();
     let mut next_wakeup = None;
+    let mut server_jobs = None;
     let mut copies = JoinSet::new();
     let mut deferred = std::collections::VecDeque::new();
     let shutdown = crate::commands::shutdown_signal();
@@ -1192,6 +1217,19 @@ async fn event_loop(
             }
         });
         remote.connection_status(app);
+        let device_jobs = remote
+            .binding
+            .as_ref()
+            .filter(|binding| binding.session == remote.session && !binding.task.is_finished())
+            .map_or_else(Default::default, |binding| {
+                binding.environment.background_jobs(&remote.session)
+            });
+        app.background_jobs = server_jobs
+            .filter(|(epoch, _)| *epoch == remote.epoch && remote.server_connected)
+            .map_or(0, |(_, count)| count)
+            + device_jobs.active;
+        app.merge_job_updates(device_jobs.updates);
+        app.merge_job_updates(std::mem::take(&mut remote.detached_jobs.updates));
         app.update_wakeup(
             next_wakeup
                 .filter(|(epoch, _)| *epoch == remote.epoch)
@@ -1244,11 +1282,18 @@ async fn event_loop(
                 let chat = remote.chat.clone();
                 let session = remote.session.clone();
                 let epoch = remote.epoch;
-                wakeup_requests.spawn(async move { (epoch, chat.next_wakeup(&session).await) });
+                wakeup_requests.spawn(async move {
+                    let (wakeup, jobs) = tokio::join!(chat.next_wakeup(&session), chat.background_jobs(&session));
+                    (epoch, wakeup, jobs)
+                });
             },
             Some(result)=wakeup_requests.join_next(), if !wakeup_requests.is_empty()=>{
-                if let Ok((epoch, result)) = result && epoch == remote.epoch {
-                    next_wakeup = result.ok().flatten().map(|due| (epoch, due));
+                if let Ok((epoch, wakeup, jobs)) = result && epoch == remote.epoch {
+                    next_wakeup = wakeup.ok().flatten().map(|due| (epoch, due));
+                    server_jobs = jobs.ok().map(|jobs| {
+                        app.merge_job_updates(jobs.updates);
+                        (epoch, jobs.active)
+                    });
                 }
             },
             result=async {match remote.reconnect.as_mut() {
@@ -1607,6 +1652,7 @@ mod binding_tests {
                 previews: None,
                 snapshot,
                 uncertain: None,
+                detached_jobs: Default::default(),
 
                 root: directory.path().into(),
             };

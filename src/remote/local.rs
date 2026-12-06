@@ -2,7 +2,8 @@ use super::{config::RemoteConfig, protocol::*, supervisor::Supervisor};
 use crate::agent::{
     session::SessionId,
     tools::exec_command::{LIVE_OUTPUT, LiveCapture, execute_until},
-    tools::{ApplyPatchTool, ExecCommandTool, Tool, ToolOutput, ViewImageTool},
+    tools::exec_jobs::{ExecJobs, is_job_call, is_job_control},
+    tools::{ApplyPatchTool, ExecCommandTool, ExecJobTool, Tool, ToolOutput, ViewImageTool},
 };
 #[cfg(windows)]
 use crate::platform::OpenOptions;
@@ -72,6 +73,7 @@ pub(crate) struct LocalEnvironment {
     manifest: EnvironmentManifest,
     tools: HashMap<String, Arc<dyn Tool>>,
     supervisor: Arc<Supervisor>,
+    exec_jobs: ExecJobs,
     state: Mutex<State>,
     closed: AtomicBool,
     finished: Notify,
@@ -212,6 +214,7 @@ impl LocalEnvironment {
         tools.insert("view_image".into(), Arc::new(ViewImageTool));
         if config.allow_shell {
             tools.insert("exec_command".into(), Arc::new(ExecCommandTool));
+            tools.insert("exec_job".into(), Arc::new(ExecJobTool));
         }
         for (name, server) in &config.mcp {
             match crate::agent::tools::mcp::connect_scoped(
@@ -241,7 +244,7 @@ impl LocalEnvironment {
             .map(|(name, tool)| ToolDescriptor {
                 id: name.clone(),
                 kind: match name.as_str() {
-                    "exec_command" => ToolKind::Exec,
+                    "exec_command" | "exec_job" => ToolKind::Exec,
                     "apply_patch" => ToolKind::Patch,
                     "view_image" => ToolKind::Image,
                     _ => ToolKind::Mcp,
@@ -310,6 +313,7 @@ impl LocalEnvironment {
             manifest,
             tools,
             supervisor: Arc::new(Supervisor::spawn()?),
+            exec_jobs: ExecJobs::default(),
             state: Mutex::new(State {
                 binding: None,
                 active: HashMap::new(),
@@ -323,6 +327,17 @@ impl LocalEnvironment {
 
     pub(crate) fn manifest(&self) -> anyhow::Result<EnvironmentManifest> {
         Ok(self.manifest.clone())
+    }
+
+    pub(crate) fn background_jobs(
+        &self,
+        session: &SessionId,
+    ) -> crate::agent::tools::exec_jobs::JobSnapshot {
+        self.exec_jobs.snapshot(session.as_str(), None)
+    }
+
+    pub(crate) fn stop_background_job(&self, session: &SessionId, id: uuid::Uuid) -> bool {
+        self.exec_jobs.request_stop(session.as_str(), None, id)
     }
 
     pub(crate) fn set_directory_requests(&self, sender: mpsc::Sender<DirectoryRequest>) {
@@ -363,7 +378,10 @@ impl LocalEnvironment {
         call: Invocation,
         capture: Option<LiveCapture>,
     ) -> anyhow::Result<OperationReceipt> {
-        if matches!(call.tool_id.as_str(), "apply_patch" | "exec_command") {
+        if matches!(
+            call.tool_id.as_str(),
+            "apply_patch" | "exec_command" | "exec_job"
+        ) {
             // The admitted operation owns cleanup even if its transport task is dropped.
             // Task locals do not cross spawn: pass the capture to this job explicitly.
             let environment = self.clone();
@@ -520,6 +538,22 @@ impl LocalEnvironment {
                 self.execute_patch(arguments, &mut cancel, timeout).await,
                 false,
             )
+        } else if call.tool_id == "exec_job"
+            || (call.tool_id == "exec_command" && is_job_call(&arguments))
+        {
+            let scope = (
+                call.session_id.as_str().to_owned(),
+                call.environment.generation.to_string(),
+            );
+            tokio::select! {
+                biased;
+                _ = cancel.wait_for(|stop| *stop) => (Ok(json!({"interrupted":true}).into()), true),
+                _ = tokio::time::sleep(timeout) => (Ok(json!({"interrupted":true}).into()), true),
+                result = async {
+                    if call.tool_id == "exec_job" { self.exec_jobs.manage(scope, arguments).await }
+                    else { self.exec_jobs.execute(scope, arguments, Some(self.supervisor.clone())).await }
+                } => (result, false),
+            }
         } else if call.tool_id == "exec_command" {
             let mut stopped = false;
             let stop = async {
@@ -715,7 +749,9 @@ impl LocalEnvironment {
         );
         let mut args = call.arguments.clone();
         ensure!(args.is_object(), "Tool arguments must be an object");
-        if matches!(call.tool_id.as_str(), "exec_command" | "apply_patch") {
+        if call.tool_id == "apply_patch"
+            || (call.tool_id == "exec_command" && !is_job_control(&args))
+        {
             let path = args
                 .get("workdir")
                 .and_then(Value::as_str)
@@ -833,6 +869,7 @@ impl LocalEnvironment {
 
     pub(crate) fn stop_admission(&self) -> anyhow::Result<()> {
         self.closed.store(true, Ordering::SeqCst);
+        self.exec_jobs.close();
         for connection in self
             .connections
             .lock()
@@ -870,6 +907,7 @@ impl LocalEnvironment {
             }
             finished.await;
         }
+        self.exec_jobs.wait_closed().await;
         let supervisor = self.supervisor.clone();
         tokio::task::spawn_blocking(move || supervisor.stop_all()).await??;
         Ok(())

@@ -695,8 +695,10 @@ impl crate::agent::llm::LlmProvider for ProxyModel {
         let name = tools
             .iter()
             .find(|tool| {
-                tool.audit_target()
-                    .is_some_and(|target| target.tool_kind == ToolKind::Exec)
+                tool.parameters()["properties"]["cmd"].is_object()
+                    && tool
+                        .audit_target()
+                        .is_some_and(|target| target.tool_kind == ToolKind::Exec)
             })
             .expect("no scoped proxy")
             .name();

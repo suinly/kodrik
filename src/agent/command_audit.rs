@@ -106,10 +106,16 @@ impl std::str::FromStr for CommandAuditMode {
 pub(super) fn normalize(call: &mut ToolCall, isolated: bool) -> anyhow::Result<()> {
     let workdir = match call.name.as_str() {
         "exec_command" => {
-            serde_json::from_value::<super::tools::exec_command::ExecCommandArgs>(
-                call.arguments.clone(),
-            )?
-            .workdir
+            if super::tools::exec_jobs::is_job_control(&call.arguments) {
+                return Ok(());
+            }
+            let mut args = call.arguments.clone();
+            if let Some(fields) = args.as_object_mut() {
+                for key in ["background", "job_id", "action"] {
+                    fields.remove(key);
+                }
+            }
+            serde_json::from_value::<super::tools::exec_command::ExecCommandArgs>(args)?.workdir
         }
         "apply_patch" => {
             serde_json::from_value::<super::tools::apply_patch::ApplyPatchArgs>(
@@ -725,6 +731,13 @@ fn known_verdict(
     let target = tool.and_then(|tool| tool.audit_target());
     let kind = target.as_ref().map(|target| target.tool_kind);
     let read_only = mode == CommandAuditMode::ReadOnly;
+    if read_only
+        && (call.name == "exec_job"
+            || ((call.name == "exec_command" || kind == Some(ToolKind::Exec))
+                && super::tools::exec_jobs::is_job_call(&call.arguments)))
+    {
+        return Some("read_only_blocked");
+    }
     if tool.is_some()
         && target.is_none()
         && matches!(

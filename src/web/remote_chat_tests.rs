@@ -2190,6 +2190,14 @@ async fn native_http_requires_bearer_rechecks_revocation_and_keeps_prefix() {
         ("api/chat/sessions".into(), 401),
         ("api/remote/chat/sessions/companion:private".into(), 404),
         (
+            format!("api/remote/chat/sessions/{}/background-jobs", id.as_str()),
+            200,
+        ),
+        (
+            "api/remote/chat/sessions/companion:private/background-jobs".into(),
+            404,
+        ),
+        (
             "api/remote/chat/sessions/companion:private/next-wakeup".into(),
             404,
         ),
@@ -2233,6 +2241,38 @@ async fn native_http_requires_bearer_rechecks_revocation_and_keeps_prefix() {
         .await
         .unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!(due));
+    let path = format!(
+        "/kodrik/api/remote/chat/sessions/{}/background-jobs",
+        id.as_str()
+    );
+    for (authenticated, expected) in [(false, 401), (true, 200)] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("Content-Type", "application/json");
+        if authenticated {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                request
+                    .body(Body::from(json!(uuid::Uuid::new_v4()).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if authenticated {
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!(false)
+            );
+        }
+    }
     state
         .auth
         .revoke_device(device_id, &Identity::Owner)

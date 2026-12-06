@@ -191,6 +191,12 @@ impl EnvironmentScope {
                 call.arguments.is_object(),
                 "Local tool arguments must be an object"
             );
+            if descriptor.id == "exec_job"
+                || (descriptor.kind == ToolKind::Exec
+                    && crate::agent::tools::exec_jobs::is_job_control(&call.arguments))
+            {
+                return Ok(());
+            }
             // The audit records both the project root and these exact arguments.
             // Only the device can resolve an explicit workdir using its native path rules.
             match call.arguments.get("workdir") {
