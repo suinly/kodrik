@@ -16,6 +16,9 @@ pub(crate) enum RunPhase {
         call_id: String,
         replay: ReplayPolicy,
     },
+    AwaitingAnswer {
+        question: Box<super::tools::ask_user::PendingQuestion>,
+    },
     Parked {
         reason: String,
     },
@@ -35,6 +38,7 @@ impl RunPhase {
                 format!("tool:{call_id}")
             }
             Self::NeedModel => "model".into(),
+            Self::AwaitingAnswer { .. } => "awaiting_answer".into(),
             Self::Parked { .. } => "parked".into(),
             Self::EnvironmentPaused { .. } => "environment_paused".into(),
             Self::Completed => "completed".into(),
@@ -99,6 +103,10 @@ pub(crate) struct RunRecord {
     pub submission_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub web_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_recipient: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_environment: Option<crate::remote::protocol::EnvironmentKey>,
     #[serde(default)]
     pub routing_from: Option<String>,
     #[serde(default)]
@@ -184,6 +192,8 @@ impl Checkpoint {
                 pending_calls: vec![],
                 submission_ids: vec![],
                 web_chat: false,
+                question_recipient: None,
+                question_environment: None,
                 routing_from: None,
                 isolated: None,
                 command_audit: false,
@@ -213,7 +223,10 @@ impl Checkpoint {
         session: &Session,
         limit: u32,
     ) -> anyhow::Result<bool> {
-        if matches!(self.record.phase, RunPhase::Parked { .. }) {
+        if matches!(
+            self.record.phase,
+            RunPhase::Parked { .. } | RunPhase::AwaitingAnswer { .. }
+        ) {
             return Ok(false);
         }
         anyhow::ensure!(!self.record.phase.terminal(), "Cannot recover terminal run");
@@ -271,8 +284,11 @@ impl Checkpoint {
         self.record.history_len = Some(session.messages().len());
         self.record.finished_at = phase.terminal().then(chrono::Utc::now);
         self.record.phase = phase;
-        self.record.attempt_active =
-            !self.record.phase.terminal() && !matches!(self.record.phase, RunPhase::Parked { .. });
+        self.record.attempt_active = !self.record.phase.terminal()
+            && !matches!(
+                self.record.phase,
+                RunPhase::Parked { .. } | RunPhase::AwaitingAnswer { .. }
+            );
         let result = self.persist(session, tool).await;
         if result
             .as_ref()

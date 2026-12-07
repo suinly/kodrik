@@ -618,7 +618,7 @@ impl SqliteSessionStore {
     ) -> anyhow::Result<Option<SubmissionRecord>> {
         let conversation = conversation.as_str().to_owned();
         self.with_connection(move|db|{
-            let blocked:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM inbox_controls WHERE conversation_id=?1)",[&conversation],|r|r.get(0))?;
+            let blocked:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM inbox_controls WHERE conversation_id=?1) OR EXISTS(SELECT 1 FROM runs WHERE conversation_id=?1 AND terminal=0 AND json_type(payload,'$.phase.AwaitingAnswer') IS NOT NULL)",[&conversation],|r|r.get(0))?;
             if blocked {return Ok(None);}
             let id:Option<String>=db.query_row("SELECT id FROM submissions WHERE conversation_id=?1 AND status='Queued' AND json_extract(payload,'$.request.control')=0 ORDER BY sequence LIMIT 1",[conversation],|r|r.get(0)).optional()?;
             id.map(|id|read_record(db,&id).map(Option::unwrap)).transpose()

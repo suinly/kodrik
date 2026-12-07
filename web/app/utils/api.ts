@@ -109,6 +109,8 @@ export type Snapshot = {
   messages: ChatMessage[]; busy: boolean; cancel_requested: boolean;
   subagents?: Subagent[];
   command_approvals?: CommandApproval[];
+  pending_question?: { id: string; prompt: string; options: string[] } | null;
+  async_questions?: { id: string; prompt: string; options: string[] }[];
   command_audit_mode?: CommandAuditMode;
   command_audit_changes?: CommandAuditChange[];
   phase: string | { Failed?: { reason: string }; Parked?: { reason: string }; EnvironmentPaused?: { reason: string } } | null;

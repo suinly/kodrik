@@ -1,5 +1,10 @@
 // Russian source phrases are stable keys; document content never goes through this catalog.
 export const en = {
+  "Вопрос {0} из {1}": "Question {0} of {1}",
+  "Предыдущий вопрос": "Previous question",
+  "Следующий вопрос": "Next question",
+  "Свой вариант": "Your own answer",
+  "Ответить": "Answer",
   "Настройки подключения": "Connection settings",
   "Закрыть настройки": "Close settings",
   "Ваш Кодрик": "Your Kodrik",

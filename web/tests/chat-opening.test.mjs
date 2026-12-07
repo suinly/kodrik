@@ -266,3 +266,26 @@ test('model pickers share pending and recent catalogs across remounts, without c
   await expect(triggers).toHaveAttribute('title','Auto · beta');
   assert.equal(calls,3);
 });
+
+test('nonblocking questions stay available while busy and submit the selected question', async t => {
+  const {page,mount} = await conversation(t);
+  let current = {...snapshot('Working'), busy:true, async_questions:[
+    {id:'first', prompt:'First question?', options:['A','B']},
+    {id:'second', prompt:'Second question?', options:['North','South']},
+  ]};
+  const calls = [];
+  await page.route('**/sessions/one/events', route=>route.fulfill({status:404}));
+  await page.route('**/sessions/one/run', route=>route.fulfill({json:current}));
+  await page.route('**/sessions/one/questions/*', route=>{
+    calls.push([route.request().url().split('/').at(-1),route.request().postDataJSON()]);
+    current = {...current, revision:2, async_questions:current.async_questions.slice(0,1)};
+    return route.fulfill({status:202});
+  });
+  await mount();
+  await expect(page.getByText('First question?',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Next question'}).click();
+  await expect(page.getByText('Question 2 of 2',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'South',exact:true}).click();
+  await expect(page.getByText('First question?',{exact:true})).toBeVisible();
+  assert.deepEqual(calls,[['second',{kind:'choice',index:1}]]);
+});

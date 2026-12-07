@@ -110,7 +110,7 @@ impl DirectoryPrompt {
         if labels
             .iter()
             .any(|label| label.chars().count() + 2 > usize::from(inner.width))
-            || path_rows + help_rows + labels.len() > usize::from(inner.height)
+            || path_rows + help_rows + 1 + labels.len() > usize::from(inner.height)
         {
             frame.render_widget(
                 Paragraph::new(language.pick(
@@ -123,7 +123,7 @@ impl DirectoryPrompt {
             return false;
         }
         let rows = Layout::vertical([
-            Constraint::Length(path_rows as u16),
+            Constraint::Length(path_rows as u16 + 1),
             Constraint::Length(help_rows as u16),
             Constraint::Min(3),
         ])

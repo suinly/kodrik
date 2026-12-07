@@ -296,6 +296,10 @@ impl Chat {
                                 )
                                 .await
                             {
+                                if error.is::<crate::agent::tools::ask_user::Waiting>() {
+                                    drain_queue = false;
+                                    return Ok(());
+                                }
                                 failed_input = Some(request);
                                 return Err(error);
                             }
@@ -417,6 +421,7 @@ impl Chat {
         snapshot["busy"] = json!(view.busy);
         snapshot["blocked_reason"] = json!(view.blocked_reason);
         snapshot["queued"] = json!(view.queued);
+        snapshot["async_questions"] = json!(view.web_questions);
         let plan = crate::agent::tools::TaskPlan::from_history(view.session.messages())
             .filter(|plan| view.queued.is_empty() || !plan.is_completed());
         snapshot["plan"] = json!(plan);
@@ -621,6 +626,10 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
         .route("/api/chat/sessions/{id}/select", post(management::select))
         .route("/api/chat/sessions/{id}/pin", post(management::pin))
         .route("/api/chat/sessions/{id}/stop", post(stop))
+        .route(
+            "/api/chat/sessions/{id}/questions/{question}",
+            post(answer_question),
+        )
         .route(
             "/api/chat/sessions/{id}/forms/{call}/{action}",
             get(forms::read)
@@ -874,6 +883,95 @@ async fn read(
         "updated_at":session.last_message_at(),
         "messages":history(session), "busy":view.busy, "blocked_reason":view.blocked_reason}),
     ))
+}
+
+async fn answer_question(
+    Extension(state): Extension<WebState>,
+    Path((id, question_id)): Path<(String, uuid::Uuid)>,
+    Json(answer): Json<crate::agent::tools::ask_user::Answer>,
+) -> Result<StatusCode, Response> {
+    tokio::spawn(async move {
+        let chat = state.chat().map_err(IntoResponse::into_response)?;
+        chat.accept_question(id, question_id, "web", answer).await?;
+        Ok(StatusCode::ACCEPTED)
+    })
+    .await
+    .map_err(|e| internal(e.into()))?
+}
+
+impl Chat {
+    async fn accept_question(
+        &self,
+        id: String,
+        question_id: uuid::Uuid,
+        recipient: &str,
+        answer: crate::agent::tools::ask_user::Answer,
+    ) -> Result<(), Response> {
+        use crate::agent::run_state::RunPhase;
+        let session = self.session(&id).await?;
+        let conversation = web_conversation(&id);
+        let mut workers = self.runs.lock().await;
+        if self
+            .runner
+            .answer_async_question(
+                &conversation,
+                session.id(),
+                question_id,
+                recipient,
+                answer.clone(),
+            )
+            .await
+            .map_err(internal)?
+            .is_some()
+        {
+            if workers.insert(id) {
+                let worker = self.clone();
+                tokio::spawn(async move {
+                    worker.work(conversation, false).await;
+                });
+            }
+            return Ok(());
+        }
+        if workers.contains(&id) || workers.len() >= 4 {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "Answer cannot be accepted yet; try again",
+            ));
+        }
+        let view = self
+            .sessions
+            .conversation_view(&id)
+            .await
+            .map_err(internal)?;
+        let run = view
+            .run
+            .filter(|run| run.run.conversation_id == conversation.as_str())
+            .ok_or_else(|| error(StatusCode::CONFLICT, "Question no longer pending"))?;
+        let RunPhase::AwaitingAnswer { question } = &run.run.phase else {
+            return Err(error(StatusCode::CONFLICT, "Question no longer pending"));
+        };
+        if question.id != question_id || question.recipient != recipient {
+            return Err(error(StatusCode::CONFLICT, "Question no longer pending"));
+        }
+        question
+            .question
+            .resolve(answer.clone())
+            .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        if !self
+            .sessions
+            .answer_question(&run.run.id, session.id(), question_id, recipient, answer)
+            .await
+            .map_err(internal)?
+        {
+            return Err(error(StatusCode::CONFLICT, "Question no longer pending"));
+        }
+        workers.insert(id);
+        let worker = self.clone();
+        tokio::spawn(async move {
+            worker.work(conversation, true).await;
+        });
+        Ok(())
+    }
 }
 
 async fn stop(

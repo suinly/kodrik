@@ -15,6 +15,8 @@ impl TelegramInterface {
             self.language_callback(query, bot_username).await?;
             return Ok(None);
         }
+        let data = query.data.as_deref().unwrap_or_default();
+        let question = data.starts_with(TELEGRAM_QUESTION_CALLBACK);
         let message = query.regular_message();
         let chat = query.message.as_ref().map(|message| message.chat());
         let own_private = chat.is_some_and(|chat| {
@@ -30,33 +32,39 @@ impl TelegramInterface {
         } else {
             Language::from_locale(query.from.language_code.as_deref().unwrap_or("en"))
         };
-        let valid = own_private
-            && message.is_some_and(|message| {
-                message.from.as_ref().is_some_and(|bot| {
-                    bot.is_bot
-                        && bot
-                            .username
-                            .as_deref()
-                            .is_some_and(|name| name.eq_ignore_ascii_case(bot_username))
-                })
-            });
-        let data = query.data.as_deref().unwrap_or_default();
+        let group = question
+            && self.access_root.is_none()
+            && chat.is_some_and(|chat| chat.is_group() || chat.is_supergroup())
+            && !query.from.is_bot;
+        let valid = (own_private || group)
+            && message.is_some_and(|message| is_our_bot(message, bot_username));
         if !valid
-            || !(data.starts_with("cs:") || data.starts_with("wa:") || data.starts_with("ca:"))
+            || !(question
+                || data.starts_with("cs:")
+                || data.starts_with("wa:")
+                || data.starts_with("ca:"))
             || data.len() > 64
         {
             self.answer_callback(
                 &query.id.0,
-                language.pick(
-                    "This menu is unavailable. Open /sessions in a private chat with the bot.",
-                    "Меню недоступно. Откройте /sessions в личном чате с ботом.",
-                ),
+                if question {
+                    language.pick("This question is unavailable.", "Этот вопрос недоступен.")
+                } else {
+                    language.pick(
+                        "This menu is unavailable. Open /sessions in a private chat with the bot.",
+                        "Меню недоступно. Откройте /sessions в личном чате с ботом.",
+                    )
+                },
             )
             .await?;
             return Ok(None);
         }
         let message = message.unwrap();
         let mut incoming = IncomingMessage::new(self.id(), message.chat.id.to_string(), "");
+        if question {
+            incoming.is_group = group;
+            incoming.telegram_sender_id = Some(query.from.id.0);
+        }
         incoming.request_id = format!("{}:{}:callback:{}", self.id(), message.chat.id, query.id.0);
         incoming.callback = Some(Box::new(SessionCallback {
             id: query.id.0.clone(),

@@ -892,14 +892,14 @@ async fn terminal_remote_fixture() {
                     let offset=query["offset"].parse::<usize>().unwrap();
                     let limit=query["limit"].parse::<usize>().unwrap();
                     assert_eq!(query.get("directory").map(String::as_str), std::env::current_dir().unwrap().canonicalize().unwrap().to_str());
-                    assert_eq!(limit, 21);
+                    assert_eq!(limit, 20);
                     if case=="remote-sessions-slow" {
                         std::fs::write("sessions-request",b"1").unwrap();
                         while !std::path::Path::new("sessions-release").exists() {
                             tokio::time::sleep(Duration::from_millis(10)).await;
                         }
                     }
-                    if (case=="remote-sessions-retry" || case=="remote-sessions-pages-retry" && offset==21) && !std::path::Path::new("sessions-failed").exists() {
+                    if (case=="remote-sessions-retry" || case=="remote-sessions-pages-retry" && offset==20) && !std::path::Path::new("sessions-failed").exists() {
                         std::fs::write("sessions-failed",b"1").unwrap();
                         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
@@ -1278,13 +1278,13 @@ fn remote_sessions_paginates_near_end_and_selects_later_page() {
     terminal.wait_for(b"Stopped", 0);
     terminal.send(b"/sessions\r");
     terminal.wait_for(b"Paged conversation 0", 0);
-    assert!(!dir.path().join("sessions-page-21").exists());
-    for _ in 0..20 {
+    assert!(!dir.path().join("sessions-page-20").exists());
+    for _ in 0..19 {
         terminal.send(b"\x1b[B");
     }
-    terminal.wait_for(b"> Paged conversation 20", 0);
+    terminal.wait_for(b"> Paged conversation 19", 0);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !dir.path().join("sessions-page-21").exists() {
+    while !dir.path().join("sessions-page-20").exists() {
         assert!(
             std::time::Instant::now() < deadline,
             "next page not requested"
@@ -1293,9 +1293,9 @@ fn remote_sessions_paginates_near_end_and_selects_later_page() {
     }
     std::thread::sleep(Duration::from_millis(100));
     terminal.send(b"\x1b[B");
-    terminal.wait_for(b"Paged conversation 21", 0);
-    assert!(dir.path().join("sessions-page-21").exists());
-    for _ in 0..13 {
+    terminal.wait_for(b"Paged conversation 20", 0);
+    assert!(dir.path().join("sessions-page-20").exists());
+    for _ in 0..14 {
         terminal.send(b"\x1b[B");
     }
     terminal.wait_for(b"Paged conversation 34", 0);
@@ -1340,14 +1340,14 @@ fn remote_sessions_later_page_failure_keeps_rows_and_retries_same_offset() {
     terminal.wait_for(b"Stopped", 0);
     terminal.send(b"/sessions\r");
     terminal.wait_for(b"Paged conversation 0", 0);
-    for _ in 0..20 {
+    for _ in 0..19 {
         terminal.send(b"\x1b[B");
     }
     terminal.wait_for(b"Could not load sessions", 0);
-    terminal.wait_for(b"Paged conversation 20", 0);
+    terminal.wait_for(b"Paged conversation 19", 0);
     terminal.send(b"\x12");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !dir.path().join("sessions-page-21").exists() {
+    while !dir.path().join("sessions-page-20").exists() {
         assert!(
             std::time::Instant::now() < deadline,
             "failed page was not retried"
@@ -1355,7 +1355,7 @@ fn remote_sessions_later_page_failure_keeps_rows_and_retries_same_offset() {
         std::thread::sleep(Duration::from_millis(10));
     }
     terminal.send(b"\r");
-    terminal.wait_for(b"fixture-attached-session-20", 0);
+    terminal.wait_for(b"fixture-attached-session-19", 0);
     terminal.send(b"\x03");
     terminal.wait_for(b"remote-clean-exit", 0);
 }

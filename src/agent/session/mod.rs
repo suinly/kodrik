@@ -7,6 +7,7 @@ pub(crate) mod handoff;
 mod json;
 mod owner_migration;
 mod runtime;
+pub(crate) use runtime::{MAX_ASYNC_QUESTIONS, read_async_questions};
 mod sqlite;
 #[cfg(test)]
 pub(crate) use sqlite::VERSION;

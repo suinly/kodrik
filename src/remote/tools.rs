@@ -78,6 +78,10 @@ pub(crate) struct EnvironmentScope {
     descriptors: HashMap<String, ToolDescriptor>,
 }
 impl EnvironmentScope {
+    pub(crate) fn key(&self) -> &EnvironmentKey {
+        &self.key
+    }
+
     pub(crate) fn belongs_to(&self, session: &SessionId) -> bool {
         &self.session == session && self.lease.live()
     }

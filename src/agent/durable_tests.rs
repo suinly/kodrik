@@ -14,6 +14,275 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+#[tokio::test]
+async fn ask_user_pauses_interactive_run_and_resumes_original_history() {
+    let (_dir, runner, calls, _) = setup("ask_user").await;
+    let id = SessionId::new("cli:question-test");
+    let mut message = IncomingMessage::new(InterfaceId("cli".into()), "question-test", "hello");
+    message.interactive_cli = true;
+    let result = runner.run(id.clone(), message, None).await;
+    let store = runner.sqlite_store().unwrap();
+    let runs = store.unfinished_runs().await.unwrap();
+    assert_eq!(runs.len(), 1, "expected a waiting run, got {result:?}");
+    let run = &runs[0];
+    let super::run_state::RunPhase::AwaitingAnswer { question } = &run.phase else {
+        panic!("expected a question, got {:?}", run.phase);
+    };
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        store
+            .answer_question(
+                &run.id,
+                &SessionId::new(&run.session_id),
+                question.id,
+                "cli",
+                tools::ask_user::Answer::Text {
+                    text: "my target".into()
+                }
+            )
+            .await
+            .unwrap()
+    );
+    let report = runner
+        .recover(recovery::RecoveryTarget::Conversation(id))
+        .await
+        .unwrap();
+    assert_eq!(report.completed[0].1.content, "done");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn nonblocking_ask_user_completes_and_admits_one_late_answer() {
+    use tools::ask_user::Answer;
+    for (interface, recipient) in [("cli", "local_tui"), ("web", "remote_tui"), ("web", "web")] {
+        let (_dir, runner, calls, _) = setup("async_question").await;
+        let id = SessionId::new(format!("{interface}:async-question"));
+        let mut message = IncomingMessage::new(InterfaceId(interface.into()), id.as_str(), "hello");
+        message.from_tui = recipient != "web";
+        if interface == "cli" {
+            message.tui_directory = Some("/tmp".into());
+        }
+        assert_eq!(
+            runner.run(id.clone(), message, None).await.unwrap().content,
+            "done"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let store = runner.sqlite_store().unwrap();
+        assert!(store.unfinished_runs().await.unwrap().is_empty());
+        let session = runner.load_session(id.clone()).await.unwrap();
+        let question = store
+            .async_questions(&session, recipient)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        let answer = Answer::Choice { index: 1 };
+        assert!(
+            runner
+                .answer_async_question(
+                    &SessionId::new("wrong"),
+                    session.id(),
+                    question.id,
+                    recipient,
+                    answer.clone()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            runner
+                .answer_async_question(
+                    &id,
+                    session.id(),
+                    question.id,
+                    "wrong-recipient",
+                    answer.clone()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (a, b) = tokio::join!(
+            runner.answer_async_question(&id, session.id(), question.id, recipient, answer.clone()),
+            runner.answer_async_question(&id, session.id(), question.id, recipient, answer.clone())
+        );
+        assert_ne!(a.unwrap().is_some(), b.unwrap().is_some());
+        let next = runner.next_input(&id).await.unwrap().unwrap();
+        assert_eq!(next.request_id, question.id.to_string());
+        assert_eq!(
+            runner.run(id.clone(), next, None).await.unwrap().content,
+            "done"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(runner.next_input(&id).await.unwrap().is_none());
+        assert!(
+            store
+                .async_questions(&session, recipient)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn nonblocking_ask_user_steers_an_active_run() {
+    use tools::ask_user::Answer;
+    let (_dir, runner, calls, _) = setup("async_question_active").await;
+    let id = SessionId::new("web:async-active");
+    let message = IncomingMessage::new(InterfaceId("web".into()), "async-active", "hello");
+    let submit_answer = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let session = runner.load_session(id.clone()).await.unwrap();
+                let questions = runner
+                    .sqlite_store()
+                    .unwrap()
+                    .async_questions(&session, "web")
+                    .await
+                    .unwrap();
+                if let Some(question) = questions.first() {
+                    runner
+                        .answer_async_question(
+                            &id,
+                            session.id(),
+                            question.id,
+                            "web",
+                            Answer::Choice { index: 1 },
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    let (result, ()) = tokio::join!(runner.run(id.clone(), message, None), submit_answer);
+    assert_eq!(result.unwrap().content, "done");
+    assert!((2..=3).contains(&calls.load(Ordering::SeqCst)));
+    assert!(runner.next_input(&id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn ask_user_checkpoint_accepts_only_one_matching_answer() {
+    use super::{
+        run_state::{Checkpoint, RunPhase},
+        tools::ask_user::{Answer, PendingQuestion, Question},
+    };
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteSessionStore::open_async(dir.path().into())
+        .await
+        .unwrap();
+    let id = SessionId::new("test:question");
+    let mut session = session::Session::new(id.clone());
+    let mut cp = Checkpoint::new(&store, &id, &session);
+    let args = json!({"question":"Choose", "options":["Web","TUI"]});
+    let call = ToolCall {
+        name: "ask_user".into(),
+        call_id: "question-call".into(),
+        arguments: args.clone(),
+    };
+    session.push(Message::ToolCall(call.clone()));
+    cp.record.pending_calls.push(call);
+    let question = PendingQuestion {
+        telegram_message_id: None,
+        id: uuid::Uuid::new_v4(),
+        call_id: "question-call".into(),
+        generation: session.generation().to_owned(),
+        recipient: "test:recipient".into(),
+        question: Question::parse(args).unwrap(),
+    };
+    cp.save(
+        &session,
+        RunPhase::AwaitingAnswer {
+            question: Box::new(question.clone()),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let run_id = cp.record.id.clone();
+    assert!(!cp.prepare_recovery(&session, 3).await.unwrap());
+    assert!(matches!(cp.record.phase, RunPhase::AwaitingAnswer { .. }));
+    drop(cp);
+    let store = SqliteSessionStore::open_async(dir.path().into())
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .answer_question(
+                &run_id,
+                &id,
+                question.id,
+                "other",
+                Answer::Choice { index: 0 }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .answer_question(
+                &run_id,
+                &SessionId::new("test:other-dialogue"),
+                question.id,
+                "test:recipient",
+                Answer::Choice { index: 0 }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .answer_question(
+                &run_id,
+                &id,
+                uuid::Uuid::new_v4(),
+                "test:recipient",
+                Answer::Choice { index: 0 }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .answer_question(
+                &run_id,
+                &id,
+                question.id,
+                "test:recipient",
+                Answer::Choice { index: 1 }
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .answer_question(
+                &run_id,
+                &id,
+                question.id,
+                "test:recipient",
+                Answer::Choice { index: 0 }
+            )
+            .await
+            .unwrap()
+    );
+    let (run, history) = store.load_run(&run_id).await.unwrap().unwrap();
+    assert!(matches!(run.phase, RunPhase::NeedModel));
+    assert!(!run.attempt_active);
+    assert!(run.pending_calls.is_empty());
+    assert!(
+        matches!(history.messages(), [Message::ToolCall(_), Message::ToolResult(result)] if result.content.output == json!({"kind":"choice","index":1,"text":"TUI"}))
+    );
+}
+
 fn read(db: &PathBuf, table: &str) -> Vec<serde_json::Value> {
     let db = rusqlite::Connection::open(db).unwrap();
     let mut stmt = db.prepare(&format!("SELECT payload FROM {table}")).unwrap();
@@ -32,10 +301,62 @@ impl llm::LlmProvider for Model {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
-        _: &[&dyn Tool],
+        tools: &[&dyn Tool],
         _: Option<&mpsc::Sender<AgentEvent>>,
     ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.check.starts_with("async_question") {
+            match n {
+                0 => {
+                    return Ok((
+                        vec![Message::ToolCall(ToolCall {
+                            call_id: "async-1".into(),
+                            name: "ask_user".into(),
+                            arguments: serde_json::json!({"question":"Choose", "options":["Web","TUI"]}),
+                        })],
+                        None,
+                    ));
+                }
+                1 => {
+                    if self.check == "async_question_active"
+                        && !matches!(context.messages.last(), Some(Message::User(_)))
+                    {
+                        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                            while read(&self.db, "submissions").len() < 2 {
+                                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                            }
+                        })
+                        .await
+                        .unwrap();
+                    }
+                    assert!(
+                        matches!(context.messages.last(), Some(Message::ToolResult(r)) if r.content.output["status"] == "pending")
+                            || (self.check == "async_question_active"
+                                && matches!(context.messages.last(), Some(Message::User(m)) if m.content.contains(r#""text":"TUI""#)))
+                    );
+                }
+                2 => assert!(
+                    matches!(context.messages.last(), Some(Message::User(m)) if m.content.contains(r#""text":"TUI""#))
+                ),
+                _ => panic!("unexpected model call"),
+            }
+        }
+        if self.check == "ask_user" {
+            if n == 0 {
+                assert!(tools.iter().any(|tool| tool.name() == "ask_user"));
+                return Ok((
+                    vec![Message::ToolCall(ToolCall {
+                        call_id: "question-1".into(),
+                        name: "ask_user".into(),
+                        arguments: serde_json::json!({"question":"Choose", "options":["Web","TUI"]}),
+                    })],
+                    None,
+                ));
+            }
+            assert!(
+                matches!(context.messages.last(), Some(Message::ToolResult(r)) if r.content.output == serde_json::json!({"kind":"text","text":"my target"}))
+            );
+        }
         if self.check == "input" {
             let sessions = read(&self.db, "sessions");
             assert_eq!(sessions.len(), 1, "input must be committed before model");

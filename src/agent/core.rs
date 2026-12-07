@@ -383,6 +383,10 @@ impl Agent {
             !matches!(cp.record.phase, RunPhase::Parked { .. }),
             "Parked run requires explicit retry"
         );
+        anyhow::ensure!(
+            !matches!(cp.record.phase, RunPhase::AwaitingAnswer { .. }),
+            "Run requires an explicit answer"
+        );
         if let RunPhase::ExecutingTool { call_id, replay } = cp.record.phase.clone() {
             let execution = cp
                 .store
@@ -731,6 +735,17 @@ impl Agent {
                 Some(scope) => scope.tools(&self.tools)?,
                 None => self.tools.clone(),
             };
+            if let Some(expected) = checkpoint
+                .as_ref()
+                .and_then(|cp| cp.record.question_environment.as_ref())
+                && environment.as_ref().map(|scope| scope.key()) != Some(expected)
+            {
+                return Err(crate::remote::tools::EnvironmentUnavailable {
+                    key: expected.clone(),
+                    reason: "The device lease used before the question is no longer active".into(),
+                }
+                .into());
+            }
             let registry =
                 if let Some(allow) = session.child_policy.as_ref().and_then(|p| p.tools.as_ref()) {
                     registry.child_allowed(allow)
@@ -749,6 +764,22 @@ impl Agent {
                 registry
             } else {
                 registry.without(&["switch_session"])
+            };
+            let registry = if !source_wakeup
+                && session.webhook_instruction.is_none()
+                && checkpoint
+                    .as_ref()
+                    .is_some_and(|cp| cp.record.question_recipient.is_some())
+            {
+                registry.register(Arc::new(super::tools::ask_user::AskUserTool {
+                    nonblocking: super::tools::ask_user::nonblocking_recipient(
+                        checkpoint
+                            .as_ref()
+                            .and_then(|cp| cp.record.question_recipient.as_deref()),
+                    ),
+                }))
+            } else {
+                registry.without(&["ask_user"])
             };
             let tools = registry
                 .for_model(session.messages())?
@@ -960,7 +991,7 @@ impl Agent {
                             steering = async {
                                 if let Some(cp) = checkpoint.as_ref() {
                                     loop {
-                                        if !cp.store.steering(&cp.record).await?.is_empty() {
+                                        if cp.store.steering(&cp.record).await?.iter().any(|input| input.request.message.async_answer_generation.is_none()) {
                                             return Ok::<_, anyhow::Error>(());
                                         }
                                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1006,7 +1037,11 @@ impl Agent {
                 if generated.is_ok()
                     && !answer_started
                     && (if let Some(cp) = checkpoint.as_ref() {
-                        !cp.store.steering(&cp.record).await?.is_empty()
+                        cp.store
+                            .steering(&cp.record)
+                            .await?
+                            .iter()
+                            .any(|input| input.request.message.async_answer_generation.is_none())
                     } else {
                         false
                     } || incoming.as_ref().is_some_and(|rx| !rx.is_empty()))
@@ -1239,6 +1274,36 @@ impl Agent {
                         } else {
                             "unknown_tool"
                         };
+                        if name == "ask_user"
+                            && matches!(permission, Permission::Allowed)
+                            && let Ok(question) =
+                                super::tools::ask_user::Question::parse(call.arguments.clone())
+                            && let Some(cp) = checkpoint.as_deref_mut()
+                            && let Some(recipient) = cp.record.question_recipient.clone()
+                        {
+                            if !super::tools::ask_user::nonblocking_recipient(Some(&recipient)) {
+                                cp.record.question_environment =
+                                    environment.as_ref().map(|scope| scope.key().clone());
+                                cp.save(
+                                    session,
+                                    RunPhase::AwaitingAnswer {
+                                        question: Box::new(
+                                            super::tools::ask_user::PendingQuestion {
+                                                telegram_message_id: None,
+                                                id: uuid::Uuid::new_v4(),
+                                                call_id: call.call_id.clone(),
+                                                generation: session.generation().to_owned(),
+                                                recipient,
+                                                question,
+                                            },
+                                        ),
+                                    },
+                                    None,
+                                )
+                                .await?;
+                                return Err(super::tools::ask_user::Waiting.into());
+                            }
+                        }
                         let span = crate::audit::Span::start(
                             self.journal.as_ref(), &audit_context, "tool", Some(&call.call_id), name,
                             serde_json::json!({"arguments_bytes": serde_json::to_vec(&call.arguments)?.len()}),
@@ -1296,6 +1361,32 @@ impl Agent {
                                     Err(anyhow::anyhow!(
                                         "Tool call requires human confirmation, but this run has no approval controls. Ask the user to continue in a personal Web/Telegram chat or TUI. Do not execute, retry or work around this action."
                                     ))
+                                }
+                            }
+                            Permission::Allowed if name == "ask_user" => {
+                                match (
+                                    super::tools::ask_user::Question::parse(call.arguments.clone()),
+                                    checkpoint.as_deref(),
+                                ) {
+                                    (Ok(_), Some(cp))
+                                        if super::tools::ask_user::nonblocking_recipient(
+                                            cp.record.question_recipient.as_deref(),
+                                        ) =>
+                                    {
+                                        let recipient =
+                                            cp.record.question_recipient.as_deref().unwrap();
+                                        if cp.store.async_questions(session, recipient).await?.len()
+                                            >= super::session::MAX_ASYNC_QUESTIONS
+                                        {
+                                            Err(anyhow::anyhow!("Too many pending questions"))
+                                        } else {
+                                            Ok(serde_json::json!({"status":"pending","question_id":uuid::Uuid::new_v4()}).into())
+                                        }
+                                    }
+                                    (Err(error), _) => Err(error),
+                                    _ => Err(anyhow::anyhow!(
+                                        "ask_user is not available in this context"
+                                    )),
                                 }
                             }
                             Permission::Allowed

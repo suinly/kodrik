@@ -269,6 +269,10 @@ pub(crate) enum ChatCommand {
     RecallQueued {
         request_id: Uuid,
     },
+    AnswerQuestion {
+        question_id: Uuid,
+        answer: crate::agent::tools::ask_user::Answer,
+    },
     Stop,
     New,
     Select {

@@ -127,7 +127,13 @@ async fn owner_tools_only_advertise_session_switching_in_private_telegram() {
         );
     }
     app.agent_runner.run_once("hello").await.unwrap();
-    assert_eq!(rx.recv().await.unwrap(), expected, "one-shot CLI");
+    let mut cli_expected = expected.clone();
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+        cli_expected.push("ask_user".to_owned());
+        cli_expected.sort();
+    }
+    assert_eq!(rx.recv().await.unwrap(), cli_expected, "one-shot CLI");
     for interface in ["cli", "web", "webhook"] {
         let chat = if interface == "cli" {
             "main".into()
@@ -155,7 +161,12 @@ async fn owner_tools_only_advertise_session_switching_in_private_telegram() {
             )
             .await
             .unwrap();
-        assert_eq!(rx.recv().await.unwrap(), expected, "{interface}");
+        let mut interface_expected = expected.clone();
+        if interface == "web" {
+            interface_expected.push("ask_user".to_owned());
+            interface_expected.sort();
+        }
+        assert_eq!(rx.recv().await.unwrap(), interface_expected, "{interface}");
     }
     app.agent_runner.suspend();
     server.abort();

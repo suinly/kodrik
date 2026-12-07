@@ -480,7 +480,9 @@ impl Chat {
             "context_limit":self.runner.context_window_tokens(&view.session),
             "context_compaction_threshold":self.runner.context_compaction_threshold(),
             "compaction":view.run.as_ref().and_then(|r| r.compaction.as_ref()),
-            "phase":view.run.as_ref().map(|r| &r.run.phase),
+            "async_questions":view.remote_questions,
+            "phase":view.run.as_ref().map(|r| crate::agent::tools::ask_user::public_phase(&r.run.phase)),
+            "pending_question":view.run.as_ref().and_then(|r| crate::agent::tools::ask_user::visible_question(&r.run, "remote_tui")),
             "started_at":view.run.as_ref().map(|r| r.run.started_at),
             "finished_at":view.run.as_ref().and_then(|r| r.run.finished_at),
             "live":view.run.as_ref().map(remote_live),
@@ -568,6 +570,21 @@ impl Chat {
             }
         }
         match command {
+            ChatCommand::AnswerQuestion {
+                question_id,
+                answer,
+            } => {
+                let worker = self.clone();
+                let id = id.as_str().to_owned();
+                tokio::spawn(async move {
+                    worker
+                        .accept_question(id, question_id, "remote_tui", answer)
+                        .await
+                })
+                .await
+                .map_err(|e| internal(e.into()))??;
+                Ok(json!({"ok":true}))
+            }
             ChatCommand::Models => self.models().await,
             ChatCommand::SetModel { model } => {
                 self.set_model(id.as_str(), model).await?;

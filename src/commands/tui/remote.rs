@@ -1349,6 +1349,34 @@ async fn event_loop(
                     }
                     continue;
                 }
+                if let Some(action) = app.question_event(&event) {
+                    use super::question_picker::Action;
+                    let async_answer = match &action {
+                        Action::Submit(id, _) if app.pending_question.is_none() => Some(*id),
+                        _ => None,
+                    };
+                    let command = match action {
+                        Action::Submit(question_id, answer) => ChatCommand::AnswerQuestion { question_id, answer },
+                        Action::Cancel => ChatCommand::Stop,
+                        Action::Exit => { app.should_quit = true; continue; },
+                        Action::Handled | Action::Close => continue,
+                    };
+                    tokio::select! {
+                        _ = &mut shutdown => app.should_quit = true,
+                        result = remote.chat.command(&remote.session, command) => match result {
+                            Ok(_) => {
+                                if let Some(id) = async_answer {
+                                    let remaining = app.async_questions.iter().filter(|q| q.id != id).cloned().collect();
+                                    app.set_async_questions(remaining);
+                                } else {
+                                    app.set_pending_question(None);
+                                }
+                            },
+                            Err(error) => app.question_picker.error = error.to_string(),
+                        }
+                    }
+                    continue;
+                }
                 if let Some(picker) = app.skill_picker.as_mut() {
                     if is_exit_key(&event) {
                         app.should_quit = true;
@@ -1816,6 +1844,27 @@ mod binding_tests {
             assert!(notice.contains(language.pick("Server disconnected:", "Сервер отключён:")));
             assert!(notice.contains("raw server reason"));
         }
+    }
+
+    #[test]
+    fn remote_snapshot_renders_confirmed_question_reply_once_as_chat_message() {
+        let snapshot: RemoteChatSnapshot = serde_json::from_value(serde_json::json!({
+            "session_id":"q", "revision":1, "environment_revision":0,
+            "messages":[{"id":"q:1","role":"assistant","parts":[
+                {"type":"dynamic-tool","toolName":"ask_user","toolCallId":"q1",
+                 "input":{"question":"Which way?","options":["North","South"]},
+                 "state":"output-available","output":{"kind":"text","text":"East"}},
+                {"type":"text","text":"Heading east."}
+            ]}], "previous_cursor":null,"versions":null,"environment":null,"run":null
+        }))
+        .unwrap();
+        let mut app = App::default();
+        project(&mut app, &snapshot).unwrap();
+        project(&mut app, &snapshot).unwrap();
+        assert_eq!(app.messages.len(), 2);
+        assert!(app.messages[0].role == AppMessageRole::QuestionReply);
+        assert_eq!(app.messages[0].content, "> Which way?\n\nEast");
+        assert_eq!(app.messages[1].content, "Heading east.");
     }
 
     #[test]
@@ -2619,6 +2668,12 @@ fn project_snapshot(
     refresh_history(app, session);
     app.versions = versions;
     let run = snapshot.run.as_ref().unwrap_or(&serde_json::Value::Null);
+    app.set_pending_question(serde_json::from_value(run["pending_question"].clone())?);
+    app.set_async_questions(if run["async_questions"].is_null() {
+        vec![]
+    } else {
+        serde_json::from_value(run["async_questions"].clone())?
+    });
     reconcile_waiting(
         app,
         run["queued"].as_array().map(Vec::as_slice).unwrap_or(&[]),

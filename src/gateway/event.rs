@@ -1,5 +1,13 @@
 use std::fmt;
 
+pub(crate) const TELEGRAM_QUESTION_CALLBACK: &str = "aq:";
+// Literal suffixes identify expired prompts in replies, even when Telegram omits
+// the nested message's keyboard. They never authorize an answer.
+pub(crate) const TELEGRAM_QUESTION_REPLY_EN: &str =
+    "Choose an option or reply directly to this message with your answer.";
+pub(crate) const TELEGRAM_QUESTION_REPLY_RU: &str =
+    "Выберите вариант или ответьте на это сообщение своим текстом.";
+
 pub enum Event {
     Message(IncomingMessage),
 }
@@ -10,6 +18,10 @@ pub struct IncomingMessage {
     pub request_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_tui: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) async_answer_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) interactive_cli: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tui_directory: Option<String>,
     // Keep ordinary messages small inside nested runtime futures.
@@ -32,11 +44,36 @@ pub struct IncomingMessage {
     pub(crate) telegram_group: Option<crate::agent::telegram_group::TelegramGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) telegram_reply_to: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) telegram_sender_id: Option<u64>,
+    #[serde(skip)]
+    pub(crate) telegram_question_reply: Option<String>,
     pub images: Vec<crate::agent::Image>,
     pub files: Vec<crate::agent::file::FileAttachment>,
 }
 
 impl IncomingMessage {
+    pub(crate) fn telegram_question_recipient(&self) -> Option<String> {
+        if self.guest_query_id.is_some() || !self.source.interface.0.starts_with("telegram:") {
+            return None;
+        }
+        let chat = self.source.conversation_id.parse::<i64>().ok()?;
+        let sender = self.telegram_sender_id.filter(|id| *id != 0)?;
+        if (self.is_group && chat < 0) || (!self.is_group && chat > 0 && sender == chat as u64) {
+            Some(format!("{}:{chat}:{sender}", self.source.interface))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn is_telegram_question_response(&self) -> bool {
+        self.telegram_question_reply.is_some()
+            || self
+                .callback
+                .as_ref()
+                .is_some_and(|callback| callback.data.starts_with(TELEGRAM_QUESTION_CALLBACK))
+    }
+
     pub(crate) fn is_web_chat(&self) -> bool {
         self.source.interface.0 == "web" && !self.from_tui
     }
@@ -56,6 +93,8 @@ impl IncomingMessage {
         Self {
             request_id: uuid::Uuid::new_v4().to_string(),
             from_tui: false,
+            async_answer_generation: None,
+            interactive_cli: false,
             tui_directory: None,
             callback: None,
             admission: None,
@@ -72,6 +111,8 @@ impl IncomingMessage {
             webhook: None,
             telegram_group: None,
             telegram_reply_to: None,
+            telegram_sender_id: None,
+            telegram_question_reply: None,
             images: Vec::new(),
             files: Vec::new(),
         }

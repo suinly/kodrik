@@ -355,6 +355,7 @@ impl AgentRunner {
     }
 
     pub async fn run_once(&self, prompt: impl Into<String>) -> anyhow::Result<String> {
+        use std::io::IsTerminal;
         let id = SessionId::new(format!("cli:once:{}", uuid::Uuid::new_v4()));
         let (tx, mut rx) = mpsc::channel(32);
         let display = async {
@@ -389,17 +390,66 @@ impl AgentRunner {
                 }
             }
         };
-        let work = self.run(
-            id,
-            IncomingMessage::new(
-                crate::gateway::InterfaceId("cli".into()),
-                "once",
-                prompt.into(),
-            ),
-            Some(tx),
+        let mut message = IncomingMessage::new(
+            crate::gateway::InterfaceId("cli".into()),
+            "once",
+            prompt.into(),
         );
+        message.interactive_cli = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let work = self.run(id.clone(), message, Some(tx));
         let (result, ()) = tokio::join!(work, display);
-        Ok(result?.content)
+        match result {
+            Err(error) if error.is::<super::tools::ask_user::Waiting>() => {
+                self.answer_cli_questions(id).await
+            }
+            result => Ok(result?.content),
+        }
+    }
+
+    async fn answer_cli_questions(&self, id: SessionId) -> anyhow::Result<String> {
+        use super::{recovery::RecoveryTarget, run_state::RunPhase, tools::ask_user};
+        let store = self
+            .sqlite_store()
+            .ok_or_else(|| anyhow::anyhow!("Missing CLI run store"))?;
+        loop {
+            let run = store
+                .unfinished_runs()
+                .await?
+                .into_iter()
+                .find(|run| run.conversation_id == id.as_str())
+                .ok_or_else(|| anyhow::anyhow!("CLI question is no longer pending"))?;
+            let RunPhase::AwaitingAnswer { question } = run.phase else {
+                anyhow::bail!("CLI run is not waiting for an answer");
+            };
+            let prompt = question.question.clone();
+            let answer =
+                tokio::task::spawn_blocking(move || ask_user::prompt_cli(&prompt)).await??;
+            let Some(answer) = answer else {
+                store.cancel_run(&run.id).await?;
+                anyhow::bail!("Question cancelled");
+            };
+            anyhow::ensure!(
+                store
+                    .answer_question(
+                        &run.id,
+                        &SessionId::new(run.session_id),
+                        question.id,
+                        "cli",
+                        answer
+                    )
+                    .await?,
+                "CLI question is no longer pending"
+            );
+            let report = self
+                .recover(RecoveryTarget::Conversation(id.clone()))
+                .await?;
+            if let Some((_, answer)) = report.completed.into_iter().next() {
+                return Ok(answer.content);
+            }
+            if let Some((_, reason)) = report.blocked.into_iter().next() {
+                anyhow::bail!("{reason}");
+            }
+        }
     }
 
     pub async fn run(
@@ -409,6 +459,29 @@ impl AgentRunner {
         progress: Option<mpsc::Sender<AgentEvent>>,
     ) -> anyhow::Result<AssistantMessage> {
         self.run_with_cancel(session_id, message, progress, None, None)
+            .await
+    }
+
+    pub(crate) async fn answer_async_question(
+        &self,
+        conversation: &SessionId,
+        session: &SessionId,
+        question: uuid::Uuid,
+        recipient: &str,
+        answer: super::tools::ask_user::Answer,
+    ) -> anyhow::Result<Option<IncomingMessage>> {
+        let store = self
+            .sqlite_store()
+            .ok_or_else(|| anyhow::anyhow!("Missing session store"))?;
+        store
+            .answer_async_question(
+                conversation,
+                session,
+                question,
+                recipient,
+                answer,
+                self.agent.isolated(),
+            )
             .await
     }
 
@@ -460,6 +533,7 @@ impl AgentRunner {
         if next.request.message.is_group
             && next.request.message.guest_query_id.is_none()
             && next.telegram_wakeup_generation.is_none()
+            && next.request.message.async_answer_generation.is_none()
             && !self
                 .should_reply_to_group(&session_id, &next.request.message, &mut cancel)
                 .await?
@@ -535,6 +609,15 @@ impl AgentRunner {
                         .await?;
                     anyhow::bail!("Wakeup reply session was reset");
                 }
+                if message
+                    .async_answer_generation
+                    .as_deref()
+                    .is_some_and(|generation| generation != session.generation())
+                {
+                    self.cancel_queued_input(&session_id, &message.request_id)
+                        .await?;
+                    anyhow::bail!("Question session was reset");
+                }
                 session.merge_telegram_group(message.telegram_group.as_ref());
                 let mut wakeup_context = super::reminders::WakeupContext::for_message(
                     &session_id,
@@ -542,6 +625,17 @@ impl AgentRunner {
                     &message,
                 );
                 let web_chat = message.is_web_chat();
+                let question_recipient = if web_chat {
+                    Some("web".to_owned())
+                } else if message.from_tui && message.source.interface.0 == "web" {
+                    Some("remote_tui".to_owned())
+                } else if message.tui_directory.is_some() && message.source.interface.0 == "cli" {
+                    Some("local_tui".to_owned())
+                } else if message.interactive_cli {
+                    Some("cli".to_owned())
+                } else {
+                    message.telegram_question_recipient()
+                };
                 if let Some(directory) = message.tui_directory {
                     session.tui_directory.get_or_insert(directory);
                 }
@@ -569,6 +663,7 @@ impl AgentRunner {
                 if let Some(cp) = checkpoint.as_mut() {
                     cp.ownership = guard.ownership.clone();
                     cp.record.web_chat = web_chat;
+                    cp.record.question_recipient = question_recipient;
                 }
                 if let Some(cp) = checkpoint.as_mut()
                     && let Some(record) = &submission
@@ -616,7 +711,11 @@ impl AgentRunner {
                         ))
                     });
                 }
-                if response.is_err() {
+                if response.is_err()
+                    && !response
+                        .as_ref()
+                        .is_err_and(|e| e.is::<super::tools::ask_user::Waiting>())
+                {
                     if session.messages().len() == initial_messages {
                         session.push(crate::agent::message::Message::User(input));
                     }
@@ -685,10 +784,10 @@ impl AgentRunner {
                 cp.record = record;
                 return Ok(());
             }
-            if response
-                .as_ref()
-                .is_err_and(|error| error.is::<super::command_audit::ApprovalRequired>())
-            {
+            if response.as_ref().is_err_and(|error| {
+                error.is::<super::command_audit::ApprovalRequired>()
+                    || error.is::<super::tools::ask_user::Waiting>()
+            }) {
                 return Ok(());
             }
             if !cp.record.phase.terminal() {

@@ -11,6 +11,7 @@ use super::app::{App, AppMessage, AppMessageRole, Status, ToolState};
 use crate::agent::command_audit::CommandAuditMode;
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub(super) const PICKER_BACKGROUND: Color = Color::Rgb(54, 58, 79);
 const USER_TEXT_COLOR: Color = Color::Reset;
 pub const VIEWPORT_HEIGHT: u16 = 7;
 pub(super) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -67,15 +68,19 @@ pub(super) fn render_startup_line(buf: &mut Buffer, y: u16, text: &str) {
     }
 }
 
+pub(super) const MESSAGE_INDENT: u16 = 3;
+
+pub(super) fn uses_user_background(role: AppMessageRole) -> bool {
+    matches!(
+        role,
+        AppMessageRole::User | AppMessageRole::PendingUser | AppMessageRole::QuestionReply
+    )
+}
+
 pub fn message_height(message: &AppMessage, paragraph: &Paragraph<'_>, width: u16) -> u16 {
     paragraph
-        .line_count(width.saturating_sub(3).max(1))
-        .saturating_add(
-            1 + usize::from(matches!(
-                message.role,
-                AppMessageRole::User | AppMessageRole::PendingUser
-            )),
-        )
+        .line_count(width.saturating_sub(MESSAGE_INDENT).max(1))
+        .saturating_add(1 + usize::from(uses_user_background(message.role)))
         .min(u16::MAX as usize) as u16
 }
 
@@ -83,6 +88,7 @@ pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut
     let area = buf.area;
     let (icon, color, bg) = match message.role {
         AppMessageRole::User => (">", USER_TEXT_COLOR, Color::Rgb(54, 58, 79)),
+        AppMessageRole::QuestionReply => ("?", USER_TEXT_COLOR, Color::Rgb(54, 58, 79)),
         AppMessageRole::PendingUser => ("◷", USER_TEXT_COLOR, Color::Rgb(54, 58, 79)),
         AppMessageRole::Approval => ("!", Color::Yellow, Color::default()),
         AppMessageRole::Kodrik => ("●", Color::White, Color::default()),
@@ -98,15 +104,13 @@ pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut
         .style(Style::default().fg(color).bold())
         .render(Rect::new(area.x, area.y + 1, 3, 1), buf);
 
-    let bottom_padding = u16::from(matches!(
-        message.role,
-        AppMessageRole::User | AppMessageRole::PendingUser
-    ));
+    let bottom_padding = u16::from(uses_user_background(message.role));
+    let indent = MESSAGE_INDENT;
     paragraph.render(
         Rect::new(
-            area.x + 3,
+            area.x + indent,
             area.y + 1,
-            area.width.saturating_sub(3),
+            area.width.saturating_sub(indent),
             area.height.saturating_sub(1 + bottom_padding),
         ),
         buf,
@@ -132,6 +136,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         || app.audit_picker.is_some()
         || app.model_picker.is_some()
         || app.language_choice.is_some();
+    let question_visible = app.question_visible();
     if let Some(sessions) = &app.sessions {
         app.view
             .prepare(&app.messages, area, 0, &mut app.scroll, true);
@@ -178,7 +183,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         frame.render_widget(block, area);
         if inner.height > 0 && inner.width > 0 {
             let search = Rect {
-                height: super::session_picker::SEARCH_ROWS,
+                height: super::session_picker::SEARCH_ROWS.min(inner.height),
                 ..inner
             };
             let prefix = language.pick("Search: ", "Поиск: ");
@@ -223,8 +228,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     }
     app.input_width = usize::from(area.width.saturating_sub(3).max(1));
     let (input_rows, (cursor_x, cursor_y)) = app.input_layout(app.input_width);
-    let input_lines = if let Some(picker) = &app.model_picker {
-        (picker.filtered(language).len().min(6) + 2) as u16
+    let input_lines = if question_visible {
+        app.question_picker
+            .input_lines(app.active_question().unwrap(), area.width)
+    } else if let Some(picker) = &app.model_picker {
+        (picker.filtered(language).len().min(6) + 3) as u16
     } else if app.audit_picker.is_some() {
         super::approvals::AUDIT_MODES.len() as u16 + 2
     } else if app.language_choice.is_some() {
@@ -238,7 +246,9 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     };
     let files = app.file_suggestions();
     let commands = app.command_suggestions();
-    let suggestions = if let Some((paths, selected)) = files {
+    let suggestions = if question_visible {
+        None
+    } else if let Some((paths, selected)) = files {
         let lines = match paths {
             None => vec![Line::styled(
                 language.pick("   Searching project files…", "   Поиск файлов проекта…"),
@@ -497,7 +507,13 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         }
     }
 
-    let (animation_frame, state, versions) = if app.model_picker.is_some() {
+    let (animation_frame, state, versions) = if question_visible && app.pending_question.is_some() {
+        (
+            "?",
+            language.pick("Waiting for an answer", "Жду ответа"),
+            String::new(),
+        )
+    } else if app.model_picker.is_some() {
         (
             "◇",
             language.pick(
@@ -595,7 +611,8 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let elapsed = app
         .task_started_at
         .filter(|_| {
-            !app.compacting
+            !question_visible
+                && !app.compacting
                 && (app.task_finished_at.is_some()
                     || matches!(
                         app.status,
@@ -615,6 +632,15 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             .is_some_and(|(tokens, threshold)| {
                 threshold > 0 && tokens >= threshold - threshold / 10
             });
+    let questions = if app.async_questions.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " · {}: {} (F4)",
+            language.pick("Questions", "Вопросы"),
+            app.async_questions.len()
+        )
+    };
     let background = if app.background_jobs == 0 {
         String::new()
     } else {
@@ -629,19 +655,20 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             Span::raw(format!(" {animation_frame} {state}")),
             Span::styled(
                 format!(
-                    "{versions}{elapsed}{background}{}{}{}{}",
-                    if app.can_show_recall_hint() {
+                    "{versions}{elapsed}{background}{questions}{}{}{}{}",
+                    if !question_visible && app.can_show_recall_hint() {
                         language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
                     } else {
                         ""
                     },
-                    if app.input_images.is_empty() {
+                    if question_visible || app.input_images.is_empty() {
                         String::new()
                     } else {
                         format!(" · Images: {} · Ctrl+C clear", app.input_images.len())
                     },
                     if app.scroll > 0
                         && !has_picker
+                        && !question_visible
                         && app.navigation.selected.is_none()
                         && app.navigation.editing.is_none()
                     {
@@ -682,7 +709,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         );
     }
 
-    if !has_picker {
+    if !has_picker && !question_visible {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::default(),
@@ -702,9 +729,20 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let cursor_x = cursor_x.min(u16::MAX as usize) as u16;
     let cursor_y = cursor_y.min(u16::MAX as usize) as u16;
     let scroll_y = cursor_y.saturating_sub(input_area.height.saturating_sub(1));
-    if has_picker {
+    if question_visible {
+        let question = app.active_question().unwrap().clone();
+        let position = app.async_question_position();
+        app.question_picker.render(
+            &question,
+            language,
+            app.pending_question.is_some(),
+            position,
+            frame,
+            layout[1],
+        );
+    } else if has_picker {
         frame.render_widget(
-            Block::new().style(Style::default().bg(Color::Rgb(54, 58, 79))),
+            Block::new().style(Style::default().bg(PICKER_BACKGROUND)),
             layout[1],
         );
         if let Some(picker) = &app.model_picker {
@@ -819,23 +857,21 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                 .highlight_style(highlight_style),
             Rect::new(
                 layout[1].x.saturating_add(1),
-                layout[1].y.saturating_add(if app.audit_picker.is_some() {
-                    3
-                } else if app.model_picker.is_some() {
-                    2
-                } else {
-                    1
-                }),
-                layout[1].width.saturating_sub(1),
-                layout[1]
-                    .height
-                    .saturating_sub(if app.audit_picker.is_some() {
-                        4
-                    } else if app.model_picker.is_some() {
+                layout[1].y.saturating_add(
+                    if app.audit_picker.is_some() || app.model_picker.is_some() {
                         3
                     } else {
+                        1
+                    },
+                ),
+                layout[1].width.saturating_sub(1),
+                layout[1].height.saturating_sub(
+                    if app.audit_picker.is_some() || app.model_picker.is_some() {
+                        4
+                    } else {
                         2
-                    }),
+                    },
+                ),
             ),
             &mut ListState::default().with_selected(selected),
         );
@@ -859,15 +895,18 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     app.view.restore_footer(frame.buffer_mut());
     app.view.finish_frame(
         frame.buffer_mut(),
-        (!has_picker && app.navigation.selected.is_none()).then_some(super::view::InputRows {
-            text: &app.input,
-            rows: &input_rows,
-            area: input_area,
-            scroll: scroll_y as usize,
-        }),
+        (!has_picker && !question_visible && app.navigation.selected.is_none()).then_some(
+            super::view::InputRows {
+                text: &app.input,
+                rows: &input_rows,
+                area: input_area,
+                scroll: scroll_y as usize,
+            },
+        ),
     );
 
     if !has_picker
+        && !question_visible
         && app.navigation.selected.is_none()
         && input_area.width > 0
         && input_area.height > 0
@@ -1202,6 +1241,35 @@ pub(super) fn tool_line(
     Line::from(Span::styled(line.to_owned(), neutral))
 }
 
+pub(super) fn question_reply_text(message: &AppMessage, width: u16) -> Text<'static> {
+    let source = message.content.replace('\t', "    ");
+    let (quote, answer) = source.split_once("\n\n").unwrap_or(("", &source));
+    let rows = |line: &str, prefix_width| {
+        let available = usize::from(width.saturating_sub(MESSAGE_INDENT + prefix_width).max(1));
+        let line = Line::raw(literal_text(line));
+        let graphemes = line.styled_graphemes(Style::default()).collect::<Vec<_>>();
+        super::wrap::rows(&graphemes, available, available)
+            .map(|range| {
+                graphemes[range]
+                    .iter()
+                    .map(|g| g.symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let separator = (!quote.is_empty()).then(Line::default);
+    let quote = quote
+        .lines()
+        .flat_map(|line| rows(line.strip_prefix("> ").unwrap_or(line), 2))
+        .enumerate()
+        .map(|(index, line)| {
+            let marker = if index == 0 { "> " } else { "  " };
+            Line::styled(format!("{marker}{line}"), Style::default().fg(Color::Gray))
+        });
+    let answer = answer.split('\n').map(|line| Line::raw(literal_text(line)));
+    Text::from(quote.chain(separator).chain(answer).collect::<Vec<_>>())
+}
+
 pub fn message_text(message: &AppMessage) -> Text<'static> {
     let source = message.content.replace('\t', "    ");
     let source = if matches!(message.role, AppMessageRole::Tool(_)) {
@@ -1262,6 +1330,131 @@ pub fn message_text(message: &AppMessage) -> Text<'static> {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn pending_question_offers_a_custom_answer_without_slash_commands() {
+        let mut app = App::default();
+        app.language = crate::i18n::Language::En;
+        app.background_jobs = 1;
+        app.pending_question = Some(crate::agent::tools::ask_user::VisibleQuestion {
+            id: uuid::Uuid::new_v4(),
+            prompt: "Choose a direction".into(),
+            options: vec!["North".into(), "South".into()],
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Your own answer"), "{text}");
+        assert!(
+            text.contains("Waiting for an answer · Background: 1"),
+            "{text}"
+        );
+        assert!(!text.contains("/answer"), "{text}");
+    }
+
+    #[test]
+    fn answered_question_uses_user_background_and_only_marks_the_question() {
+        let mut app = App::default();
+        app.messages.push(AppMessage {
+            role: AppMessageRole::QuestionReply,
+            content: "> Choose a direction\n\nSouth".into(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let lines = screen_lines(&terminal).collect::<Vec<_>>();
+        let quote = lines
+            .iter()
+            .position(|line| line.starts_with(" ? > Choose a direction"))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert!(lines[quote + 1].trim().is_empty());
+        assert_eq!(lines[quote + 2].trim_end(), "   South");
+        let buffer = terminal.backend().buffer();
+        let user_background = Color::Rgb(54, 58, 79);
+        assert_eq!(buffer[(0, quote as u16)].bg, user_background);
+        assert_eq!(buffer[(0, quote as u16 + 1)].bg, user_background);
+        assert_eq!(buffer[(0, quote as u16 + 2)].bg, user_background);
+    }
+
+    #[test]
+    fn wrapped_question_reply_indents_continuations_without_repeating_the_marker() {
+        let mut app = App::default();
+        app.messages.push(AppMessage {
+            role: AppMessageRole::QuestionReply,
+            content: "> Choose a direction for the next part of this test.\n\nSouth, then east and back to the start.".into(),
+        });
+        let mut terminal = Terminal::new(TestBackend::new(32, 16)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let lines = screen_lines(&terminal).collect::<Vec<_>>();
+        let quote = lines
+            .iter()
+            .position(|line| line.starts_with(" ? > Choose"))
+            .unwrap();
+        assert!(
+            lines[quote + 1].starts_with("     ") && !lines[quote + 1].trim().is_empty(),
+            "{lines:?}"
+        );
+        assert!(lines[quote + 2].trim().is_empty(), "{lines:?}");
+        assert!(lines[quote + 3].starts_with("   South"), "{lines:?}");
+        assert!(lines[quote + 4].starts_with("   the start."), "{lines:?}");
+    }
+
+    #[test]
+    fn narrow_question_list_wraps_the_prompt_and_shows_the_selected_custom_option() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            ..App::default()
+        };
+        app.set_pending_question(Some(crate::agent::tools::ask_user::VisibleQuestion {
+            id: uuid::Uuid::new_v4(),
+            prompt: "Choose a direction for the next part of this test.".into(),
+            options: ["North", "South", "East", "West", "Up", "Down"]
+                .map(str::to_owned)
+                .into(),
+        }));
+        app.question_event(&Event::Key(KeyEvent::new(
+            KeyCode::Char('k'),
+            KeyModifiers::NONE,
+        )));
+        let mut terminal = Terminal::new(TestBackend::new(32, 12)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let lines = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        assert!(lines.contains("part of this test."), "{lines}");
+        assert!(lines.contains("> Your own answer…"), "{lines}");
+    }
+
+    #[test]
+    fn forms_leave_a_blank_row_between_header_and_choices() {
+        let mut app = App::default();
+        app.language = crate::i18n::Language::En;
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        app.model_picker = Some(super::super::models::ModelPicker::new(
+            vec!["test-model".into()],
+            None,
+        ));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let lines = screen_lines(&terminal).collect::<Vec<_>>();
+        let title = lines
+            .iter()
+            .position(|line| line.contains("Model search:"))
+            .unwrap();
+        assert!(lines[title + 1].trim().is_empty());
+        assert!(!lines[title + 2].trim().is_empty());
+        app.model_picker = None;
+        app.set_pending_question(Some(crate::agent::tools::ask_user::VisibleQuestion {
+            id: uuid::Uuid::new_v4(),
+            prompt: "Choose a direction".into(),
+            options: vec!["North".into(), "South".into()],
+        }));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let lines = screen_lines(&terminal).collect::<Vec<_>>();
+        let title = lines
+            .iter()
+            .position(|line| line.contains("Choose a direction"))
+            .unwrap();
+        assert!(lines[title + 1].trim().is_empty());
+        assert!(lines[title + 2].contains("North"));
+    }
 
     fn screen_lines(terminal: &Terminal<TestBackend>) -> impl Iterator<Item = String> + '_ {
         let buffer = terminal.backend().buffer();

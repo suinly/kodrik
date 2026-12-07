@@ -122,6 +122,9 @@ pub(crate) fn checkpoint_live(
 }
 
 pub(crate) struct ConversationView {
+    pub local_questions: Vec<super::tools::ask_user::VisibleQuestion>,
+    pub web_questions: Vec<super::tools::ask_user::VisibleQuestion>,
+    pub remote_questions: Vec<super::tools::ask_user::VisibleQuestion>,
     pub revision: i64,
     pub session: Session,
     pub run: Option<RunView>,
@@ -254,7 +257,10 @@ impl SqliteSessionStore {
             }
             let command_audit_mode = super::command_audit::audit_mode(&tx, &id)?;
             let command_audit_changes = super::command_audit::mode_changes(&tx, &session)?;
-            Ok(ConversationView{revision,session,run,busy,blocked_reason,queued,command_audit_mode,command_audit_changes})
+            let local_questions=super::session::read_async_questions(&tx,&session,"local_tui")?;
+            let remote_questions=super::session::read_async_questions(&tx,&session,"remote_tui")?;
+            let web_questions=super::session::read_async_questions(&tx,&session,"web")?;
+            Ok(ConversationView{revision,session,run,busy,blocked_reason,queued,command_audit_mode,command_audit_changes,local_questions,remote_questions,web_questions})
         }).await
     }
     pub(crate) async fn save_live(

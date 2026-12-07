@@ -22,7 +22,10 @@ use crate::{
         image::MAX_IMAGE_BYTES,
         telegram_group::{Participant, TelegramGroup},
     },
-    gateway::{Event, IncomingMessage, InterfaceId},
+    gateway::{
+        Event, IncomingMessage, InterfaceId, TELEGRAM_QUESTION_CALLBACK,
+        TELEGRAM_QUESTION_REPLY_EN, TELEGRAM_QUESTION_REPLY_RU,
+    },
     i18n::Language,
 };
 
@@ -43,6 +46,32 @@ fn login_start(text: &str) -> bool {
         && words
             .next()
             .is_some_and(|payload| payload.starts_with("login_"))
+}
+
+fn is_our_bot(message: &teloxide::types::Message, username: &str) -> bool {
+    message.from.as_ref().is_some_and(|user| {
+        user.is_bot
+            && user
+                .username
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(username))
+    })
+}
+
+fn question_reply<'a>(
+    message: &'a teloxide::types::Message,
+    username: &str,
+) -> Option<(i32, &'a str)> {
+    let reply = message.reply_to_message()?;
+    let text = message.text()?;
+    let prompt = reply.text()?;
+    (reply.id.0 > 0
+        && reply.chat.id == message.chat.id
+        && is_our_bot(reply, username)
+        && [TELEGRAM_QUESTION_REPLY_EN, TELEGRAM_QUESTION_REPLY_RU]
+            .iter()
+            .any(|suffix| prompt.ends_with(suffix)))
+    .then_some((reply.id.0, text))
 }
 
 fn user_participant(user: &teloxide::types::User, message_id: i32) -> Participant {
@@ -421,6 +450,36 @@ impl TelegramInterface {
                 .and_then(|user| user.language_code.as_deref()),
         );
 
+        let is_group = message.chat.is_group() || message.chat.is_supergroup();
+        let sender = message
+            .from
+            .as_ref()
+            .filter(|user| {
+                !user.is_bot
+                    && message.sender_chat.is_none()
+                    && message.thread_id.is_none()
+                    && (is_group || message.chat.is_private())
+            })
+            .map(|user| user.id.0);
+        if let Some((reply_id, text)) = question_reply(&message, bot_username)
+            && !matches!(text.trim(), "/stop" | "/new")
+            && !text
+                .trim()
+                .split_once('@')
+                .is_some_and(|(command, target)| {
+                    matches!(command, "/stop" | "/new") && target.eq_ignore_ascii_case(bot_username)
+                })
+        {
+            let mut incoming = IncomingMessage::new(self.id(), message.chat.id.to_string(), "");
+            incoming.request_id =
+                format!("{}:{}:message:{}", self.id(), message.chat.id, message.id.0);
+            incoming.is_group = is_group;
+            incoming.telegram_reply_to = Some(reply_id);
+            incoming.telegram_sender_id = sender;
+            incoming.telegram_question_reply = Some(text.to_owned());
+            return Ok(Some(Event::Message(incoming)));
+        }
+
         let photo = message.photo().and_then(|sizes| {
             sizes
                 .iter()
@@ -481,7 +540,6 @@ impl TelegramInterface {
                     text.split_whitespace().next(),
                     Some("/sessions" | "/session" | "/audit")
                 );
-        let is_group = message.chat.is_group() || message.chat.is_supergroup();
         let mut telegram_group = None;
         if is_group && !control && !personal_command {
             let mut group = TelegramGroup {
@@ -552,6 +610,7 @@ impl TelegramInterface {
         let mut incoming = IncomingMessage::new(self.id(), message.chat.id.to_string(), text);
         incoming.request_id = format!("{}:{}:message:{}", self.id(), message.chat.id, message.id.0);
         incoming.is_group = is_group;
+        incoming.telegram_sender_id = sender;
         incoming.telegram_group = telegram_group;
         if !control && !personal_command && (message.chat.is_private() || is_group) {
             incoming.telegram_reply_to = message
@@ -829,7 +888,8 @@ impl TelegramInterface {
                     let text = message.and_then(|m| m.text()).or_else(|| match &update { IncomingUpdate::Guest(guest) => guest["text"].as_str(), _ => None }).unwrap_or_default().trim();
                     let language_text = if text.is_empty() { message.and_then(|message| message.caption()).or_else(|| match &update { IncomingUpdate::Guest(guest) => guest["caption"].as_str(), _ => None }).unwrap_or_default().trim() } else { text };
                     let word = language_text.split_whitespace().next().unwrap_or_default();
-                    if word.split('@').next() == Some("/language") {
+                    let is_question_reply = message.is_some_and(|m| question_reply(m, bot_username).is_some());
+                    if !is_question_reply && word.split('@').next() == Some("/language") {
                         if word.split_once('@').is_some_and(|(_, target)| !target.eq_ignore_ascii_case(bot_username)) { continue; }
                         // Local commands never enter the agent queue, including invalid arguments.
                         let guest = match &update { IncomingUpdate::Guest(guest) => {
@@ -843,10 +903,10 @@ impl TelegramInterface {
                     }
                     let command = match text.split_once('@') {
                         Some((command, target)) if target.eq_ignore_ascii_case(bot_username) => command,
-                        Some(("/chatid", _)) if message.is_some() => continue,
+                        Some(("/chatid", _)) if message.is_some() && !is_question_reply => continue,
                         _ => text,
                     };
-                    if message.is_some() && command == "/chatid" {
+                    if message.is_some() && !is_question_reply && command == "/chatid" {
                         let result = tokio::time::timeout(Duration::from_secs(15), self.api_request(
                             "sendMessage", json!({"chat_id":chat.0,"text":format!("{}: {}",self.language(&chat.0.to_string()).pick("Chat ID", "ID чата"), chat.0)}),
                         )).await;
@@ -1612,6 +1672,68 @@ mod tests {
             }
         });
         Update::deserialize(&raw).unwrap()
+    }
+
+    #[tokio::test]
+    async fn telegram_question_transport_preserves_verified_sender_and_literal_reply() {
+        let interface = TelegramInterface::new("test", "token", "");
+        let chat = json!({"id":-42,"type":"group","title":"Test group"});
+        let make_update = |reply_sender, reply_chat| {
+            Update::deserialize(&json!({"update_id":1,"message":{
+                "message_id":21,"date":1,"chat":chat,"from":{"id":7,"is_bot":false,"first_name":"Ada"},
+                "text":"  /language my text  ","reply_to_message":{
+                    "message_id":20,"date":1,"chat":reply_chat,"from":reply_sender,
+                    "text":format!("Choose\n\n{TELEGRAM_QUESTION_REPLY_EN}")
+                }
+            }})).unwrap()
+        };
+        let bot = json!({"id":123,"is_bot":true,"first_name":"Bot","username":"TestBot"});
+        let Some(Event::Message(reply)) = interface
+            .map_update(make_update(bot.clone(), chat.clone()), "TestBot")
+            .await
+            .unwrap()
+        else {
+            panic!("expected a mapped question reply");
+        };
+        assert_eq!(
+            reply.telegram_question_reply.as_deref(),
+            Some("  /language my text  ")
+        );
+        assert!(reply.text.is_empty());
+        assert_eq!(reply.telegram_reply_to, Some(20));
+        assert_eq!(
+            reply.telegram_question_recipient().as_deref(),
+            Some("telegram:test:-42:7")
+        );
+        for update in [
+            make_update(
+                json!({"id":222,"is_bot":true,"first_name":"Wrong bot","username":"OtherBot"}),
+                chat.clone(),
+            ),
+            make_update(bot, json!({"id":-43,"type":"group","title":"Other"})),
+        ] {
+            let Some(Event::Message(message)) =
+                interface.map_update(update, "TestBot").await.unwrap()
+            else {
+                panic!("expected ordinary message");
+            };
+            assert!(!message.is_telegram_question_response());
+        }
+        let Some(Event::Message(callback)) = interface
+            .map_update(picker_callback(-42, 7, "aq:question:0"), "TestBot")
+            .await
+            .unwrap()
+        else {
+            panic!("expected a mapped group question callback");
+        };
+        assert!(callback.is_telegram_question_response());
+        assert_eq!(
+            callback.telegram_question_recipient(),
+            reply.telegram_question_recipient()
+        );
+        let mut guest = reply;
+        guest.guest_query_id = Some("guest-slot".into());
+        assert!(guest.telegram_question_recipient().is_none());
     }
 
     #[tokio::test]

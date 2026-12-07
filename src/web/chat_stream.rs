@@ -46,7 +46,9 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
             if user.is_wakeup_event() {
                 continue;
             }
-            let mut text = json!({"type":"text", "text":user.content});
+            let question_reply = crate::agent::tools::ask_user::async_answer_quote(&user.content);
+            let mut text =
+                json!({"type":"text", "text":question_reply.as_deref().unwrap_or(&user.content)});
             if session.is_webhook_message(index) {
                 text["format"] = json!("code");
             }
@@ -200,9 +202,11 @@ impl SnapshotProjection {
         if let Some(preview) = active_tool_preview(view) {
             attach_live_output(&mut messages, preview);
         }
+        let phase = crate::agent::tools::ask_user::public_phase(&view.run.phase);
+        let pending_question = crate::agent::tools::ask_user::visible_question(&view.run, "web");
         Some(
             json!({"type":"snapshot","run_id":view.run.id,"session_id":view.run.session_id,
-            "revision":view.revision,"phase":view.run.phase,"cancel_requested":view.run.cancel_requested,
+            "revision":view.revision,"phase":phase,"pending_question":pending_question,"cancel_requested":view.run.cancel_requested,
             "messages":messages,"plan":view.plan,"live":live,
             "queued":view.queued,"deliveries":view.deliveries,"compaction":view.compaction,"remote_operations":view.remote_operations}),
         )

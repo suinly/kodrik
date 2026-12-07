@@ -2,6 +2,7 @@ pub(crate) mod browser_automation;
 pub(crate) mod browser_context;
 
 pub(crate) mod apply_patch;
+pub(crate) mod ask_user;
 mod companion;
 mod context_read;
 mod datasets;

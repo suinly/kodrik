@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{Session, SessionId, SessionStore};
 
-pub(crate) const VERSION: i64 = 24;
+pub(crate) const VERSION: i64 = 25;
 pub(crate) const DATABASE: &str = "state.sqlite3";
 
 #[derive(Clone)]
@@ -321,6 +321,9 @@ impl SqliteSessionStore {
                  CREATE INDEX IF NOT EXISTS telegram_wakeup_replies_session ON telegram_wakeup_replies(session_id);
                  PRAGMA user_version=24;",
             )?;
+        }
+        if version < 25 {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS async_questions (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, recipient TEXT NOT NULL, payload BLOB NOT NULL); CREATE INDEX IF NOT EXISTS async_questions_session ON async_questions(session_id, recipient); PRAGMA user_version=25;")?;
         }
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS web_sidebar_queued ON submissions(conversation_id)
@@ -893,6 +896,7 @@ impl SqliteSessionStore {
                 ensure!(count == usize::from(tool.result.is_some()), "Duplicate or missing tool result in session");
                 tx.execute("INSERT INTO tool_executions(run_id,call_id,payload) VALUES(?1,?2,?3) ON CONFLICT(run_id,call_id) DO UPDATE SET payload=excluded.payload", params![run.id,tool.call.call_id,serde_json::to_vec(&tool)?])?;
             }
+            super::runtime::checkpoint_async_questions(&tx, &run, &session, tool.as_ref())?;
             crate::agent::inbox::checkpoint_submissions(&tx,&run,&session)?;
             crate::agent::delivery::checkpoint_final(&tx,&run,&session)?;
             crate::web::push_store::checkpoint(&tx,&run,&session)?;

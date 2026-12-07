@@ -119,6 +119,31 @@ const connection = ref('')
 const hint = ref(pending?.files?.length ? t("Повторно выберите вложения, если предыдущая отправка не была принята.") : '')
 const authExpired = ref(false)
 const snapshot = ref<Snapshot | null>(null)
+const questions = computed(() => snapshot.value?.async_questions ?? [])
+const questionId = ref<string>()
+const questionIndex = computed(() => Math.max(0, questions.value.findIndex(q => q.id === questionId.value)))
+const pendingQuestion = computed(() => snapshot.value?.pending_question ?? questions.value[questionIndex.value])
+function moveQuestion(delta: number) {
+  const total = questions.value.length
+  if (total) questionId.value = questions.value[(questionIndex.value + delta + total) % total]?.id
+}
+const questionText = ref('')
+const questionProblem = ref('')
+const answeringQuestion = ref(false)
+watch(() => pendingQuestion.value?.id, () => { questionText.value = ''; questionProblem.value = '' })
+
+async function answerQuestion(answer: {kind:'choice';index:number} | {kind:'text';text:string}) {
+  const question = pendingQuestion.value
+  if (!question || answeringQuestion.value) return
+  answeringQuestion.value = true
+  questionProblem.value = ''
+  try {
+    await api(`sessions/${encodeURIComponent(props.conversation.id)}/questions/${encodeURIComponent(question.id)}`, 'POST', answer)
+    await reload()
+  } catch (error) {
+    if (pendingQuestion.value?.id === question.id) questionProblem.value = messageOf(error)
+  } finally { answeringQuestion.value = false }
+}
 const timeline = computed(()=>conversationTimeline(snapshot.value?.messages ?? [],snapshot.value?.command_audit_changes ?? []))
 const visibility=useDocumentVisibility()
 const focused=useWindowFocus()
@@ -764,6 +789,24 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
       </div>
     </div>
     <div data-testid="chat-composer" class="reading-column mx-auto flex max-h-[75%] w-full max-w-3xl shrink-0 flex-col gap-2 px-3 py-2 sm:px-6" @dragover.prevent @drop.prevent.capture="drop" @paste.capture="paste">
+      <form v-if="pendingQuestion" class="min-h-0 space-y-2 overflow-y-auto rounded-xl border border-default p-3"
+        @submit.prevent="answerQuestion({kind:'text',text:questionText})">
+        <div v-if="!snapshot?.pending_question && questions.length > 1" class="flex items-center gap-2 text-sm text-muted">
+          <span>{{ t('Вопрос {0} из {1}', questionIndex + 1, questions.length) }}</span>
+          <UButton type="button" size="xs" variant="ghost" icon="i-lucide-chevron-left" :aria-label="t('Предыдущий вопрос')" :disabled="answeringQuestion" @click="moveQuestion(-1)" />
+          <UButton type="button" size="xs" variant="ghost" icon="i-lucide-chevron-right" :aria-label="t('Следующий вопрос')" :disabled="answeringQuestion" @click="moveQuestion(1)" />
+        </div>
+        <p class="whitespace-pre-wrap break-words text-sm font-medium">{{ pendingQuestion.prompt }}</p>
+        <div class="flex flex-wrap gap-2">
+          <UButton v-for="(option,index) in pendingQuestion.options" :key="index" type="button" size="sm" variant="outline"
+            :label="option" :disabled="answeringQuestion" @click="answerQuestion({kind:'choice',index})" />
+        </div>
+        <div class="flex items-center gap-2">
+          <UInput v-model="questionText" class="flex-1" :aria-label="t('Свой вариант')" :placeholder="t('Свой вариант')" :maxlength="4000" :disabled="answeringQuestion" />
+          <UButton type="submit" :label="t('Ответить')" :disabled="!questionText.trim() || answeringQuestion" />
+        </div>
+        <p v-if="questionProblem" role="alert" class="text-sm text-error">{{ questionProblem }}</p>
+      </form>
       <div v-if="problem || draftState.missingFiles.length || snapshot?.blocked_reason && snapshot.queued.length || attachmentsOpen || files.length || snapshot?.plan || snapshot?.subagents?.length || snapshot?.command_approvals?.length" class="min-h-0 space-y-3 overflow-y-auto overscroll-contain">
         <div v-if="problem" class="space-y-1">
           <p role="alert" class="text-sm text-error break-words">{{ t(problem) }}</p>

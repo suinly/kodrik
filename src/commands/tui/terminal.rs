@@ -148,6 +148,7 @@ impl Tui {
             || app.model_picker.is_some()
             || app.remote_grant.is_some()
             || app.skill_picker.is_some()
+            || app.question_visible()
             || app.navigation.selected.is_some()
         {
             self.terminal.hide_cursor()?;
@@ -166,6 +167,7 @@ impl Tui {
             || app.remote_grant.is_some()
             || app.skill_picker.is_some()
             || app.sessions.is_some()
+            || app.question_visible()
             || selecting
         {
             Vec::new()

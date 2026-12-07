@@ -21,6 +21,8 @@ mod session_commands;
 mod session_picker;
 #[path = "telegram_login.rs"]
 mod telegram_login;
+#[path = "telegram_questions.rs"]
+mod telegram_questions;
 
 use crate::{
     Interface, MessageId,
@@ -272,40 +274,11 @@ impl GatewayRunner {
                 );
                 continue;
             };
-            let chat = chat.to_owned();
             let delivery_gateway = self.clone();
             recovery_tasks.spawn(async move {
-                let reply = crate::agent::tools::telegram_reply::ReplyContext::new(
-                    interface.clone(),
-                    chat.clone(),
-                    None,
-                );
-                let report = crate::agent::tools::telegram_reply::REPLY_CONTEXT
-                    .scope(
-                        reply.clone(),
-                        runner.recover(crate::agent::recovery::RecoveryTarget::Conversation(id)),
-                    )
-                    .await?;
-                for (id, reason) in report.blocked {
-                    log::warn!("Recovery blocked for {id}: {reason}");
-                }
-                if runner.has_inbox() {
-                    drop(reply.take_final_delivery().await);
-                    delivery_gateway
-                        .flush_deliveries(
-                            &runner,
-                            interface.as_ref(),
-                            &format!("{}:{}", interface.id(), chat),
-                        )
-                        .await?;
-                } else {
-                    for (_, answer) in report.completed {
-                        if reply.delivered().await.is_none() {
-                            interface.send(&chat, &answer.content).await?;
-                        }
-                    }
-                }
-                Ok::<_, anyhow::Error>(())
+                delivery_gateway
+                    .recover_telegram_conversation(&runner, interface, id)
+                    .await
             });
         }
         let mut restart = self.restart.as_ref().map(|restart| restart.subscribe());
@@ -369,12 +342,24 @@ impl GatewayRunner {
                     }
                 },
                 _=delivery_tick.tick()=>{
-                    let jobs=if let Some(runners)=&gateway.chat_runners {runners.iter().map(|(id,runner)|(id.clone(),runner.clone())).collect::<Vec<_>>()} else {gateway.agent_runner.unfinished_conversations().await?.into_iter().map(|id|(id,gateway.agent_runner.clone())).collect()};
+                    let jobs=if let Some(runners)=&gateway.chat_runners {runners.iter().map(|(id,runner)|(id.clone(),runner.clone())).collect::<Vec<_>>()} else {{
+                        let mut ids = gateway.agent_runner.unfinished_conversations().await?;
+                        if let Some(store) = gateway.agent_runner.sqlite_store() {
+                            ids.extend(store.unpublished_telegram_question_conversations().await?);
+                        }
+                        ids.sort_by(|a,b| a.as_str().cmp(b.as_str()));
+                        ids.dedup();
+                        ids.into_iter().map(|id|(id,gateway.agent_runner.clone())).collect()
+                    }};
                     for (id,runner) in jobs {
                         let Some((interface,chat))=id.as_str().rsplit_once(':') else {continue};
                         let Some(interface)=gateway.interfaces.iter().find(|i|i.id().0==interface&&i.allows_recipient(chat)).cloned() else {continue};
                         let delivery_gateway=gateway.clone();
-                        recovery_tasks.spawn(async move {delivery_gateway.flush_deliveries(&runner,interface.as_ref(),id.as_str()).await});
+                        recovery_tasks.spawn(async move {
+                            let question = delivery_gateway.show_telegram_question(&runner, interface.as_ref(), &id).await;
+                            delivery_gateway.flush_deliveries(&runner,interface.as_ref(),id.as_str()).await?;
+                            question
+                        });
                     }
                 },
                 result = interface_tasks.join_next(), if !interface_tasks.is_empty() => {
@@ -408,14 +393,15 @@ impl GatewayRunner {
                         let interfaces = gateway.interfaces.clone();
                         background.spawn(async move { reminders.run(interfaces).await });
                     }
-                    if gateway.handle_session_command(&message).await? {
+                    let question_response = message.is_telegram_question_response();
+                    if !question_response && gateway.handle_session_command(&message).await? {
                         message.acknowledge();
                         continue;
                     }
                     let admission_id=message.session_id();
                     let admission_runner=gateway.runner_for(&admission_id)?;
                     let control=message.guest_query_id.is_none() && message.images.is_empty() && message.files.is_empty() && matches!(message.text.trim(),"/stop"|"/new");
-                    if admission_runner.has_inbox() {
+                    if !question_response && admission_runner.has_inbox() {
                         let mode=if control || message.is_group || message.guest_query_id.is_some() {crate::agent::inbox::BusyMode::FollowUp}else{crate::agent::inbox::BusyMode::Steer};
                         match admission_runner.submit(crate::agent::inbox::SubmissionRequest::new(&admission_id,message.clone(),mode)).await {
                             Ok(admitted)=>{message.acknowledge();if admitted.duplicate {continue;}},
@@ -431,7 +417,7 @@ impl GatewayRunner {
                         gateway.runner_for(&id)?.cancel_conversation(&id).await?;
                         message.acknowledge();
                     }
-                    if !admission_runner.has_inbox() {message.acknowledge();}
+                    if !question_response && !admission_runner.has_inbox() {message.acknowledge();}
                     if message.guest_query_id.is_none() {
                         if let Some(proactive) = &self.proactive { proactive.note_activity(); }
                     }
@@ -573,6 +559,17 @@ impl GatewayRunner {
                 message.acknowledge();
                 continue;
             }
+            if message.is_telegram_question_response() {
+                if let Err(error) =
+                    Box::pin(self.handle_telegram_question_response(&message, false)).await
+                {
+                    // A storage error before acknowledgment leaves the Telegram update
+                    // unconfirmed for retry; a recovery error after acknowledgment does not
+                    // undo the committed answer.
+                    warn!("Telegram question response failed: {error:#}");
+                }
+                continue;
+            }
             let id = message.session_id();
             let durable = self.runner_for(&id)?.has_inbox();
             if durable
@@ -618,11 +615,11 @@ impl GatewayRunner {
                 }
             }
             {
-                let response = self.handle_event(
+                let response = Box::pin(self.handle_event(
                     Event::Message(message),
                     Some(cancelled),
                     Some(&mut input_rx),
-                );
+                ));
                 tokio::pin!(response);
                 loop {
                     tokio::select! {
@@ -635,6 +632,28 @@ impl GatewayRunner {
                                 receiving = false;
                                 continue;
                             };
+                            if message.is_telegram_question_response() {
+                                let answer = Box::pin(self.handle_telegram_question_response(&message, true));
+                                tokio::pin!(answer);
+                                // Publication may still be saving the message binding inside response.
+                                let finished = tokio::select! {
+                                    result = &mut response => {
+                                        result?;
+                                        if let Err(error) = answer.await {
+                                            warn!("Telegram question response failed: {error:#}");
+                                        }
+                                        true
+                                    }
+                                    result = &mut answer => {
+                                        if let Err(error) = result {
+                                            warn!("Telegram question response failed: {error:#}");
+                                        }
+                                        false
+                                    }
+                                };
+                                if finished { break; }
+                                continue;
+                            }
                             if message.guest_query_id.is_none() && message.images.is_empty() && message.files.is_empty() && matches!(message.text.trim(), "/new" | "/stop") {
                                 let _ = cancel.send(());
                                 stopped = true;
@@ -662,6 +681,12 @@ impl GatewayRunner {
             }
             if stopped {
                 continue;
+            }
+            if durable
+                && let Some(next) = self.runner_for(&id)?.next_input(&id).await?
+                && next.async_answer_generation.is_some()
+            {
+                pending.push_front(next);
             }
             // Input arriving after the agent's final check continues only after saving.
             while let Ok(input) = input_rx.try_recv() {
@@ -745,12 +770,12 @@ impl GatewayRunner {
             let (agent_cancel, agent_cancelled) = oneshot::channel();
             let (delivery_cancel, delivery_cancelled) = tokio::sync::watch::channel(false);
             crate::audit::scope(context, async {
-                let response = self.handle_event_inner(
+                let response = Box::pin(self.handle_event_inner(
                     event,
                     Some(agent_cancelled),
                     incoming,
                     Some(delivery_cancelled),
-                );
+                ));
                 tokio::pin!(response);
                 tokio::select! {
                     result = &mut response => result,
@@ -765,7 +790,7 @@ impl GatewayRunner {
         } else {
             crate::audit::scope(
                 context,
-                self.handle_event_inner(event, None, incoming, None),
+                Box::pin(self.handle_event_inner(event, None, incoming, None)),
             )
             .await
         };
@@ -928,8 +953,41 @@ impl GatewayRunner {
                             incoming
                         ),
                     ),
-                    Self::show_progress(interface.as_ref(), &conversation_id, rx),
+                    Box::pin(Self::show_progress_with_questions(
+                        interface.as_ref(),
+                        &conversation_id,
+                        rx,
+                        Some((self, agent_runner, &delivery_session))
+                    )),
                 );
+
+                if !response
+                    .as_ref()
+                    .is_err_and(|e| e.is::<crate::agent::tools::ask_user::Waiting>())
+                    && let Err(error) = self
+                        .show_telegram_question(agent_runner, interface.as_ref(), &delivery_session)
+                        .await
+                {
+                    warn!("Could not publish Telegram question: {error:#}");
+                }
+
+                if response
+                    .as_ref()
+                    .is_err_and(|e| e.is::<crate::agent::tools::ask_user::Waiting>())
+                {
+                    for id in [status_id, preview_id].into_iter().flatten() {
+                        if let Err(error) = interface.delete(&conversation_id, &id).await {
+                            warn!("Could not remove reply progress: {error:#}");
+                        }
+                    }
+                    if let Err(error) = self
+                        .show_telegram_question(agent_runner, interface.as_ref(), &delivery_session)
+                        .await
+                    {
+                        warn!("Could not publish Telegram question: {error:#}");
+                    }
+                    return Ok(());
+                }
 
                 if response.as_ref().is_err_and(|e| {
                     e.is::<crate::agent::recovery::Suspended>()
@@ -1145,10 +1203,26 @@ impl GatewayRunner {
         }
     }
 
+    #[cfg(test)]
     async fn show_progress(
         interface: &dyn Interface,
         conversation_id: &str,
+        rx: mpsc::Receiver<AgentEvent>,
+    ) -> (
+        Option<MessageId>,
+        String,
+        Option<String>,
+        Option<MessageId>,
+        bool,
+    ) {
+        Self::show_progress_with_questions(interface, conversation_id, rx, None).await
+    }
+
+    async fn show_progress_with_questions(
+        interface: &dyn Interface,
+        conversation_id: &str,
         mut rx: mpsc::Receiver<AgentEvent>,
+        questions: Option<(&Self, &AgentRunner, &SessionId)>,
     ) -> (
         Option<MessageId>,
         String,
@@ -1295,7 +1369,12 @@ impl GatewayRunner {
                             false
                         }
                         Some(AgentEvent::ToolOutput { .. }) => false,
-                        Some(AgentEvent::ToolFinished { call_id, failed, .. }) => {
+                        Some(AgentEvent::ToolFinished { call_id, failed, output }) => {
+                            if !failed && output["status"] == "pending" && output.get("question_id").is_some()
+                                && let Some((gateway, runner, id)) = questions
+                                && let Err(error) = gateway.show_telegram_question(runner, interface, id).await {
+                                warn!("Could not publish Telegram question: {error:#}");
+                            }
                             info!("Tool finished ({call_id}), failed={failed}");
                             continue;
                         }

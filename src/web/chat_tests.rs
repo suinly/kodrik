@@ -16,6 +16,166 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+#[tokio::test]
+async fn web_ask_user_answer_is_bound_to_question_and_dialogue() {
+    use crate::agent::{
+        run_state::{Checkpoint, RunPhase},
+        session::{Session, SessionId},
+        tools::ask_user::{PendingQuestion, Question},
+    };
+    let fixture = Fixture::new().await;
+    let id = fixture.create().await;
+    let other = fixture.create().await;
+    let id = SessionId::new(id);
+    let mut session = Session::new(id.clone());
+    let args = json!({"question":"Choose", "options":["One","Two"]});
+    let call = ToolCall {
+        call_id: "question-call".into(),
+        name: "ask_user".into(),
+        arguments: args.clone(),
+    };
+    session.push(Message::ToolCall(call.clone()));
+    let mut cp = Checkpoint::new(&fixture.sessions, &id, &session);
+    cp.record.web_chat = true;
+    cp.record.isolated = Some(false);
+    cp.record.pending_calls.push(call);
+    let question_id = uuid::Uuid::new_v4();
+    cp.save(
+        &session,
+        RunPhase::AwaitingAnswer {
+            question: Box::new(PendingQuestion {
+                telegram_message_id: None,
+                id: question_id,
+                call_id: "question-call".into(),
+                generation: session.generation().into(),
+                recipient: "web".into(),
+                question: Question::parse(args).unwrap(),
+            }),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let snapshot = fixture
+        .request(
+            reqwest::Method::GET,
+            &format!("sessions/{}/run", id.as_str()),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["pending_question"],
+        json!({"id":question_id,"prompt":"Choose","options":["One","Two"]})
+    );
+    let send = |session: &str, body: Value| {
+        fixture
+            .request(
+                reqwest::Method::POST,
+                &format!("sessions/{session}/questions/{question_id}"),
+            )
+            .json(&body)
+            .send()
+    };
+    assert_eq!(
+        send(&other, json!({"kind":"choice","index":0}))
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        send(id.as_str(), json!({"kind":"choice","index":5}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        send(id.as_str(), json!({"kind":"choice","index":1}))
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    assert_eq!(
+        send(id.as_str(), json!({"kind":"choice","index":0}))
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let result = fixture
+        .sessions
+        .tool_execution(&cp.record.id, "question-call")
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        result.output,
+        json!({"kind":"choice","index":1,"text":"Two"})
+    );
+}
+#[tokio::test]
+async fn web_ask_user_keeps_question_after_turn_and_answer_starts_next_turn() {
+    let f = Fixture::new().await;
+    let id = f.create().await;
+    let other = f.create().await;
+    let response = f
+        .request(reqwest::Method::POST, "send")
+        .json(&json!({"id":id,"text":"post an async question","request_id":uuid::Uuid::new_v4()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let snapshot = || async {
+        f.request(reqwest::Method::GET, &format!("sessions/{id}/run"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    f.idle(&id).await;
+    let before = snapshot().await;
+    assert!(before["pending_question"].is_null());
+    let question = &before["async_questions"][0];
+    assert_eq!(question["prompt"], "Choose a direction");
+    assert!(
+        before["messages"]
+            .to_string()
+            .contains("Independent work finished")
+    );
+    let question_id = question["id"].as_str().unwrap();
+    let answer = |session: &str| {
+        f.request(
+            reqwest::Method::POST,
+            &format!("sessions/{session}/questions/{question_id}"),
+        )
+        .json(&json!({"kind":"choice","index":1}))
+        .send()
+    };
+    assert_eq!(answer(&other).await.unwrap().status(), 409);
+    assert_eq!(answer(&id).await.unwrap().status(), 202);
+    assert_eq!(answer(&id).await.unwrap().status(), 409);
+    f.idle(&id).await;
+    let after = snapshot().await;
+    assert_eq!(after["async_questions"], json!([]));
+    let messages = after["messages"].to_string();
+    assert!(messages.contains("Answer received: South"), "{messages}");
+    assert!(
+        !messages.contains("Answer to an earlier ask_user question:"),
+        "{messages}"
+    );
+}
+
 use tokio::sync::mpsc;
 
 #[path = "chat_approvals_tests.rs"]
@@ -424,6 +584,36 @@ impl LlmProvider for FakeLlm {
                 _ => None,
             })
             .unwrap_or("");
+        if text == "post an async question" {
+            if matches!(context.messages.last(), Some(Message::User(_))) {
+                assert!(tools.iter().any(|tool| tool.name() == "ask_user"
+                    && tool.description().contains("without pausing")));
+                return Ok((
+                    vec![Message::ToolCall(ToolCall {
+                        call_id: "web-async-question".into(),
+                        name: "ask_user".into(),
+                        arguments: json!({"question":"Choose a direction", "options":["North","South"]}),
+                    })],
+                    None,
+                ));
+            }
+            return Ok((
+                vec![Message::Assistant(AssistantMessage {
+                    content: "Independent work finished".into(),
+                })],
+                None,
+            ));
+        }
+        if crate::agent::tools::ask_user::async_answer_quote(text)
+            .is_some_and(|quote| quote.ends_with("South"))
+        {
+            return Ok((
+                vec![Message::Assistant(AssistantMessage {
+                    content: "Answer received: South".into(),
+                })],
+                None,
+            ));
+        }
         if text == "check rich reply guidance" {
             let rich = context.turn_clocks.iter().any(|(_, note)| {
                 note.contains("show_ui") && note.contains("without a separate request")

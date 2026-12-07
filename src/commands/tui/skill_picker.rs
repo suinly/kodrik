@@ -225,9 +225,9 @@ impl SkillPicker {
         let accent = Style::default().fg(Color::Cyan);
         let muted = Style::default().add_modifier(Modifier::DIM);
         let areas = Layout::vertical([
-            Constraint::Length(1),
+            Constraint::Length(2),
             Constraint::Min(2),
-            Constraint::Length(3),
+            Constraint::Length(2),
             Constraint::Length(if self.searching { 1 } else { 2 }),
         ])
         .split(frame.area());

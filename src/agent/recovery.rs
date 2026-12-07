@@ -201,6 +201,9 @@ impl AgentRunner {
             if !target.matches(&run.conversation_id) {
                 continue;
             }
+            if !run.cancel_requested && matches!(run.phase, RunPhase::AwaitingAnswer { .. }) {
+                continue;
+            }
             if !run.cancel_requested
                 && run.isolated != Some(self.agent.isolated())
                 && store.pending_remote_target(&run).await?.is_none()
@@ -225,7 +228,10 @@ impl AgentRunner {
             let Some((record, mut session)) = store.load_run(&id).await? else {
                 continue;
             };
-            if record.phase.terminal() {
+            if record.phase.terminal()
+                || (!record.cancel_requested
+                    && matches!(record.phase, RunPhase::AwaitingAnswer { .. }))
+            {
                 continue;
             }
             let _local = self
@@ -238,7 +244,10 @@ impl AgentRunner {
                 report.cancelled.push(id);
                 continue;
             }
-            if store.pending_remote_target(&cp.record).await?.is_some() {
+            if store.pending_remote_target(&cp.record).await?.is_some()
+                && (cp.record.question_environment.is_none()
+                    || matches!(cp.record.phase, RunPhase::ExecutingTool { .. }))
+            {
                 super::run_state::CURRENT_EXECUTION
                     .scope(
                         cp.ownership.clone(),
@@ -356,6 +365,7 @@ impl AgentRunner {
             self.finish_run(&session, Some(&mut cp), &response).await?;
             match response {
                 Ok(answer) => report.completed.push((id, answer)),
+                Err(error) if error.is::<super::tools::ask_user::Waiting>() => {}
                 Err(error) => {
                     report.blocked.push((id, format!("{error:#}")));
                 }

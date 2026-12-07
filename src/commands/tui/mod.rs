@@ -9,6 +9,7 @@ mod instance;
 mod markdown;
 mod models;
 mod navigation;
+mod question_picker;
 pub(crate) mod remote;
 #[cfg(test)]
 mod remote_tests;
@@ -324,6 +325,55 @@ async fn run_session_inner(
             },
             _ = &mut shutdown => { app.should_quit = true; runner.suspend(); },
             event = next_terminal_event() => {
+                if let Ok(ref event) = event
+                    && let Some(action) = app.question_event(event)
+                {
+                    use question_picker::Action;
+                    let result = match action {
+                        Action::Submit(question_id, answer) if app.pending_question.is_none() => async {
+                            let message = runner.answer_async_question(&session_id,app.session.as_ref().ok_or_else(||anyhow::anyhow!("Missing question session"))?,question_id,"local_tui",answer).await?.ok_or_else(||anyhow::anyhow!("Question no longer pending"))?;
+                            input_tx.send(message)?;
+                            refresh_waiting(&mut app, &runner, &session_id).await;
+                            Ok(())
+                        }.await,
+                        Action::Close => Ok(()),
+                        Action::Submit(question_id, answer) if !recovering && idle_inputs.is_some() => async {
+                            let store = runner.sqlite_store().ok_or_else(|| anyhow::anyhow!("Missing session store"))?;
+                            let run = store.unfinished_runs().await?.into_iter().find(|r| r.conversation_id == session_id.as_str()).ok_or_else(|| anyhow::anyhow!("Question no longer pending"))?;
+                            anyhow::ensure!(store.answer_question(&run.id, &SessionId::new(&run.session_id), question_id, "local_tui", answer).await?, "Question no longer pending");
+                            app.set_pending_question(None);
+                            if let Ok(session) = runner.load_session(session_id.clone()).await {
+                                refresh_history(&mut app, &session);
+                            }
+                            let inputs = idle_inputs.take().unwrap();
+                            let runner = runner.clone();
+                            let id = session_id.clone();
+                            app.status = Status::Working;
+                            app.task_started_at = Some(chrono::Utc::now());
+                            app.task_finished_at = None;
+                            requests.spawn(async move {
+                                let result = async {
+                                    let report = runner.recover(crate::agent::recovery::RecoveryTarget::Conversation(id)).await?;
+                                    if let Some((_, reason)) = report.blocked.into_iter().next() { anyhow::bail!("{reason}"); }
+                                    if let Some((_, answer)) = report.completed.into_iter().next() { Ok(answer) }
+                                    else { Err(crate::agent::tools::ask_user::Waiting.into()) }
+                                }.await;
+                                (result, inputs)
+                            });
+                            Ok(())
+                        }.await,
+                        Action::Cancel if !recovering => runner.cancel_conversation(&session_id).await.map(|()| {
+                            app.set_pending_question(None);
+                            app.status = Status::Stopped;
+                        }),
+                        Action::Exit => { app.should_quit = true; runner.suspend(); Ok(()) },
+                        Action::Submit(..) | Action::Cancel => Err(anyhow::anyhow!(app.language.pick("Please wait a moment", "Подождите немного"))),
+                        Action::Handled => Ok(()),
+                    };
+                    if let Err(error) = result { app.question_picker.error = error.to_string(); }
+                    redraw = true;
+                    continue;
+                }
                 match event {
                     Ok(Event::Key(key)) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
                         if matches!(key.code, KeyCode::Enter | KeyCode::Esc) && key.kind != KeyEventKind::Press {
@@ -664,6 +714,9 @@ async fn run_session_inner(
                         }
                         app.status = Status::Done;
                     }
+                    Ok(Err(error)) if error.is::<crate::agent::tools::ask_user::Waiting>() => {
+                        app.status = Status::Ready;
+                    }
                     Ok(Err(error)) => {
                         app.streaming_message = None;
                         app.push_kodrik_message(format!("{}: {error:#}", app.language.pick("Error", "Ошибка")));
@@ -954,17 +1007,44 @@ async fn refresh_waiting(
                 .iter()
                 .filter(|m| m.role == AppMessageRole::User)
                 .count();
+            let mut shown_replies = app.shown_async_answers;
             let mut changed = false;
             for user in view
                 .session
                 .messages()
                 .iter()
                 .filter_map(Message::visible_user)
+                .filter(|user| {
+                    crate::agent::tools::ask_user::async_answer_quote(&user.content).is_none()
+                })
                 .skip(shown)
             {
                 app.push_user_with_images(&user.content, user.images.clone());
                 changed = true;
             }
+            for quote in view
+                .session
+                .messages()
+                .iter()
+                .filter_map(Message::visible_user)
+                .filter_map(|user| crate::agent::tools::ask_user::async_answer_quote(&user.content))
+                .skip(shown_replies)
+            {
+                app.messages.push(app::AppMessage {
+                    role: AppMessageRole::QuestionReply,
+                    content: quote,
+                });
+                shown_replies += 1;
+                changed = true;
+            }
+            app.shown_async_answers = shown_replies;
+            let question = view
+                .run
+                .as_ref()
+                .filter(|r| r.run.conversation_id == conversation.as_str())
+                .and_then(|r| crate::agent::tools::ask_user::visible_question(&r.run, "local_tui"));
+            changed |= app.set_pending_question(question);
+            changed |= app.set_async_questions(view.local_questions);
             reconcile_waiting(app, &view.queued) | changed
         }
         Err(error) => {
@@ -1247,6 +1327,75 @@ async fn select_message_version(
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn saved_question_answer_appears_as_a_quoted_reply_without_adding_a_user_turn() {
+    use crate::agent::message::{ToolCall, ToolResult};
+    let mut session = Session::new(SessionId::new("question"));
+    session.push(Message::ToolCall(ToolCall {
+        call_id: "q".into(), name: "ask_user".into(),
+        arguments: serde_json::json!({"question":"Which way?\nPick one.","options":["North","South"]}),
+    }));
+    session.push(Message::ToolResult(ToolResult {
+        call_id: "q".into(),
+        content: serde_json::json!({"kind":"choice","index":1,"text":"South"}).into(),
+    }));
+    let mut app = App::default();
+    restore_history(&mut app, &session);
+    assert_eq!(app.messages.len(), 1);
+    assert_eq!(
+        app.messages[0].content,
+        "> Which way?\n> Pick one.\n\nSouth"
+    );
+    assert!(app.messages[0].role != AppMessageRole::User);
+}
+
+#[cfg(test)]
+#[test]
+fn nonblocking_question_call_is_named_in_live_and_restored_history() {
+    use crate::agent::message::{ToolCall, ToolResult};
+    let mut session = Session::new(SessionId::new("question"));
+    let call = ToolCall {
+        call_id: "q".into(),
+        name: "ask_user".into(),
+        arguments: serde_json::json!({"question":"Which way?","options":["North","South"],"blocking":false}),
+    };
+    let output = serde_json::json!({"status":"pending","question_id":uuid::Uuid::new_v4()});
+    let mut live = App::default();
+    show_progress(
+        &mut live,
+        AgentEvent::ToolStarted {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        },
+    );
+    show_progress(
+        &mut live,
+        AgentEvent::ToolFinished {
+            call_id: call.call_id.clone(),
+            failed: false,
+            output: output.clone(),
+        },
+    );
+    session.push(Message::ToolCall(call));
+    session.push(Message::ToolResult(ToolResult {
+        call_id: "q".into(),
+        content: output.into(),
+    }));
+    let mut restored = App::default();
+    restore_history(&mut restored, &session);
+    for app in [live, restored] {
+        assert_eq!(app.messages.len(), 1);
+        assert!(
+            app.messages[0].content.starts_with("ask_user — "),
+            "{}",
+            app.messages[0].content
+        );
+        assert!(!app.messages[0].content.contains("question_id"));
+    }
+}
+
 fn restore_history(app: &mut App, session: &Session) {
     if app.session.as_ref() != Some(session.id()) || app.session_generation != session.generation()
     {
@@ -1257,13 +1406,30 @@ fn restore_history(app: &mut App, session: &Session) {
     app.session_generation = session.generation().to_owned();
     app.plan = None;
     app.plan_completed = false;
+    app.shown_async_answers = 0;
+    let mut questions = HashMap::new();
     for message in session.messages() {
         match message {
             Message::User(message) if !message.is_wakeup_event() => {
-                app.push_user_with_images(&message.content, message.images.clone())
+                if let Some(content) =
+                    crate::agent::tools::ask_user::async_answer_quote(&message.content)
+                {
+                    app.messages.push(app::AppMessage {
+                        role: AppMessageRole::QuestionReply,
+                        content,
+                    });
+                    app.shown_async_answers += 1;
+                } else {
+                    app.push_user_with_images(&message.content, message.images.clone());
+                }
             }
             Message::User(_) => {}
             Message::Assistant(message) => app.push_kodrik_message(message.content.clone()),
+            Message::ToolCall(call)
+                if call.name == "ask_user" && call.arguments["question"].is_string() =>
+            {
+                questions.insert(&call.call_id, call);
+            }
             Message::ToolCall(call) => {
                 show_progress(
                     app,
@@ -1275,6 +1441,29 @@ fn restore_history(app: &mut App, session: &Session) {
                 );
             }
             Message::ToolResult(result) => {
+                if let Some(call) = questions.remove(&result.call_id) {
+                    let output = &result.content.output;
+                    if matches!(output["kind"].as_str(), Some("choice" | "text"))
+                        && let Some(text) = output["text"].as_str()
+                    {
+                        app.messages.push(app::AppMessage {
+                            role: AppMessageRole::QuestionReply,
+                            content: crate::agent::tools::ask_user::reply_quote(
+                                call.arguments["question"].as_str().unwrap(),
+                                text,
+                            ),
+                        });
+                        continue;
+                    }
+                    show_progress(
+                        app,
+                        AgentEvent::ToolStarted {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        },
+                    );
+                }
                 project_progress(
                     app,
                     AgentEvent::ToolFinished {
@@ -1327,7 +1516,10 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     restore_history(&mut saved, session);
     let source_changed = app.session != saved.session;
     app.session_generation = saved.session_generation;
+    app.shown_async_answers = saved.shown_async_answers;
     if source_changed {
+        app.set_pending_question(None);
+        app.set_async_questions(vec![]);
         app.job_updates.clear();
     }
     let jobs_changed = app.merge_job_updates(saved.job_updates);
@@ -1508,6 +1700,13 @@ async fn next_terminal_event() -> std::io::Result<Event> {
     }
 }
 
+fn is_async_question_receipt(output: &serde_json::Value) -> bool {
+    output["status"] == "pending"
+        && output["question_id"]
+            .as_str()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
 fn show_progress(app: &mut App, event: AgentEvent) -> bool {
     project_progress(app, event, true, Vec::new())
 }
@@ -1532,6 +1731,7 @@ async fn show_local_progress(
         return Ok(());
     }
     let consumed = matches!(&event, AgentEvent::InputConsumed);
+    let question_posted = matches!(&event, AgentEvent::ToolFinished { output, failed: false, .. } if is_async_question_receipt(output));
     let switched = match &event {
         AgentEvent::SessionChanged { session_id, .. } => Some(session_id.clone()),
         _ => None,
@@ -1554,7 +1754,7 @@ async fn show_local_progress(
             Err(error) => log::warn!("Could not reload switched TUI session: {error:#}"),
         }
     }
-    if consumed || switched.is_some() {
+    if consumed || switched.is_some() || question_posted {
         refresh_waiting(app, runner, conversation).await;
     }
     Ok(())
@@ -1698,6 +1898,11 @@ fn project_progress(
             failed,
             output,
         } => {
+            let question_posted = !failed && is_async_question_receipt(&output);
+            if question_posted && !app.pending_tools.contains_key(&call_id) {
+                // Progress events are best effort; recovery renders the saved call by name.
+                return false;
+            }
             if images.is_empty()
                 && !failed
                 && output == "Plan updated"
@@ -1748,7 +1953,7 @@ fn project_progress(
                 .then(|| output["changed_files"].as_array())
                 .flatten();
             let full = app.full_tools.entry(full_index).or_default();
-            let result = if command_result.is_some() || job.is_some() {
+            let result = if command_result.is_some() || job.is_some() || question_posted {
                 String::new()
             } else {
                 transcript::result_payload(&output, failed)
@@ -1801,6 +2006,14 @@ fn project_progress(
                     .map_or_else(String::new, |(_, arguments)| arguments.to_owned());
                 append_tool_details(full, &expanded);
                 (false, status, details)
+            } else if question_posted {
+                (
+                    false,
+                    app.language
+                        .pick("question sent", "вопрос отправлен")
+                        .into(),
+                    String::new(),
+                )
             } else if waiting {
                 let (status, label) = match output["status"].as_str() {
                     Some("running") => ("running", app.language.pick("running", "выполняется")),

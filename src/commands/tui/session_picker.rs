@@ -6,7 +6,7 @@ use tokio::task::JoinHandle;
 pub(super) type Rows = Vec<(SessionId, String)>;
 type Result = anyhow::Result<Rows>;
 
-pub(super) const SEARCH_ROWS: u16 = 1;
+pub(super) const SEARCH_ROWS: u16 = 2;
 
 #[derive(Default)]
 pub(super) struct Pages(Option<(usize, JoinHandle<Result>)>);

@@ -217,15 +217,16 @@ fn message_block(message: &AppMessage, width: u16) -> Block {
     if matches!(message.role, AppMessageRole::Tool(_)) {
         return tool_block(message, width);
     }
-    let text = ui::message_text(message);
+    let text = if message.role == AppMessageRole::QuestionReply {
+        ui::question_reply_text(message, width)
+    } else {
+        ui::message_text(message)
+    };
     let paragraph = Paragraph::new(text.clone()).wrap(Wrap { trim: false });
     let height = ui::message_height(message, &paragraph, width);
     let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
     ui::render_message(message, &paragraph, &mut buffer);
-    let user = matches!(
-        message.role,
-        AppMessageRole::User | AppMessageRole::PendingUser
-    );
+    let user = ui::uses_user_background(message.role);
     let mut rows = Vec::new();
     if user {
         rows.push(Row::blank(width, Color::Reset));
@@ -233,7 +234,8 @@ fn message_block(message: &AppMessage, width: u16) -> Block {
     rows.extend((0..height).map(|y| Row::capture(&buffer, y)));
 
     // Keep the original logical line, including whitespace discarded at a wrap.
-    let content_width = width.saturating_sub(3).max(1);
+    let indent = ui::MESSAGE_INDENT;
+    let content_width = width.saturating_sub(indent).max(1);
     let mut y = 1 + usize::from(user);
     for line in text.lines {
         let source: Arc<str> = Arc::from(
@@ -254,7 +256,7 @@ fn message_block(message: &AppMessage, width: u16) -> Block {
                 .filter_map(|grapheme| {
                     let x = column;
                     column += Span::raw(grapheme.symbol).width();
-                    (x >= 3).then_some(grapheme.symbol)
+                    (x >= usize::from(indent)).then_some(grapheme.symbol)
                 })
                 .collect::<String>();
             let visible = visible.trim_end_matches(' ');
@@ -264,7 +266,7 @@ fn message_block(message: &AppMessage, width: u16) -> Block {
             let end = (start + visible.len()).min(source.len());
             row.source = source.clone();
             row.range = start..end;
-            row.x = 3;
+            row.x = indent;
             row.semantic = true;
             offset = end;
             y += 1;

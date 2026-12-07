@@ -175,6 +175,12 @@ paginated session-list API.
 
 In slash-command suggestions, Enter runs the highlighted command directly;
 Tab only completes its name. `/language`, `/audit` and `/models` open keyboard choices.
+
+When Kodrik asks a question, use ↑/↓ or j/k and Enter, or click a choice. Select
+**Your own answer** to type a reply in a separate field, then press Enter to
+send it. Esc returns from the field to the choices; Esc on the choices stops
+the waiting run. The accepted answer appears under a quote of the question in
+the transcript. Your regular chat draft is not sent or changed.
 Model selection is saved on the server for this conversation only, and requires
 an idle conversation with no queued requests. It does not change the laptop's
 provider configuration or grant additional local access.
