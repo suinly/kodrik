@@ -972,7 +972,12 @@ impl SqliteSessionStore {
             record.status=crate::agent::inbox::SubmissionStatus::Done;
             crate::agent::inbox::write_record(&tx,&record)?;
             tx.execute("INSERT INTO inbox_controls VALUES(?1,'Stopped by user; queued follow-ups require new input') ON CONFLICT(conversation_id) DO UPDATE SET reason=excluded.reason",[conversation])?;
-            let ids=tx.prepare("SELECT id FROM submissions WHERE conversation_id=?1 AND status='Queued' AND sequence<?2 AND json_extract(payload,'$.request.mode')='Steer'")?.query_map(params![conversation,record.sequence],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+            let removed = tx.execute("DELETE FROM async_questions WHERE run_id IN (SELECT id FROM runs WHERE conversation_id=?1)", [conversation])?;
+            if removed > 0 {
+                tx.execute("UPDATE schema_meta SET value=CAST(value AS INTEGER)+1 WHERE key='run_view_revision'", [])?;
+            }
+            // An answer may have been queued while the control was waiting to commit.
+            let ids=tx.prepare("SELECT id FROM submissions WHERE conversation_id=?1 AND status='Queued' AND json_extract(payload,'$.request.mode')='Steer' AND (sequence<?2 OR json_extract(payload,'$.request.message.async_answer_generation') IS NOT NULL)")?.query_map(params![conversation,record.sequence],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
             for id in ids {let mut record=crate::agent::inbox::read_record(&tx,&id)?.unwrap();record.status=crate::agent::inbox::SubmissionStatus::Cancelled;crate::agent::inbox::write_record(&tx,&record)?;}
             let newer:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM submissions WHERE conversation_id=?1 AND sequence>?2 AND status='Queued' AND json_extract(payload,'$.request.control')=0)",params![conversation,record.sequence],|r|r.get(0))?;
             if newer {tx.execute("DELETE FROM inbox_controls WHERE conversation_id=?1",[conversation])?;}

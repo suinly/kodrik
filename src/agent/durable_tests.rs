@@ -127,6 +127,51 @@ async fn nonblocking_ask_user_completes_and_admits_one_late_answer() {
 }
 
 #[tokio::test]
+async fn stop_invalidates_questions_from_completed_turns() {
+    let (_dir, runner, _, _) = setup("async_question").await;
+    let conversation = SessionId::new("web:stopped-question");
+    let input = |text| IncomingMessage::new(InterfaceId("web".into()), "stopped-question", text);
+    runner
+        .run(conversation.clone(), input("hello"), None)
+        .await
+        .unwrap();
+    let session = runner.load_session(conversation.clone()).await.unwrap();
+    let store = runner.sqlite_store().unwrap();
+    let question = store
+        .async_questions(&session, "web")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+
+    runner
+        .apply_control(&conversation, &input("/stop"))
+        .await
+        .unwrap();
+    let answer = runner
+        .answer_async_question(
+            &conversation,
+            session.id(),
+            question.id,
+            "web",
+            tools::ask_user::Answer::Choice { index: 0 },
+        )
+        .await
+        .unwrap();
+    assert!(
+        answer.is_none(),
+        "a stopped question must not admit an answer"
+    );
+    assert!(
+        store
+            .async_questions(&session, "web")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn nonblocking_ask_user_steers_an_active_run() {
     use tools::ask_user::Answer;
     let (_dir, runner, calls, _) = setup("async_question_active").await;
