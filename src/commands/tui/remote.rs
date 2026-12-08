@@ -66,6 +66,12 @@ fn local_access_details(
             "Читать текстовые файлы в проекте и папках выбранных скиллов.",
         )));
     }
+    if has(ToolKind::SearchFiles) {
+        lines.push(bullet(language.pick(
+            "Search file names and text inside the project.",
+            "Искать по именам и содержимому файлов внутри проекта.",
+        )));
+    }
     if has(ToolKind::Image) {
         lines.push(bullet(language.pick(
             "View images accessible with your OS permissions, including files outside the project.",

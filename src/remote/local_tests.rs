@@ -33,6 +33,98 @@ fn invocation(tool: &str, args: serde_json::Value) -> Invocation {
 }
 
 #[tokio::test]
+async fn project_inspection_works_with_shell_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    for (path, text) in [
+        ("src/sample.txt", "before\r\nneedle α\r\nneedle β\n"),
+        ("src/.env.local", "needle secret"),
+        ("outside.txt", "needle outside filter"),
+    ] {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    #[cfg(unix)]
+    let _outside = {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "needle symlink target").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("src/link")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            dir.path().join("src/link.txt"),
+        )
+        .unwrap();
+        outside
+    };
+    let env = LocalEnvironment::open(&config(dir.path(), false), dir.path())
+        .await
+        .unwrap();
+    let mut call = invocation(
+        "read_file",
+        json!({"path":"src/sample.txt", "start_line":2,"end_line":2}),
+    );
+    env.attach(
+        Uuid::new_v4(),
+        call.environment.clone(),
+        call.session_id.clone(),
+    )
+    .await
+    .unwrap();
+    let receipt = env.execute(call.clone()).await.unwrap();
+    assert_eq!(receipt.result.unwrap().output["text"], "needle α\r\n");
+    call.tool_id = "search_files".into();
+    call.call_id = "content".into();
+    call.arguments = json!({"query":"needle","path":"src","limit":1});
+    let output = env
+        .execute(call.clone())
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+        .output;
+    assert_eq!(
+        output["matches"],
+        json!([{"path":"src/sample.txt","line":2,"snippet":"needle α"}])
+    );
+    assert_eq!(output["truncated"], true);
+    call.call_id = "all-content".into();
+    call.arguments = json!({"query":"needle","path":"src"});
+    let output = env
+        .execute(call.clone())
+        .await
+        .unwrap()
+        .result
+        .unwrap()
+        .output;
+    assert_eq!(
+        output["matches"],
+        json!([
+            {"path":"src/sample.txt","line":2,"snippet":"needle α"},
+            {"path":"src/sample.txt","line":3,"snippet":"needle β"}
+        ])
+    );
+    assert_eq!(output["truncated"], false);
+    call.call_id = "name".into();
+    call.arguments = json!({"query":"sample","mode":"name"});
+    assert_eq!(
+        env.execute(call.clone())
+            .await
+            .unwrap()
+            .result
+            .unwrap()
+            .output["matches"],
+        json!([{"path":"src/sample.txt"}])
+    );
+    call.call_id = "scope".into();
+    call.arguments = json!({"query":"needle","path":".."});
+    assert!(env.execute(call.clone()).await.is_err());
+    call.call_id = "shell".into();
+    call.tool_id = "exec_command".into();
+    call.arguments = json!({"cmd":"pwd"});
+    assert!(env.execute(call).await.is_err());
+    env.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn shell_external_workdir_and_missing_directory_return_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

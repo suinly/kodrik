@@ -124,7 +124,7 @@ fn bundled(catalog: &ProfileCatalog) -> impl Iterator<Item = AgentProfile> + '_ 
         (
             "builtin-reviewer", "Reviewer",
             "Review the supplied work for correctness, regressions, safety, and missing tests. Use shell commands to inspect the repository and run focused checks when appropriate. Do not edit source or configuration, commit, deploy, or run destructive commands. Report prioritized findings with evidence and locations, and which checks actually ran.",
-            &["exec_command", "web_fetch", "web_search", "read_file", "file_read", "view_image"][..],
+            &["exec_command", "web_fetch", "web_search", "read_file", "file_read", "search_files", "view_image"][..],
         ),
         (
             "builtin-researcher", "Researcher",
@@ -134,7 +134,7 @@ fn bundled(catalog: &ProfileCatalog) -> impl Iterator<Item = AgentProfile> + '_ 
         (
             "builtin-implementer", "Implementer",
             "Implement only the assigned change. Inspect relevant files, preserve unrelated edits, and run focused tests. Report the paths changed and the checks actually run. Do not commit, publish, or deploy unless explicitly authorized.",
-            &["exec_command", "apply_patch", "read_file", "file_read", "view_image"],
+            &["exec_command", "apply_patch", "read_file", "file_read", "search_files", "view_image"],
         ),
     ].into_iter().map(move |(id, name, instructions, tools)| AgentProfile {
         id: id.into(),
@@ -473,12 +473,14 @@ mod tests {
         catalog.tools.extend([
             "device_exec".into(),
             "device_read".into(),
+            "device_search".into(),
             "apply_patch".into(),
             "device_patch".into(),
         ]);
         catalog.device_tools = vec![
             ("device_exec".into(), "exec_command".into()),
             ("device_read".into(), "read_file".into()),
+            ("device_search".into(), "search_files".into()),
             ("device_patch".into(), "apply_patch".into()),
             ("unavailable_device_read".into(), "read_file".into()),
         ];
@@ -493,7 +495,13 @@ mod tests {
         for (id, tools) in [
             (
                 "builtin-reviewer",
-                vec!["device_exec", "device_read", "exec_command", "web_fetch"],
+                vec![
+                    "device_exec",
+                    "device_read",
+                    "device_search",
+                    "exec_command",
+                    "web_fetch",
+                ],
             ),
             ("builtin-researcher", vec!["web_fetch"]),
             (
@@ -503,6 +511,7 @@ mod tests {
                     "device_exec",
                     "device_patch",
                     "device_read",
+                    "device_search",
                     "exec_command",
                 ],
             ),

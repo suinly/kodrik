@@ -206,6 +206,7 @@ impl EnvironmentScope {
             .filter_map(|(alias, tool)| {
                 let capability = match tool.kind {
                     ToolKind::ReadFile => "read_file",
+                    ToolKind::SearchFiles => "search_files",
                     ToolKind::Exec => "exec_command",
                     ToolKind::Patch => "apply_patch",
                     ToolKind::Image => "view_image",
@@ -355,6 +356,7 @@ fn kind(kind: ToolKind) -> &'static str {
         ToolKind::Patch => "patch",
         ToolKind::Image => "image",
         ToolKind::ReadFile => "read",
+        ToolKind::SearchFiles => "search",
         ToolKind::Mcp => "mcp",
     }
 }

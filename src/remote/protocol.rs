@@ -52,6 +52,7 @@ pub(crate) enum ToolKind {
     Patch,
     Image,
     ReadFile,
+    SearchFiles,
     Mcp,
 }
 

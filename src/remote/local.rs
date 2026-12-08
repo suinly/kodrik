@@ -1,4 +1,5 @@
 use super::{config::RemoteConfig, protocol::*, supervisor::Supervisor};
+mod file_search;
 use crate::agent::{
     session::SessionId,
     tools::exec_command::{LIVE_OUTPUT, LiveCapture, execute_until},
@@ -261,7 +262,8 @@ impl LocalEnvironment {
                 deferred: tool.deferred(),
             })
             .collect();
-        descriptors.push(ToolDescriptor {id:"read_file".into(),kind:ToolKind::ReadFile,description:"Read a UTF-8 file inside the selected project or skill roots, at most 1 MiB. Set save_attachment only to persist a specifically requested text output on the server.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"save_attachment":{"type":"boolean"}},"required":["path"],"additionalProperties":false}),deferred:false});
+        descriptors.push(ToolDescriptor {id:"read_file".into(),kind:ToolKind::ReadFile,description:"Read a UTF-8 file inside the selected project or skill roots, at most 1 MiB. Optional start_line/end_line are inclusive and one-based. Set save_attachment only to persist a specifically requested text output on the server.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"save_attachment":{"type":"boolean"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}),deferred:false});
+        descriptors.push(file_search::descriptor());
         descriptors.sort_by(|a, b| a.id.cmp(&b.id));
         let skill_directories = skills
             .iter()
@@ -574,6 +576,7 @@ impl LocalEnvironment {
                 Err(error) => (Err(error), stopped),
             }
         } else {
+            let search_cancel = cancel.clone();
             let execution = async {
                 match call.tool_id.as_str() {
                     "view_image" => {
@@ -583,7 +586,20 @@ impl LocalEnvironment {
                         let path =
                             PathBuf::from(arguments["path"].as_str().context("Path required")?);
                         let bytes = self.read_text_file(&call.environment, &path).await?;
-                        Ok(json!({"path":path,"text":String::from_utf8(bytes)?,"attachment_requested":arguments.get("save_attachment").and_then(Value::as_bool).unwrap_or(false)}).into())
+                        let text = String::from_utf8(bytes)?;
+                        let text = file_search::select_lines(&text, &arguments);
+                        Ok(json!({"path":path,"text":text,"attachment_requested":arguments.get("save_attachment").and_then(Value::as_bool).unwrap_or(false)}).into())
+                    }
+                    "search_files" => {
+                        let root = self.root.clone();
+                        let args = file_search::SearchArgs::parse(arguments)?;
+                        Ok(tokio::task::spawn_blocking(move || {
+                            args.execute(&root, || {
+                                *search_cancel.borrow() || chrono::Utc::now() >= call.deadline
+                            })
+                        })
+                        .await??
+                        .into())
                     }
                     _ => {
                         self.tools
@@ -767,16 +783,20 @@ impl LocalEnvironment {
         } else if matches!(call.tool_id.as_str(), "read_file" | "view_image") {
             ensure!(
                 args.as_object().unwrap().keys().all(|key| key == "path"
-                    || (call.tool_id == "read_file" && key == "save_attachment"))
+                    || (call.tool_id == "read_file"
+                        && matches!(key.as_str(), "save_attachment" | "start_line" | "end_line")))
                     && args.get("save_attachment").is_none_or(Value::is_boolean),
-                "Only path and optional read_file save_attachment boolean are supported"
+                "Invalid file arguments"
             );
+            file_search::validate_lines(&args)?;
             let path = PathBuf::from(args["path"].as_str().context("Path required")?);
             args["path"] = json!(if path.is_absolute() {
                 path
             } else {
                 self.root.join(path)
             });
+        } else if call.tool_id == "search_files" {
+            file_search::SearchArgs::parse(args.clone())?;
         }
         Ok(args)
     }
@@ -1032,6 +1052,15 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
             .all(|c| matches!(c, Component::Normal(_))),
         "Path traversal rejected"
     );
+    read_bounded(open_scoped_unix(root, relative, false)?, limit)
+}
+
+#[cfg(unix)]
+fn open_scoped_unix(
+    root: &Path,
+    relative: &Path,
+    directory: bool,
+) -> anyhow::Result<std::fs::File> {
     let mut file = crate::platform::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -1043,7 +1072,7 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
             | libc::O_NOFOLLOW
             | libc::O_CLOEXEC
             | libc::O_NONBLOCK
-            | if components.peek().is_some() {
+            | if directory || components.peek().is_some() {
                 libc::O_DIRECTORY
             } else {
                 0
@@ -1056,6 +1085,14 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
         // SAFETY: successful openat returns a new descriptor owned by this File.
         file = unsafe { std::fs::File::from_raw_fd(fd) };
     }
+    Ok(file)
+}
+
+fn read_bounded(
+    file: impl std::borrow::Borrow<std::fs::File>,
+    limit: usize,
+) -> anyhow::Result<Vec<u8>> {
+    let file = file.borrow();
     ensure!(
         file.metadata()?.is_file() && file.metadata()?.len() <= limit as u64,
         "Not a regular bounded file"
@@ -1208,6 +1245,12 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
             .all(|c| matches!(c, Component::Normal(_))),
         "Path traversal rejected"
     );
+    let held = pin_scoped_windows(path)?;
+    read_bounded(held.last().context("Missing file")?, limit)
+}
+
+#[cfg(windows)]
+fn pin_scoped_windows(path: &Path) -> anyhow::Result<Vec<std::fs::File>> {
     let mut held = Vec::new();
     let mut current = PathBuf::new();
     // Pin every ancestor without share-delete, including ancestors of the selected root.
@@ -1219,13 +1262,5 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
         let file = OpenOptions::new().read(true).no_follow().open(&current)?;
         held.push(file);
     }
-    let file = held.last().context("Missing file")?;
-    ensure!(
-        file.metadata()?.is_file() && file.metadata()?.len() <= limit as u64,
-        "Not a regular bounded file"
-    );
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= limit, "File exceeds read limit");
-    Ok(bytes)
+    Ok(held)
 }

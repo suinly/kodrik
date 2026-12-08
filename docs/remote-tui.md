@@ -207,6 +207,11 @@ screenshots in `/tmp`) with the device's OS permissions, even when shell access
 is disabled. The remote image size limit is 10 MiB. `read_file` stays limited
 to the project and selected skill folders. Upgrading from a grant that scoped
 images to those folders requires fresh local confirmation.
+`read_file` accepts optional `start_line` and `end_line` (inclusive, one-based).
+`search_files` searches the selected project for a literal `query` in text by
+default, or in file names with `mode: "name"`. Use `path` to restrict the search
+to a project-relative directory and `limit` to cap the result count. Both tools
+work with `allow_shell = false` and can be selected in a profile without shell.
 Local shell is included by default unless `allow_shell = false`
 is set explicitly. The confirmation screen explains what Kodrik can do, names
 the available MCP tools and skills, and explains what data can leave the device.

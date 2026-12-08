@@ -17,6 +17,73 @@ use uuid::Uuid;
 struct ServerTool;
 
 #[tokio::test]
+async fn project_inspection_profile_exposes_read_and_search_but_not_shell() {
+    use crate::agent::agent_profiles::{ProfileCatalog, ProfileSettings};
+    let (_dir, service, id, key) = fixture().await;
+    let scope = super::tools::EnvironmentScope::new(
+        service,
+        id,
+        key,
+        EnvironmentManifest {
+            label: "Laptop".into(),
+            project_root: "/project".into(),
+            tools: [
+                ("read_file", ToolKind::ReadFile),
+                ("search_files", ToolKind::SearchFiles),
+                ("exec_command", ToolKind::Exec),
+            ]
+            .into_iter()
+            .map(|(id, kind)| ToolDescriptor {
+                id: id.into(),
+                kind,
+                description: id.into(),
+                parameters: json!({"type":"object"}),
+                deferred: false,
+            })
+            .collect(),
+            skills: vec![],
+            project_instructions: None,
+            warnings: vec![],
+        },
+        Arc::new(super::tools::ScopeLease::new()),
+    );
+    let catalog = ProfileCatalog {
+        tools: scope.child_tool_names(),
+        device_tools: scope.child_profile_tools(),
+        skills: vec![],
+        models: vec![],
+    };
+    let alias = |capability: &str| {
+        catalog
+            .device_tools
+            .iter()
+            .find(|(_, kind)| kind == capability)
+            .unwrap()
+            .0
+            .clone()
+    };
+    let read = alias("read_file");
+    let search = alias("search_files");
+    let shell = alias("exec_command");
+    let profile = ProfileSettings {
+        name: "Project inspection".into(),
+        instructions: "Inspect the project.".into(),
+        model: None,
+        skills: vec![],
+        tools: vec![read.clone(), search.clone()],
+    };
+    profile.validate(&catalog).unwrap();
+    let registry = scope
+        .tools(&ToolRegistry::default().register(Arc::new(ServerTool)))
+        .unwrap()
+        .child_allowed(&profile.tools);
+    assert!(registry.contains(&read));
+    assert!(registry.contains(&search));
+    assert!(!registry.contains(&shell));
+    assert!(!registry.contains("exec_command"));
+}
+
+#[tokio::test]
 async fn rebuilt_environment_catalog_has_a_stable_sorted_order() {
     let (_dir, service, id, key) = fixture().await;
     let manifest = EnvironmentManifest {
