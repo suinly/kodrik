@@ -13,6 +13,7 @@ test('tool history renders literal origin and a stale-generation local-file noti
     });
     const requests=[];page.on('request',request=>requests.push(request.url()));
     await mount();
+    await page.getByRole('button',{name:'Tool calls (1)',exact:true}).click();
     await page.getByRole('button',{name:`read_file · ${origin.label} · /work/private.txt Completed`,exact:true}).click();
     await page.evaluate(()=>{
       props.tools[0].toolName='local__exec__719e6926f958f45893bc00ee50e2e1ae';

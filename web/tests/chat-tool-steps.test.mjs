@@ -10,6 +10,11 @@ test('flat command rows keep independent disclosures by call ID across live and 
     await page.evaluate(()=>app.component('UIcon',{render:()=>null}));
     await mount();
     const list=page.getByRole('list',{name:'Tool steps'}),rows=list.getByRole('listitem');
+    const group=page.getByRole('button',{name:/^Tool calls \(2\)/});
+    await expect(group).toHaveAccessibleName('Tool calls (2) · Running: 2');
+    await expect(group).toHaveAttribute('aria-expanded','false');
+    await expect(list).toBeHidden();
+    await group.press('Enter');
     const first=rows.nth(0),second=rows.nth(1);
     const aToggle=first.getByRole('button'),bToggle=second.getByRole('button');
     await expect(list.getByRole('button',{name:'printf sample Running',exact:true})).toHaveCount(2);
@@ -28,6 +33,7 @@ test('flat command rows keep independent disclosures by call ID across live and 
     await aToggle.click();
     await snapshot([{...b,state:'output-error',errorText:'Could not start'},
       {...a,state:'output-available',output:{stdout:'final',stderr:'timeout warning',exit_code:null,timed_out:true}}]);
+    await expect(group).toHaveAccessibleName('Tool calls (2) · Failed: 2');
     await expect(aToggle).toHaveAccessibleName('printf sample Failed');
     await expect(aToggle).toHaveAttribute('aria-expanded','false');
     await expect(bToggle).toHaveAccessibleName('printf sample Failed: timed out');

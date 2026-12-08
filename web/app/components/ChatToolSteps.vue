@@ -7,6 +7,7 @@ import type {EnvironmentStatus} from '../utils/api'
 const props=defineProps<{tools:ToolPart[];environment?:EnvironmentStatus|null}>()
 // Snapshots replace tool parts, but opening a row is local to the call, not its output or status.
 const expanded=reactive(new Set<string>())
+const groupOpen=ref(false)
 const listId=useId()
 const rows=computed(()=>props.tools.map(tool=>{
   const row=toolRow(tool)
@@ -14,6 +15,8 @@ const rows=computed(()=>props.tools.map(tool=>{
   return {tool,...row,label,summary:row.shell ? tool.origin?.label : toolSummary(tool),
     notice:localFileNotice(tool,props.environment),panel:`${listId}-${encodeURIComponent(tool.toolCallId)}`}
 }))
+const runningCount=computed(()=>rows.value.filter(row=>row.running).length)
+const failedCount=computed(()=>rows.value.filter(row=>!row.running && row.failed).length)
 function toggle(callId:string) {
   if(expanded.has(callId)) expanded.delete(callId)
   else expanded.add(callId)
@@ -21,8 +24,15 @@ function toggle(callId:string) {
 </script>
 
 <template>
-  <ul :aria-label="t('Шаги инструментов')" role="list" class="min-w-0 divide-y divide-default rounded-md border border-default bg-elevated/30">
-    <li v-for="row in rows" :key="row.tool.toolCallId" class="min-w-0">
+  <button v-if="rows.length" type="button"
+    class="mb-1 flex w-full min-w-0 items-center gap-2 rounded-md border border-default bg-elevated/30 px-2.5 py-1.5 text-left text-xs hover:bg-elevated focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+    :aria-expanded="groupOpen" :aria-controls="listId" @click="groupOpen=!groupOpen">
+    <UIcon name="i-lucide-wrench" aria-hidden="true" class="size-4 shrink-0 text-muted" />
+    <span class="min-w-0 flex-1">{{ t('Вызовы инструментов ({0})',rows.length) }}<span v-if="runningCount" class="text-primary"> · {{ t('В работе: {0}',runningCount) }}</span><span v-if="failedCount" class="text-error"> · {{ t('С ошибками: {0}',failedCount) }}</span></span>
+    <UIcon name="i-lucide-chevron-down" aria-hidden="true" class="size-3.5 shrink-0 text-muted" :class="{'rotate-180':groupOpen}" />
+  </button>
+  <ul v-show="groupOpen && rows.length" :id="listId" :aria-label="t('Шаги инструментов')" role="list" class="min-w-0 divide-y divide-default rounded-md border border-default bg-elevated/30">
+    <li v-for="row in groupOpen ? rows : []" :key="row.tool.toolCallId" class="min-w-0">
       <button type="button" class="flex w-full min-w-0 items-center gap-2 rounded-sm px-2.5 py-1.5 text-left text-xs hover:bg-elevated focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         :aria-expanded="expanded.has(row.tool.toolCallId)" :aria-controls="row.panel" @click="toggle(row.tool.toolCallId)">
         <UIcon :name="row.shell ? 'i-lucide-terminal' : 'i-lucide-wrench'" aria-hidden="true" class="size-4 shrink-0 text-muted" />
