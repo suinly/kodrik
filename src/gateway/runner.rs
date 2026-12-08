@@ -609,13 +609,11 @@ impl GatewayRunner {
                                 }
                             }
                             Ok(_) => warn!(
-                                "Telegram answer queued for {}, but the inbox is blocked or already drained",
-                                id.as_str()
+                                "Telegram answer queued, but the inbox is blocked or already drained"
                             ),
-                            Err(error) => warn!(
-                                "Telegram answer queued for {}, but inbox lookup failed: {error:#}",
-                                id.as_str()
-                            ),
+                            Err(error) => {
+                                warn!("Telegram answer queued, but inbox lookup failed: {error:#}")
+                            }
                         }
                     }
                     Ok(false) => {}
@@ -725,7 +723,7 @@ impl GatewayRunner {
                                     if question_head.is_none() {
                                         return Err(error);
                                     }
-                                    warn!("Telegram answer inbox processing failed for {}: {error:#}", id.as_str());
+                                    warn!("Telegram answer inbox processing failed: {error:#}");
                                 }
                                 if !durable && !pending.is_empty() {
                                     let id = SessionId::new(format!("{interface_id}:{conversation_id}"));
@@ -760,10 +758,7 @@ impl GatewayRunner {
                         ));
                         continue;
                     }
-                    warn!(
-                        "Telegram answer inbox processing failed for {}: {error:#}",
-                        id.as_str()
-                    );
+                    warn!("Telegram answer inbox processing failed: {error:#}");
                 }
             } else {
                 result?;
@@ -783,8 +778,7 @@ impl GatewayRunner {
                         {
                             drain_question_inbox = false;
                             warn!(
-                                "Telegram answer remains queued for {}; waiting for the next inbox wakeup",
-                                id.as_str()
+                                "Telegram answer remains queued; waiting for the next inbox wakeup"
                             );
                         } else {
                             pending.push_front(next);
@@ -792,7 +786,7 @@ impl GatewayRunner {
                     }
                     Ok(_) => drain_question_inbox = false,
                     Err(error) => {
-                        warn!("Durable inbox check failed for {}: {error:#}", id.as_str())
+                        warn!("Durable inbox check failed: {error:#}")
                     }
                 }
             }
