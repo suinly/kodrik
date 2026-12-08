@@ -45,6 +45,20 @@ pub struct GatewayRunner {
     restart: Option<Arc<super::restart::RestartCoordinator>>,
 }
 
+fn is_execution_busy(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<std::fs::TryLockError>(),
+        Some(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+fn is_conversation_control(message: &IncomingMessage) -> bool {
+    message.guest_query_id.is_none()
+        && message.images.is_empty()
+        && message.files.is_empty()
+        && matches!(message.text.trim(), "/new" | "/stop")
+}
+
 fn progress_text(language: Language, description: &str, elapsed: u64) -> String {
     format!(
         "{} — {}",
@@ -540,16 +554,40 @@ impl GatewayRunner {
     ) -> anyhow::Result<()> {
         let mut pending = VecDeque::new();
         let mut receiving = true;
+        let mut drain_question_inbox = false;
+        let mut retry = None;
+        let mut shutdown = self.agent_runner.shutdown_receiver();
         loop {
-            if *self.agent_runner.shutdown_receiver().borrow() {
+            if *shutdown.borrow() {
                 return Ok(());
             }
-            let mut message = match pending.pop_front() {
-                Some(message) => message,
-                None => match rx.recv().await {
+            let mut message = if let Some((head, at)) = retry.take() {
+                tokio::select! {
+                    _ = shutdown.wait_for(|stopped| *stopped) => return Ok(()),
+                    message = rx.recv(), if receiving => {
+                        retry = Some((head, at));
+                        match message {
+                            Some(message) if message.is_telegram_question_response() || is_conversation_control(&message) => message,
+                            Some(message) => {
+                                pending.push_back(message);
+                                continue;
+                            }
+                            None => {
+                                receiving = false;
+                                continue;
+                            }
+                        }
+                    }
+                    _ = tokio::time::sleep_until(at) => head,
+                }
+            } else {
+                match pending.pop_front() {
                     Some(message) => message,
-                    None => return Ok(()),
-                },
+                    None => match rx.recv().await {
+                        Some(message) => message,
+                        None => return Ok(()),
+                    },
+                }
             };
             if !self.allows_message(&message)? {
                 let id = message.session_id();
@@ -560,13 +598,29 @@ impl GatewayRunner {
                 continue;
             }
             if message.is_telegram_question_response() {
-                if let Err(error) =
-                    Box::pin(self.handle_telegram_question_response(&message, false)).await
-                {
-                    // A storage error before acknowledgment leaves the Telegram update
-                    // unconfirmed for retry; a recovery error after acknowledgment does not
-                    // undo the committed answer.
-                    warn!("Telegram question response failed: {error:#}");
+                match Box::pin(self.handle_telegram_question_response(&message, false)).await {
+                    Ok(true) => {
+                        let id = message.session_id();
+                        match self.runner_for(&id)?.next_input(&id).await {
+                            Ok(Some(next)) => {
+                                drain_question_inbox = true;
+                                if retry.is_none() {
+                                    pending.push_front(next);
+                                }
+                            }
+                            Ok(_) => warn!(
+                                "Telegram answer queued for {}, but the inbox is blocked or already drained",
+                                id.as_str()
+                            ),
+                            Err(error) => warn!(
+                                "Telegram answer queued for {}, but inbox lookup failed: {error:#}",
+                                id.as_str()
+                            ),
+                        }
+                    }
+                    Ok(false) => {}
+                    // Storage errors before acknowledgment leave the update unconfirmed.
+                    Err(error) => warn!("Telegram question response failed: {error:#}"),
                 }
                 continue;
             }
@@ -578,6 +632,14 @@ impl GatewayRunner {
                     .submission_finished(&id, &message.request_id)
                     .await?
             {
+                // Another worker may have consumed the head during the retry wait.
+                if drain_question_inbox {
+                    if let Some(next) = self.runner_for(&id)?.next_input(&id).await? {
+                        pending.push_front(next);
+                    } else {
+                        drain_question_inbox = false;
+                    }
+                }
                 continue;
             }
             if durable
@@ -589,13 +651,11 @@ impl GatewayRunner {
                 message = next;
             }
 
-            if message.guest_query_id.is_none()
-                && message.images.is_empty()
-                && message.files.is_empty()
-                && matches!(message.text.trim(), "/new" | "/stop")
-            {
+            if is_conversation_control(&message) {
                 self.handle_event(Event::Message(message), None, None)
                     .await?;
+                retry = None;
+                drain_question_inbox = false;
                 continue;
             }
             let (cancel, cancelled) = oneshot::channel();
@@ -603,6 +663,8 @@ impl GatewayRunner {
             let conversation_id = message.source.conversation_id.clone();
             let (input_tx, mut input_rx) = mpsc::unbounded_channel();
             let mut stopped = false;
+            drain_question_inbox |= message.async_answer_generation.is_some();
+            let question_head = drain_question_inbox.then(|| message.clone());
             if !durable && !message.is_group && message.guest_query_id.is_none() {
                 for message in pending.drain(..) {
                     input_tx.send(UserMessage {
@@ -614,18 +676,18 @@ impl GatewayRunner {
                     })?;
                 }
             }
-            {
-                let response = Box::pin(self.handle_event(
+            let result = {
+                let response = Box::pin(self.handle_event_with_inbox_retry(
                     Event::Message(message),
                     Some(cancelled),
                     Some(&mut input_rx),
+                    question_head.is_some(),
                 ));
                 tokio::pin!(response);
                 loop {
                     tokio::select! {
                         result = &mut response => {
-                            result?;
-                            break;
+                            break result;
                         }
                         message = rx.recv(), if receiving => {
                             let Some(message) = message else {
@@ -638,26 +700,33 @@ impl GatewayRunner {
                                 // Publication may still be saving the message binding inside response.
                                 let finished = tokio::select! {
                                     result = &mut response => {
-                                        result?;
-                                        if let Err(error) = answer.await {
-                                            warn!("Telegram question response failed: {error:#}");
+                                        match answer.await {
+                                            Ok(admitted) => drain_question_inbox |= admitted,
+                                            Err(error) => warn!("Telegram question response failed: {error:#}"),
                                         }
-                                        true
+                                        Some(result)
                                     }
                                     result = &mut answer => {
-                                        if let Err(error) = result {
-                                            warn!("Telegram question response failed: {error:#}");
+                                        match result {
+                                            Ok(admitted) => drain_question_inbox |= admitted,
+                                            Err(error) => warn!("Telegram question response failed: {error:#}"),
                                         }
-                                        false
+                                        None
                                     }
                                 };
-                                if finished { break; }
+                                if let Some(result) = finished { break result; }
                                 continue;
                             }
-                            if message.guest_query_id.is_none() && message.images.is_empty() && message.files.is_empty() && matches!(message.text.trim(), "/new" | "/stop") {
+                            if is_conversation_control(&message) {
                                 let _ = cancel.send(());
                                 stopped = true;
-                                response.await?;
+                                let result = response.await;
+                                if let Err(error) = result {
+                                    if question_head.is_none() {
+                                        return Err(error);
+                                    }
+                                    warn!("Telegram answer inbox processing failed for {}: {error:#}", id.as_str());
+                                }
                                 if !durable && !pending.is_empty() {
                                     let id = SessionId::new(format!("{interface_id}:{conversation_id}"));
                                     self.runner_for(&id)?.observe_group_messages(&id, pending.drain(..).collect()).await?;
@@ -667,7 +736,7 @@ impl GatewayRunner {
                                 } else if durable {
                                     self.runner_for(&id)?.apply_control(&id,&message).await?;
                                 }
-                                break;
+                                break Ok(());
                             }
                             // A group participant may be talking to someone else, not steering this run.
                             if durable || message.is_group || message.guest_query_id.is_some() {
@@ -678,15 +747,54 @@ impl GatewayRunner {
                         }
                     }
                 }
+            };
+            if let Some(head) = &question_head {
+                if let Err(error) = result {
+                    // An ownership miss happens before execution. Don't retry model,
+                    // checkpoint, or delivery failures with potentially committed effects.
+                    if is_execution_busy(&error) {
+                        // Keep the live inbox wakeup without replaying on process restart.
+                        retry = Some((
+                            head.clone(),
+                            tokio::time::Instant::now() + Duration::from_millis(100),
+                        ));
+                        continue;
+                    }
+                    warn!(
+                        "Telegram answer inbox processing failed for {}: {error:#}",
+                        id.as_str()
+                    );
+                }
+            } else {
+                result?;
             }
             if stopped {
+                drain_question_inbox = false;
                 continue;
             }
-            if durable
-                && let Some(next) = self.runner_for(&id)?.next_input(&id).await?
-                && next.async_answer_generation.is_some()
-            {
-                pending.push_front(next);
+            if durable {
+                match self.runner_for(&id)?.next_input(&id).await {
+                    Ok(Some(next))
+                        if drain_question_inbox || next.async_answer_generation.is_some() =>
+                    {
+                        if question_head
+                            .as_ref()
+                            .is_some_and(|head| head.request_id == next.request_id)
+                        {
+                            drain_question_inbox = false;
+                            warn!(
+                                "Telegram answer remains queued for {}; waiting for the next inbox wakeup",
+                                id.as_str()
+                            );
+                        } else {
+                            pending.push_front(next);
+                        }
+                    }
+                    Ok(_) => drain_question_inbox = false,
+                    Err(error) => {
+                        warn!("Durable inbox check failed for {}: {error:#}", id.as_str())
+                    }
+                }
             }
             // Input arriving after the agent's final check continues only after saving.
             while let Ok(input) = input_rx.try_recv() {
@@ -751,6 +859,17 @@ impl GatewayRunner {
         cancel: Option<oneshot::Receiver<()>>,
         incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
     ) -> anyhow::Result<()> {
+        self.handle_event_with_inbox_retry(event, cancel, incoming, false)
+            .await
+    }
+
+    async fn handle_event_with_inbox_retry(
+        &self,
+        event: Event,
+        cancel: Option<oneshot::Receiver<()>>,
+        incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
+        retry_inbox_lock: bool,
+    ) -> anyhow::Result<()> {
         let Event::Message(message) = &event;
         if Self::is_login_request(message) {
             self.handle_session_command(message).await?;
@@ -775,6 +894,7 @@ impl GatewayRunner {
                     Some(agent_cancelled),
                     incoming,
                     Some(delivery_cancelled),
+                    retry_inbox_lock,
                 ));
                 tokio::pin!(response);
                 tokio::select! {
@@ -790,7 +910,7 @@ impl GatewayRunner {
         } else {
             crate::audit::scope(
                 context,
-                Box::pin(self.handle_event_inner(event, None, incoming, None)),
+                Box::pin(self.handle_event_inner(event, None, incoming, None, retry_inbox_lock)),
             )
             .await
         };
@@ -811,6 +931,7 @@ impl GatewayRunner {
         mut cancel: Option<oneshot::Receiver<()>>,
         incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
         delivery_cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        retry_inbox_lock: bool,
     ) -> anyhow::Result<()> {
         match event {
             Event::Message(message) => {
@@ -960,6 +1081,10 @@ impl GatewayRunner {
                         Some((self, agent_runner, &delivery_session))
                     )),
                 );
+
+                if retry_inbox_lock && response.as_ref().is_err_and(is_execution_busy) {
+                    return response.map(|_| ());
+                }
 
                 if !response
                     .as_ref()

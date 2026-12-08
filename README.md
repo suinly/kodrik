@@ -203,6 +203,12 @@ password or through your configured Telegram bot. The gateway serves both
 Telegram and the enabled web interface; terminal mode does not start the server.
 For remote access, configure HTTPS following [Web pages](docs/web-pages.md).
 
+When Kodrik asks a question with choices in Telegram or web chat, choose a
+button or write your own answer. In Telegram, reply directly to the question
+message to send your own text. Work that does not depend on the answer can
+continue in the meantime. Your answer returns to the original conversation;
+choosing an option does not approve any tool action.
+
 The owner can manage Bearer-authenticated webhooks from **Webhooks** in the chat
 sidebar or ask the agent to manage them using its `webhooks` tool.
 Each delivery starts a separate agent conversation using your saved

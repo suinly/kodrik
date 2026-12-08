@@ -127,7 +127,7 @@ impl GatewayRunner {
         &self,
         message: &IncomingMessage,
         active: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let Some(interface) = self
             .interfaces
             .iter()
@@ -135,12 +135,12 @@ impl GatewayRunner {
             .cloned()
         else {
             message.acknowledge();
-            return Ok(());
+            return Ok(false);
         };
         let chat = &message.source.conversation_id;
         if !interface.allows_recipient(chat) || !self.allows_message(message)? {
             message.acknowledge();
-            return Ok(());
+            return Ok(false);
         }
         let conversation = message.session_id();
         let runner = self.runner_for(&conversation)?;
@@ -154,7 +154,7 @@ impl GatewayRunner {
                 .zip(message.telegram_question_reply.as_ref())
                 .map(|(id, text)| (id, None, Answer::Text { text: text.clone() }))
         };
-        let applied = match (
+        let (asynchronous, legacy) = match (
             runner.sqlite_store(),
             message.telegram_question_recipient(),
             response,
@@ -170,24 +170,19 @@ impl GatewayRunner {
                         message,
                     )
                     .await?;
-                asynchronous
-                    || (!active
-                        && store
-                            .answer_telegram_question(
-                                &conversation,
-                                &recipient,
-                                message_id,
-                                id,
-                                answer,
-                            )
-                            .await?)
+                let legacy = !asynchronous
+                    && !active
+                    && store
+                        .answer_telegram_question(&conversation, &recipient, message_id, id, answer)
+                        .await?;
+                (asynchronous, legacy)
             }
-            _ => false,
+            _ => (false, false),
         };
         message.acknowledge();
         if let Some(callback) = &message.callback {
             let language = interface.language(chat);
-            let feedback = if applied {
+            let feedback = if asynchronous || legacy {
                 ""
             } else {
                 language.pick(
@@ -206,11 +201,13 @@ impl GatewayRunner {
                 warn!("Could not acknowledge Telegram question callback: {error:#}");
             }
         }
-        if applied && !active {
+        if legacy {
             self.recover_telegram_conversation(runner, interface, conversation)
                 .await?;
         }
-        Ok(())
+        // The answer is already in the durable inbox, bound to the question's session.
+        // Wake the conversation worker rather than asking crash recovery to run it.
+        Ok(asynchronous)
     }
 }
 
@@ -259,6 +256,11 @@ mod tests {
                 Message::Assistant(AssistantMessage {
                     content: "resumed".into(),
                 })
+            } else if matches!(context.messages.last(), Some(Message::User(user)) if user.content == "older input")
+            {
+                Message::Assistant(AssistantMessage {
+                    content: "older reply".into(),
+                })
             } else if let Some(Message::ToolResult(result)) = context.messages.last() {
                 assert_eq!(result.call_id, "question");
                 assert_eq!(result.content.output["status"], "pending");
@@ -294,6 +296,9 @@ mod tests {
         fn id(&self) -> InterfaceId {
             InterfaceId("telegram:test".into())
         }
+        fn stream_replies(&self) -> bool {
+            false
+        }
         fn allows_recipient(&self, chat: &str) -> bool {
             chat.parse::<i64>().is_ok()
         }
@@ -319,11 +324,41 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum IdleAnswer {
+        Normal,
+        Busy,
+        Fifo,
+        Stop,
+    }
+
     #[tokio::test]
     async fn telegram_question_is_bound_across_restart_and_resumes_original_delivery() {
         for use_button in [false, true] {
-            telegram_question_roundtrip(use_button).await;
+            telegram_question_roundtrip(use_button, 5, IdleAnswer::Normal).await;
         }
+    }
+
+    #[tokio::test]
+    async fn telegram_question_answer_continues_with_restarts_disabled() {
+        for use_button in [false, true] {
+            telegram_question_roundtrip(use_button, 0, IdleAnswer::Normal).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn telegram_question_answer_resumes_after_long_execution_contention() {
+        telegram_question_roundtrip(true, 0, IdleAnswer::Busy).await;
+    }
+
+    #[tokio::test]
+    async fn telegram_question_answer_drains_older_inbox_head_first() {
+        telegram_question_roundtrip(true, 0, IdleAnswer::Fifo).await;
+    }
+
+    #[tokio::test]
+    async fn telegram_question_answer_wait_allows_stop() {
+        telegram_question_roundtrip(true, 0, IdleAnswer::Stop).await;
     }
 
     #[tokio::test]
@@ -337,7 +372,7 @@ mod tests {
                 ContextBuilder::new("test"),
             ));
             let store = SqliteSessionStore::open_async(dir.path().into()).await.unwrap();
-            let runner = Arc::new(AgentRunner::new(agent, Arc::new(store)));
+            let runner = Arc::new(AgentRunner::new(agent, Arc::new(store)).with_restart_limit(0));
             let (output, mut responses) = mpsc::unbounded_channel();
             let interface = Arc::new(TestTelegram(output));
             let mut gateway = GatewayRunner::new(runner.clone());
@@ -372,7 +407,11 @@ mod tests {
         }).await.unwrap();
     }
 
-    async fn telegram_question_roundtrip(use_button: bool) {
+    async fn telegram_question_roundtrip(
+        use_button: bool,
+        restart_limit: u32,
+        scenario: IdleAnswer,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let agent = Arc::new(Agent::new(
             Arc::new(Model(use_button, None)),
@@ -383,7 +422,9 @@ mod tests {
             let store = SqliteSessionStore::open_async(dir.path().into())
                 .await
                 .unwrap();
-            Arc::new(AgentRunner::new(agent.clone(), Arc::new(store)))
+            Arc::new(
+                AgentRunner::new(agent.clone(), Arc::new(store)).with_restart_limit(restart_limit),
+            )
         };
         let runner = make_runner().await;
         let (output, mut responses) = mpsc::unbounded_channel();
@@ -464,31 +505,142 @@ mod tests {
         } else {
             reply.telegram_question_reply = Some("exact answer".into());
         }
-        gateway
-            .handle_telegram_question_response(&reply, false)
-            .await
-            .unwrap();
-        if use_button {
-            assert!(
-                matches!(responses.try_recv().unwrap(), Output::Callback(text) if text.is_empty())
-            );
+        // Change the selected dialogue before answering; the continuation must use the
+        // question's persisted binding, not the chat's current selection.
+        let original = runner.load_session(conversation.clone()).await.unwrap();
+        let selected = runner.new_session(&conversation).await.unwrap();
+        let store = runner.sqlite_store().unwrap();
+        if matches!(scenario, IdleAnswer::Fifo) {
+            use crate::agent::inbox::{BusyMode, SubmissionRequest};
+            let mut older = IncomingMessage::new(interface.id(), "42", "older input");
+            older.telegram_sender_id = Some(42);
+            runner
+                .submit(SubmissionRequest::new(
+                    &conversation,
+                    older,
+                    BusyMode::FollowUp,
+                ))
+                .await
+                .unwrap();
         }
-        let Output::Reply(text) = responses.try_recv().unwrap() else {
-            panic!("expected resumed delivery");
+        let ownership = if matches!(scenario, IdleAnswer::Busy | IdleAnswer::Stop) {
+            Some(
+                store
+                    .claim_execution(conversation.as_str(), original.id().as_str())
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
         };
-        assert_eq!(text, "resumed");
-        gateway
-            .handle_telegram_question_response(&reply, false)
-            .await
-            .unwrap();
-        if use_button {
-            assert!(
-                matches!(responses.try_recv().unwrap(), Output::Callback(text) if !text.is_empty())
-            );
+        let (input, rx) = mpsc::channel(2);
+        input.send(reply.clone()).await.unwrap();
+        if matches!(scenario, IdleAnswer::Normal | IdleAnswer::Fifo) {
+            input.send(reply).await.unwrap();
         }
+        let release_lock = async {
+            let mut outputs = Vec::new();
+            if let Some(ownership) = ownership {
+                let callback = responses.recv().await.unwrap();
+                assert!(matches!(&callback, Output::Callback(text) if text.is_empty()));
+                outputs.push(callback);
+                // The old retry budget expired after about 500 ms.
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                let queued = runner.next_input(&conversation).await.unwrap().unwrap();
+                assert_eq!(queued.request_id, question_id.to_string());
+                if matches!(scenario, IdleAnswer::Stop) {
+                    input
+                        .send(IncomingMessage::new(interface.id(), "42", "/stop"))
+                        .await
+                        .unwrap();
+                    // The stop must be admitted while the other worker still owns execution.
+                    while store.pending_controls().await.unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+                drop(ownership);
+                if matches!(scenario, IdleAnswer::Busy) {
+                    // Keep the receiver open: neither an update nor channel closure may wake it.
+                    outputs.push(responses.recv().await.unwrap());
+                }
+            }
+            drop(input);
+            outputs
+        };
+        let (result, mut outputs) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(Box::pin(gateway.run_conversation(rx)), release_lock)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        outputs.extend(std::iter::from_fn(|| responses.try_recv().ok()));
+        let replies: Vec<_> = outputs
+            .iter()
+            .filter_map(|output| match output {
+                Output::Reply(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if matches!(scenario, IdleAnswer::Stop) {
+            assert!(!replies.contains(&"resumed"), "{outputs:?}");
+            assert!(
+                runner
+                    .submission_finished(&conversation, &question_id.to_string())
+                    .await
+                    .unwrap()
+            );
+            assert!(store.pending_controls().await.unwrap().is_empty());
+            return;
+        }
+        let expected = if matches!(scenario, IdleAnswer::Fifo) {
+            &["older reply", "resumed"][..]
+        } else {
+            &["resumed"]
+        };
+        assert_eq!(replies, expected, "{outputs:?}");
+        let callbacks: Vec<_> = outputs
+            .iter()
+            .filter_map(|output| match output {
+                Output::Callback(text) => Some(text.is_empty()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            callbacks,
+            if matches!(scenario, IdleAnswer::Busy) {
+                &[true][..]
+            } else if use_button {
+                &[true, false][..]
+            } else {
+                &[]
+            },
+            "{outputs:?}"
+        );
+        let active = runner.load_session(conversation.clone()).await.unwrap();
+        assert_eq!(active.id(), selected.id());
         assert!(
-            responses.try_recv().is_err(),
-            "duplicate answer must not resume again"
+            !active
+                .messages()
+                .iter()
+                .any(|message| matches!(message, Message::Assistant(m) if m.content == "resumed"))
+        );
+        use crate::agent::session::SessionStore;
+        let original = runner
+            .sqlite_store()
+            .unwrap()
+            .load(original.id())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            original
+                .messages()
+                .iter()
+                .filter(
+                    |message| matches!(message, Message::Assistant(m) if m.content == "resumed")
+                )
+                .count(),
+            1
         );
         assert!(
             runner
