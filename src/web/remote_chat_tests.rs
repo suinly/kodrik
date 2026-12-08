@@ -1337,17 +1337,10 @@ async fn native_full_result_is_chunked_without_system_snapshots() {
 #[tokio::test]
 async fn native_attachment_references_include_tool_images_without_inline_blobs() {
     use axum::{body::Body, http::Request};
-    use base64::{Engine, engine::general_purpose::STANDARD};
     use tower::ServiceExt;
     let (dir, chat, state, id) = fixture().await;
-    let image = crate::agent::Image {
-        data_url: format!(
-            "data:image/png;base64,{}",
-            STANDARD.encode(b"image fixture")
-        ),
-        width: 1,
-        height: 1,
-    };
+    let png = crate::agent::image::tests::sample(image::ImageFormat::Png);
+    let image = crate::agent::Image::from_bytes(&png).unwrap();
     let file =
         crate::agent::FileAttachment::save(dir.path(), "notes.txt", None, b"private file").unwrap();
     let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
@@ -1390,29 +1383,13 @@ async fn native_attachment_references_include_tool_images_without_inline_blobs()
         chat.remote_snapshot(&id).await.unwrap(),
         chat.remote_complete_snapshot(&id).await.unwrap(),
     ] {
-        let parts = snapshot
+        let tool_images: Vec<_> = snapshot
             .messages
             .iter()
-            .flat_map(|row| row["parts"].as_array().unwrap());
-        let tool = parts
-            .clone()
-            .find(|part| part["type"] == "dynamic-tool" && part["toolCallId"] == "picture")
-            .unwrap();
-        let image = parts
-            .into_iter()
-            .find(|part| part["genericLabel"] == "tool-image" && part["toolCallId"] == "picture")
-            .unwrap();
-        let call = tool["call_message"]
-            .as_u64()
-            .expect("native preview needs the call index");
-        let result = tool["result_message"].as_u64().unwrap();
-        assert!(call < result);
-        assert!(
-            image["url"]
-                .as_str()
-                .unwrap()
-                .ends_with(&format!("/attachments/{result}/tool_images/0"))
-        );
+            .flat_map(|row| crate::commands::tui::remote::preview_parts(row, &id))
+            .filter(|(_, key)| key.tool)
+            .collect();
+        assert_eq!(tool_images.len(), 1, "TUI dropped the saved tool preview");
     }
     let snapshot = chat.remote_snapshot(&id).await.unwrap();
     let text = serde_json::to_string(&snapshot).unwrap();
@@ -1458,7 +1435,15 @@ async fn native_attachment_references_include_tool_images_without_inline_blobs()
         let bytes = axum::body::to_bytes(response.into_body(), 1024)
             .await
             .unwrap();
-        assert!(bytes == b"image fixture"[..] || bytes == b"private file"[..]);
+        if url.path().contains("/files/") {
+            assert_eq!(bytes, b"private file"[..]);
+        } else {
+            let decoded = crate::agent::Image::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                decoded.data_url,
+                crate::agent::Image::from_bytes(&png).unwrap().data_url
+            );
+        }
     }
 }
 

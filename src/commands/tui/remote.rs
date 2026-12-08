@@ -2785,7 +2785,7 @@ fn row_parts(row: &serde_json::Value) -> &[serde_json::Value] {
     row["parts"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn preview_parts<'a>(
+pub(crate) fn preview_parts<'a>(
     row: &'a serde_json::Value,
     session: &SessionId,
 ) -> impl Iterator<Item = (usize, ImageAttachment)> + 'a {
