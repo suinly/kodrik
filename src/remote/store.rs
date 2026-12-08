@@ -70,12 +70,16 @@ fn save_selected_text(
         .as_ref()
         .and_then(|output| output.output["text"].as_str())
     else {
+        ensure!(
+            receipt
+                .result
+                .as_ref()
+                .is_some_and(|output| output.output["error"].is_string()),
+            "Local read returned no text"
+        );
         return Ok(());
     };
     ensure!(text.len() <= 1024 * 1024, "Selected text exceeds 1 MiB");
-    if text.is_empty() {
-        return Ok(());
-    }
     // Only bytes from the admitted receipt are stored; client paths/attachment metadata are never opened.
     let filename = call.arguments["path"]
         .as_str()
@@ -110,11 +114,43 @@ fn save_selected_text(
     Ok(())
 }
 
+struct StoredOperation {
+    receipt: OperationReceipt,
+    attachment_failed: bool,
+}
+
+impl StoredOperation {
+    fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
+        let mut payload: serde_json::Value = serde_json::from_slice(bytes)?;
+        let attachment_failed = payload
+            .as_object_mut()
+            .and_then(|object| object.remove("attachment_failed"))
+            .is_some_and(|failed| failed == true);
+        Ok(Self {
+            receipt: serde_json::from_value(payload)?,
+            attachment_failed,
+        })
+    }
+
+    fn into_tool_receipt(self) -> OperationReceipt {
+        let mut receipt = self.receipt;
+        if self.attachment_failed {
+            receipt.result = Some(
+                serde_json::json!({
+                    "error": "Could not save the requested attachment on the server."
+                })
+                .into(),
+            );
+        }
+        receipt
+    }
+}
+
 fn operation(
     db: &Connection,
     run: &str,
     call: &str,
-) -> anyhow::Result<Option<(Uuid, OperationReceipt)>> {
+) -> anyhow::Result<Option<(Uuid, StoredOperation)>> {
     let row: Option<(String, Vec<u8>)> = db
         .query_row(
             "SELECT device_id,payload FROM remote_operations WHERE run_id=?1 AND call_id=?2",
@@ -122,7 +158,7 @@ fn operation(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    row.map(|(device, bytes)| Ok((Uuid::parse_str(&device)?, serde_json::from_slice(&bytes)?)))
+    row.map(|(device, bytes)| Ok((Uuid::parse_str(&device)?, StoredOperation::decode(&bytes)?)))
         .transpose()
 }
 
@@ -135,13 +171,22 @@ fn same_call(saved: &OperationReceipt, invocation: &Invocation) -> anyhow::Resul
     Ok(())
 }
 
-fn save(db: &Connection, receipt: &OperationReceipt) -> anyhow::Result<()> {
+fn save(
+    db: &Connection,
+    receipt: &OperationReceipt,
+    attachment_failed: bool,
+) -> anyhow::Result<()> {
+    let mut payload = serde_json::to_value(receipt)?;
+    // Keep the original device receipt for exact comparison on redelivery.
+    if attachment_failed {
+        payload["attachment_failed"] = true.into();
+    }
     db.execute(
         "UPDATE remote_operations SET payload=?3 WHERE run_id=?1 AND call_id=?2",
         params![
             receipt.invocation.run_id,
             receipt.invocation.call_id,
-            serde_json::to_vec(receipt)?
+            serde_json::to_vec(&payload)?
         ],
     )?;
     Ok(())
@@ -175,13 +220,13 @@ pub(crate) fn prepare_environment_pause(
         .query_map([&run.id], |row| row.get::<_, Vec<u8>>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for bytes in receipts {
-        let mut receipt: OperationReceipt = serde_json::from_slice(&bytes)?;
+        let mut receipt = StoredOperation::decode(&bytes)?.receipt;
         if matches!(
             receipt.state,
             OperationState::Accepted | OperationState::Running
         ) {
             receipt.state = OperationState::Unknown;
-            save(db, &receipt)?;
+            save(db, &receipt, false)?;
         }
     }
     for call in std::mem::take(&mut run.pending_calls) {
@@ -203,7 +248,8 @@ pub(crate) fn prepare_environment_pause(
         let output = if let Some(output) = existing {
             output
         } else {
-            let saved = operation(db, &run.id, &call.call_id)?.map(|(_, receipt)| receipt);
+            let saved =
+                operation(db, &run.id, &call.call_id)?.map(|(_, saved)| saved.into_tool_receipt());
             let result = saved.as_ref().and_then(|receipt| receipt.result.clone());
             result.unwrap_or_else(|| json_unavailable(saved.as_ref(), intent.is_some()))
         };
@@ -310,7 +356,7 @@ impl SqliteSessionStore {
             let mut query=db.prepare("SELECT a.payload,o.payload,b.manifest FROM remote_tool_attachments a JOIN remote_operations o USING(run_id,call_id) JOIN runs r ON r.id=o.run_id JOIN remote_bindings b ON b.connection_id=o.connection_id AND b.generation=o.generation WHERE r.session_id=?1 AND o.call_id=?2 ORDER BY o.rowid DESC")?;
             for row in query.query_map(params![session,call.call_id],|row|Ok((row.get::<_,Vec<u8>>(0)?,row.get::<_,Vec<u8>>(1)?,row.get::<_,Vec<u8>>(2)?)))? {
                 let (file,receipt,manifest)=row?;
-                let receipt:OperationReceipt=serde_json::from_slice(&receipt)?;
+                let receipt = StoredOperation::decode(&receipt)?.receipt;
                 let manifest:EnvironmentManifest=serde_json::from_slice(&manifest)?;
                 if receipt.invocation.arguments==call.arguments
                     && receipt.result.as_ref().is_some_and(|result|result.output==output)
@@ -343,7 +389,7 @@ impl SqliteSessionStore {
                 for row in query.query_map(params![source,call], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,Vec<u8>>(2)?,row.get::<_,Vec<u8>>(3)?)))? {
                     let (connection,generation,payload,manifest) = row?;
                     let key = EnvironmentKey { connection_id: connection.parse()?, generation: generation.parse()? };
-                    let receipt: OperationReceipt = serde_json::from_slice(&payload)?;
+                    let receipt = StoredOperation::decode(&payload)?.receipt;
                     let manifest: EnvironmentManifest = serde_json::from_slice(&manifest)?;
                     if manifest.tools.iter().any(|tool| tool.id == receipt.invocation.tool_id && super::tools::alias(&key,tool) == name) {
                         origins.insert(call.clone(),serde_json::json!({"label":manifest.label,"project_root":manifest.project_root,"environment":key,"tool_id":receipt.invocation.tool_id}));
@@ -462,8 +508,8 @@ impl SqliteSessionStore {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if let Some((owner,saved)) = operation(&tx,&invocation.run_id,&invocation.call_id)? {
                 ensure!(owner == device,"Device provenance changed");
-                same_call(&saved,&invocation)?;
-                return Ok(saved);
+                same_call(&saved.receipt,&invocation)?;
+                return Ok(saved.into_tool_receipt());
             }
             let (owner,session,manifest): (String,String,Vec<u8>) = tx.query_row("SELECT device_id,session_id,manifest FROM remote_bindings WHERE connection_id=?1 AND generation=?2",params![invocation.environment.connection_id.to_string(),invocation.environment.generation.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             ensure!(owner == device.to_string() && session == invocation.session_id.as_str(), "Environment provenance mismatch");
@@ -497,8 +543,9 @@ impl SqliteSessionStore {
     ) -> anyhow::Result<bool> {
         self.with_connection(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (owner, mut saved) = operation(&tx, &invocation.run_id, &invocation.call_id)?
+            let (owner, saved) = operation(&tx, &invocation.run_id, &invocation.call_id)?
                 .context("Intent not saved")?;
+            let mut saved = saved.receipt;
             ensure!(owner == device, "Device provenance changed");
             same_call(&saved, &invocation)?;
             if saved.state != OperationState::NotSent {
@@ -507,7 +554,7 @@ impl SqliteSessionStore {
             let stopped: bool = tx.query_row("SELECT terminal OR EXISTS(SELECT 1 FROM run_controls WHERE run_id=?1) FROM runs WHERE id=?1",[&invocation.run_id],|r|r.get(0))?;
             ensure!(!stopped && invocation.deadline > chrono::Utc::now(), "Run stopped or invocation expired");
             saved.state = OperationState::Unknown;
-            save(&tx, &saved)?;
+            save(&tx, &saved, false)?;
             tx.commit()?;
             Ok(true)
         })
@@ -519,7 +566,7 @@ impl SqliteSessionStore {
         &self,
         device: Uuid,
         receipt: OperationReceipt,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<OperationReceipt> {
         ensure!(
             receipt.state != OperationState::NotSent,
             "Client cannot declare an unsent operation"
@@ -549,29 +596,39 @@ impl SqliteSessionStore {
                 operation(&tx, &receipt.invocation.run_id, &receipt.invocation.call_id)?
                     .context("Unsolicited receipt")?;
             ensure!(owner == device, "Device provenance changed");
-            same_call(&saved, &receipt.invocation)?;
+            same_call(&saved.receipt, &receipt.invocation)?;
             ensure!(
-                saved.state != OperationState::NotSent,
+                saved.receipt.state != OperationState::NotSent,
                 "Operation was never dispatched"
             );
-            if terminal(saved.state) {
+            if terminal(saved.receipt.state) {
                 if terminal(receipt.state) {
                     ensure!(
-                        serde_json::to_value(&saved)? == serde_json::to_value(&receipt)?,
+                        serde_json::to_value(&saved.receipt)? == serde_json::to_value(&receipt)?,
                         "Conflicting final receipt"
                     );
                 }
-                return Ok(());
+                return Ok(saved.into_tool_receipt());
             }
-            if saved.state == OperationState::Running && receipt.state == OperationState::Accepted {
-                return Ok(());
+            if saved.receipt.state == OperationState::Running
+                && receipt.state == OperationState::Accepted
+            {
+                return Ok(saved.into_tool_receipt());
             }
-            if serde_json::to_value(&saved)? != serde_json::to_value(&receipt)? {
-                save_selected_text(&tx, &directory, &receipt)?;
-                save(&tx, &receipt)?;
+            let mut attachment_failed = false;
+            if serde_json::to_value(&saved.receipt)? != serde_json::to_value(&receipt)? {
+                if let Err(error) = save_selected_text(&tx, &directory, &receipt) {
+                    log::warn!("Could not save requested remote attachment: {error:#}");
+                    attachment_failed = true;
+                }
+                save(&tx, &receipt, attachment_failed)?;
             }
             tx.commit()?;
-            Ok(())
+            Ok(StoredOperation {
+                receipt,
+                attachment_failed,
+            }
+            .into_tool_receipt())
         })
         .await
     }
@@ -582,8 +639,10 @@ impl SqliteSessionStore {
         call: &str,
     ) -> anyhow::Result<Option<OperationReceipt>> {
         let (run, call) = (run.to_owned(), call.to_owned());
-        self.with_connection(move |db| Ok(operation(db, &run, &call)?.map(|(_, receipt)| receipt)))
-            .await
+        self.with_connection(move |db| {
+            Ok(operation(db, &run, &call)?.map(|(_, saved)| saved.into_tool_receipt()))
+        })
+        .await
     }
 
     pub(crate) async fn remote_result_call(
@@ -594,6 +653,7 @@ impl SqliteSessionStore {
     ) -> anyhow::Result<OperationReceipt> {
         self.with_connection(move |db| {
             let (owner, saved) = operation(db, &run, &call)?.context("Unsolicited chunk")?;
+            let saved = saved.receipt;
             ensure!(
                 owner == device && saved.state != OperationState::NotSent,
                 "Chunk provenance mismatch"
@@ -610,8 +670,9 @@ impl SqliteSessionStore {
     ) -> anyhow::Result<()> {
         self.with_connection(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (owner, mut saved) = operation(&tx, &invocation.run_id, &invocation.call_id)?
+            let (owner, saved) = operation(&tx, &invocation.run_id, &invocation.call_id)?
                 .context("Remote evidence missing")?;
+            let mut saved = saved.receipt;
             ensure!(owner == device, "Device provenance changed");
             same_call(&saved, &invocation)?;
             if matches!(
@@ -619,7 +680,7 @@ impl SqliteSessionStore {
                 OperationState::Accepted | OperationState::Running
             ) {
                 saved.state = OperationState::Unknown;
-                save(&tx, &saved)?;
+                save(&tx, &saved, false)?;
             }
             tx.commit()?;
             Ok(())
@@ -632,10 +693,10 @@ impl SqliteSessionStore {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let rows = tx.prepare("SELECT payload FROM remote_operations WHERE connection_id=?1 AND generation=?2")?.query_map(params![key.connection_id.to_string(),key.generation.to_string()],|r|r.get::<_,Vec<u8>>(0))?.collect::<Result<Vec<_>,_>>()?;
             for bytes in rows {
-                let mut saved: OperationReceipt = serde_json::from_slice(&bytes)?;
+                let mut saved = StoredOperation::decode(&bytes)?.receipt;
                 if matches!(saved.state, OperationState::Accepted | OperationState::Running) {
                     saved.state = OperationState::Unknown;
-                    save(&tx,&saved)?;
+                    save(&tx,&saved,false)?;
                 }
             }
             tx.commit()?;

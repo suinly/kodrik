@@ -184,7 +184,7 @@ async fn serve(
                             ensure!(!assemblies.contains_key(&id),"Incomplete result chunks");
                             if let Some(output)=assembled.remove(&id) {ensure!(receipt.result.is_none() && receipt.state==OperationState::Completed,"Conflicting chunked result");receipt.result=Some(output);}
                             let final_evidence=matches!(receipt.state,OperationState::Completed|OperationState::Stopped|OperationState::Rejected|OperationState::Unknown);
-                            service.receipt(device.device_id,receipt.clone()).await?;
+                            let receipt=service.receipt(device.device_id,receipt).await?;
                             if final_evidence {
                                 send(&mut socket,&ServerFrame::ReceiptAck{environment:receipt.invocation.environment.clone(),run_id:receipt.invocation.run_id.clone(),call_id:receipt.invocation.call_id.clone(),arguments_hash:receipt.arguments_hash.clone()}).await?;
                                 peer.finish(receipt)?;

@@ -3017,30 +3017,7 @@ fn projected_history(
                                 .flat_map(char::escape_debug)
                                 .collect::<String>()
                         };
-                        let key = &origin["environment"];
                         name = format!("{} · {}", field("tool_id"), field("label"));
-                        if field("tool_id") == "read_file" && part["attachment_saved"] != true {
-                            let connected = snapshot.environment.as_ref().is_some_and(|status| {
-                                status.state == "connected"
-                                    && status.environment.as_ref().is_some_and(|environment| {
-                                        serde_json::to_value(environment).ok().as_ref() == Some(key)
-                                    })
-                            });
-                            let text = if connected {
-                                language.pick(
-                                    "[Local file is not saved on the server]",
-                                    "[Локальный файл не сохранён на сервере]",
-                                )
-                            } else {
-                                language.pick(
-                                    "[The file remains on the disconnected device]",
-                                    "[Файл остаётся на отключённом устройстве]",
-                                )
-                            };
-                            session.push(Message::Assistant(AssistantMessage {
-                                content: text.into(),
-                            }));
-                        }
                     }
                     let call_id = part["toolCallId"].as_str().unwrap_or("").to_owned();
                     session.push(Message::ToolCall(ToolCall {

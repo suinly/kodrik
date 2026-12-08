@@ -439,7 +439,7 @@ fn environment_pause_keeps_ui_writable_and_explains_new_message() {
 }
 
 #[test]
-fn remote_history_exposes_origin_and_marks_unsaved_file_from_old_generation() {
+fn remote_history_exposes_origin_without_inserting_an_assistant_notice() {
     let mut view = snapshot();
     view.messages[1]["parts"][0]["origin"] = json!({"label":"Laptop\u{1b}[31m","project_root":"/only-on-laptop/project","tool_id":"read_file","environment":{"connection_id":"connection","generation":"old"}});
     let mut app = App::default();
@@ -453,7 +453,7 @@ fn remote_history_exposes_origin_and_marks_unsaved_file_from_old_generation() {
     assert!(!text.contains("/only-on-laptop/project"));
     assert!(!text.contains("old"));
     assert!(text.contains("read_file · Laptop\\u{1b}[31m"));
-    assert!(text.contains("file remains on the disconnected device"));
+    assert!(!text.contains("file remains on the disconnected device"));
     assert!(!text.contains('\u{1b}'));
 }
 

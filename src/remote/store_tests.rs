@@ -155,6 +155,45 @@ async fn selected_text_attachments_require_original_request_and_read_file_descri
 }
 
 #[tokio::test]
+async fn requested_attachment_failure_keeps_receipt_and_reports_a_tool_error() {
+    for (text, block_directory) in [("selected text", true), ("", false)] {
+        let (_dir, store, device, call) =
+            fixture_with_args(json!({"path":"notes.txt","save_attachment":true})).await;
+        let mut manifest = manifest();
+        manifest.tools[0].kind = ToolKind::ReadFile;
+        store
+            .remote_binding(
+                device,
+                call.environment.clone(),
+                call.session_id.clone(),
+                manifest,
+            )
+            .await
+            .unwrap();
+        store.remote_intent(device, call.clone()).await.unwrap();
+        assert!(store.remote_dispatch(device, call.clone()).await.unwrap());
+        if block_directory {
+            std::fs::write(store.attachment_directory(), b"not a directory").unwrap();
+        }
+        let mut done = receipt(&call, OperationState::Completed);
+        done.result = Some(json!({"text":text}).into());
+        let delivered = store.remote_receipt(device, done.clone()).await.unwrap();
+        assert!(delivered.result.unwrap().output["error"].is_string());
+        let result = store
+            .remote_operation(&call.run_id, &call.call_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.state, OperationState::Completed);
+        let output = result.result.unwrap().output;
+        assert!(output["error"].as_str().unwrap().contains("attachment"));
+        store.remote_receipt(device, done.clone()).await.unwrap();
+        done.result = Some(json!({"text":"different"}).into());
+        assert!(store.remote_receipt(device, done).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn owner_migration_preserves_remote_evidence_and_server_attachment_references() {
     let (_source, store, device, call) =
         fixture_with_args(json!({"path":"notes.txt","save_attachment":true})).await;

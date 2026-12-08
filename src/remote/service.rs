@@ -633,7 +633,7 @@ impl EnvironmentService {
         &self,
         device: Uuid,
         receipt: OperationReceipt,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<OperationReceipt> {
         self.store.remote_receipt(device, receipt).await
     }
     pub(crate) async fn result_call(
