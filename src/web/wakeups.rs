@@ -129,7 +129,7 @@ async fn events(
     }
     snapshot["busy"] = json!(view.busy);
     snapshot["blocked_reason"] = json!(view.blocked_reason);
-    chat.decorate_origins(&internal_id, &view.session, &mut snapshot)
+    chat.decorate_origins(&internal_id, &view.session, &mut snapshot, false)
         .await
         .map_err(internal)?;
     rewrite_attachment_urls(&mut snapshot, &id, &internal_id);

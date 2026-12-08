@@ -235,6 +235,7 @@ impl Chat {
         id: &str,
         session: &Session,
         snapshot: &mut Value,
+        keep_call_indices: bool,
     ) -> anyhow::Result<()> {
         let calls: Vec<_> = snapshot["messages"]
             .as_array()
@@ -264,7 +265,8 @@ impl Chat {
         for row in snapshot["messages"].as_array_mut().into_iter().flatten() {
             let mut files = Vec::new();
             for part in row["parts"].as_array_mut().into_iter().flatten() {
-                if let Some(part) = part.as_object_mut() {
+                // Native preview matching links an image to its call and result indices.
+                if !keep_call_indices && let Some(part) = part.as_object_mut() {
                     part.remove("call_message");
                 }
                 if let Some(origin) = part["toolCallId"]
@@ -442,7 +444,7 @@ impl Chat {
         self.decorate_versions(id.as_str(), &mut decorated)
             .await
             .map_err(internal)?;
-        self.decorate_origins(id.as_str(), &view.session, &mut decorated)
+        self.decorate_origins(id.as_str(), &view.session, &mut decorated, true)
             .await
             .map_err(internal)?;
         let mut messages: Vec<Value> = decorated["messages"]

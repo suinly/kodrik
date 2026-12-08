@@ -456,7 +456,7 @@ impl Chat {
         snapshot["command_audit_mode"] = json!(view.command_audit_mode);
         snapshot["command_audit_changes"] = json!(view.command_audit_changes);
         self.decorate_versions(id, &mut snapshot).await?;
-        self.decorate_origins(id, &view.session, &mut snapshot)
+        self.decorate_origins(id, &view.session, &mut snapshot, false)
             .await?;
         Ok(snapshot)
     }

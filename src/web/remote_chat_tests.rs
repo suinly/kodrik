@@ -1386,6 +1386,34 @@ async fn native_attachment_references_include_tool_images_without_inline_blobs()
         .collect();
     assert_eq!(web_images.len(), 1, "result image lost from Web history");
     assert_eq!(web_images[0]["toolCallId"], "picture");
+    for snapshot in [
+        chat.remote_snapshot(&id).await.unwrap(),
+        chat.remote_complete_snapshot(&id).await.unwrap(),
+    ] {
+        let parts = snapshot
+            .messages
+            .iter()
+            .flat_map(|row| row["parts"].as_array().unwrap());
+        let tool = parts
+            .clone()
+            .find(|part| part["type"] == "dynamic-tool" && part["toolCallId"] == "picture")
+            .unwrap();
+        let image = parts
+            .into_iter()
+            .find(|part| part["genericLabel"] == "tool-image" && part["toolCallId"] == "picture")
+            .unwrap();
+        let call = tool["call_message"]
+            .as_u64()
+            .expect("native preview needs the call index");
+        let result = tool["result_message"].as_u64().unwrap();
+        assert!(call < result);
+        assert!(
+            image["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/attachments/{result}/tool_images/0"))
+        );
+    }
     let snapshot = chat.remote_snapshot(&id).await.unwrap();
     let text = serde_json::to_string(&snapshot).unwrap();
     assert!(!text.contains("base64"));
