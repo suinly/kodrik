@@ -752,6 +752,19 @@ impl Agent {
                 } else {
                     registry
                 };
+            let named_skills = !self.isolated()
+                && !session.id().as_str().starts_with(super::subagents::PREFIX)
+                && (session
+                    .host_skill_paths()
+                    .is_some_and(|paths| !paths.is_empty())
+                    || environment.as_ref().is_some_and(|scope| scope.has_skills()));
+            let registry = if named_skills {
+                registry.register(Arc::new(super::skills::read::ReadSkill(
+                    session.host_skill_paths().cloned().unwrap_or_default(),
+                )))
+            } else {
+                registry
+            };
             let registry = if browser_client_id.is_some() && !self.isolated() {
                 registry
             } else {
@@ -1106,6 +1119,12 @@ impl Agent {
                 };
                 for message in &mut messages {
                     if let Message::ToolCall(call) = message {
+                        if call.name == "read_skill"
+                            && named_skills
+                            && let Some(scope) = &environment
+                        {
+                            scope.route_skill_read(call);
+                        }
                         if registry.audit_target(&call.name).is_some() {
                             environment
                                 .as_ref()

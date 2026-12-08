@@ -124,6 +124,69 @@ impl LlmProvider for Model {
                 _ => None,
             })
             .collect();
+        if matches!(
+            user.content.as_str(),
+            "read shared skill" | "read disconnected skill"
+        ) {
+            let call = |arguments| {
+                anyhow::ensure!(
+                    tools.iter().any(|tool| tool.name() == "read_skill"),
+                    "missing read_skill"
+                );
+                Ok((
+                    vec![Message::ToolCall(ToolCall {
+                        call_id: Uuid::new_v4().to_string(),
+                        name: "read_skill".into(),
+                        arguments,
+                    })],
+                    None,
+                ))
+            };
+            if user.content == "read disconnected skill" {
+                return match results.as_slice() {
+                    [] => {
+                        call(json!({"name":"device:fixture-skill","path":"references/example.md"}))
+                    }
+                    [result] => {
+                        anyhow::ensure!(
+                            result["error"]
+                                .as_str()
+                                .is_some_and(|error| error.contains("Device skill unavailable")),
+                            "offline device read fell back: {result}"
+                        );
+                        answer("disconnected skill refused")
+                    }
+                    _ => anyhow::bail!("offline skill read repeated"),
+                };
+            }
+            return match results.as_slice() {
+                [] => call(json!({"name":"fixture-skill"})),
+                [device] => {
+                    anyhow::ensure!(
+                        device["text"]
+                            .as_str()
+                            .is_some_and(|text| text.ends_with("device entry")),
+                        "wrong device entry: {device}"
+                    );
+                    call(json!({"name":"device:fixture-skill","path":"references/example.md"}))
+                }
+                [_, resource] => {
+                    anyhow::ensure!(
+                        resource["text"] == "device resource",
+                        "wrong device resource: {resource}"
+                    );
+                    call(json!({"name":"server:fixture-skill","path":"references/example.md"}))
+                }
+                [_, _, resource] => {
+                    anyhow::ensure!(
+                        resource["text"] == "server resource",
+                        "wrong server resource: {resource}"
+                    );
+                    answer("shared skill read from both hosts")
+                }
+                _ => anyhow::bail!("skill read repeated"),
+            };
+        }
         if user.content == "local MCP effect" {
             return match results.len() {
                 0 => {
@@ -225,7 +288,10 @@ async fn local_worker() {
             headers: Default::default(),
         },
     );
-    let environment = LocalEnvironment::open(&config, &root).await.unwrap();
+    let environment =
+        LocalEnvironment::open_with_skills(&config, &root, &root.join("skills"), None)
+            .await
+            .unwrap();
     let manifest = environment.manifest().unwrap();
     config.authorize_manifest(&manifest, || Ok(true)).unwrap();
     let mut client = RemoteClient::connect(&config).await.unwrap();
@@ -415,6 +481,16 @@ async fn close_tui_revokes_but_keeps_server_alive() {
     std::fs::set_permissions(local_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(server_dir.path().join("MEMORY.md"), MEMORY).unwrap();
     std::fs::write(local_dir.path().join("local.txt"), LOCAL).unwrap();
+    for (root, content) in [(server_dir.path(), "server"), (local_dir.path(), "device")] {
+        let skill = root.join("skills/fixture-skill");
+        std::fs::create_dir_all(skill.join("references")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), format!("---\nname: fixture-skill\ndescription: Used in loopback tests\n---\n{content} entry")).unwrap();
+        std::fs::write(
+            skill.join("references/example.md"),
+            format!("{content} resource"),
+        )
+        .unwrap();
+    }
     let store = Arc::new(SqliteSessionStore::open(server_dir.path().join("sessions")).unwrap());
     let auth = AuthStore::new(server_dir.path());
     auth.configure_owner(Some(42)).unwrap();
@@ -437,7 +513,9 @@ async fn close_tui_revokes_but_keeps_server_alive() {
                 root: local_dir.path().canonicalize().unwrap(),
             }),
             ToolRegistry::default(),
-            ContextBuilder::new("private e2e fixture").with_memory(server_dir.path()),
+            ContextBuilder::new("private e2e fixture")
+                .with_memory(server_dir.path())
+                .with_skills(&server_dir.path().join("skills")),
         )),
         store.clone(),
     );
@@ -463,7 +541,7 @@ async fn close_tui_revokes_but_keeps_server_alive() {
     std::fs::write(
         local_dir.path().join("config.toml"),
         format!(
-            "[remote]\nserver = {:?}\ncredential_file = {:?}\nlabel = 'e2e laptop'\nallow_shell = true\n",
+            "[remote]\nserver = {:?}\ncredential_file = {:?}\nlabel = 'e2e laptop'\nallow_shell = true\nskills = ['fixture-skill']\n",
             base.as_str(),
             credential_file.display().to_string()
         ),
@@ -515,6 +593,11 @@ async fn close_tui_revokes_but_keeps_server_alive() {
             .unwrap()
             .contains("local work finished")
     );
+
+    owner_send(&http, &base, &cookie, &session, "read shared skill").await;
+    wait_idle(&store, &session).await;
+    let history = store.load(&session).await.unwrap().unwrap();
+    assert!(history.messages().iter().any(|message| matches!(message, Message::Assistant(answer) if answer.content == "shared skill read from both hosts")), "skill read did not finish: {:?}", history.messages());
 
     owner_send(&http, &base, &cookie, &session, "local MCP effect").await;
     wait_idle(&store, &session).await;
@@ -642,6 +725,13 @@ async fn close_tui_revokes_but_keeps_server_alive() {
         serde_json::to_string(&snapshot)
             .unwrap()
             .contains("server conversation remains usable")
+    );
+    owner_send(&http, &base, &cookie, &session, "read disconnected skill").await;
+    wait_idle(&store, &session).await;
+    assert!(
+        serde_json::to_string(&native.snapshot(&session).await.unwrap())
+            .unwrap()
+            .contains("disconnected skill refused")
     );
     let before = calls.load(Ordering::SeqCst);
     let mut fresh = Worker::spawn(local_dir.path(), &session);

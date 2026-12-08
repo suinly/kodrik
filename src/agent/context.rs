@@ -9,7 +9,7 @@ use crate::agent::{
     memory::MemoryStore,
     message::{Message, truncate_tool_outputs},
     session::Session,
-    skills::{load_selected_catalog, read_selection},
+    skills::{read_selection, render_catalog, selected_catalog},
 };
 
 pub struct LlmContext<'a> {
@@ -112,11 +112,23 @@ impl ContextBuilder {
         if session.skills_catalog().is_none()
             && let Some(directory) = &self.skills_directory
         {
-            session.initialize_skills_catalog(load_selected_catalog(
+            let entries = selected_catalog(
                 directory,
                 self.shared_skills_directory.as_deref(),
                 self.skill_selection()?.as_deref(),
-            )?);
+            )?;
+            let paths = entries
+                .iter()
+                .filter_map(|(name, item)| {
+                    Some((name.clone(), PathBuf::from(item["path"].as_str()?)))
+                })
+                .collect();
+            let catalog = if entries.is_empty() {
+                String::new()
+            } else {
+                render_catalog(&entries, &directory.canonicalize()?, true)?
+            };
+            session.initialize_host_skills(catalog, paths);
         }
         if session.companion_snapshot().is_none()
             && let Some(companion) = &self.companion

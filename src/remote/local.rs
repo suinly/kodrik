@@ -1016,7 +1016,7 @@ fn open_journal(directory: &Path) -> anyhow::Result<Connection> {
 }
 
 #[cfg(unix)]
-fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
     let root = roots
         .iter()
         .find(|root| path.starts_with(root))
@@ -1192,7 +1192,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
     let root = roots
         .iter()
         .find(|root| path.starts_with(root))

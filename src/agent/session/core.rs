@@ -148,6 +148,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skills_catalog: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_skill_paths: Option<super::super::skills::read::Paths>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     memory_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     soul_snapshot: Option<String>,
@@ -183,6 +185,7 @@ impl Session {
             remote_context_events: Vec::new(),
             telegram_group: None,
             skills_catalog: None,
+            host_skill_paths: None,
             memory_snapshot: None,
             soul_snapshot: None,
             companion_snapshot: None,
@@ -539,6 +542,19 @@ impl Session {
 
     pub(crate) fn initialize_skills_catalog(&mut self, catalog: String) {
         self.skills_catalog.get_or_insert(catalog);
+    }
+
+    pub(in crate::agent) fn initialize_host_skills(
+        &mut self,
+        catalog: String,
+        paths: super::super::skills::read::Paths,
+    ) {
+        self.initialize_skills_catalog(catalog);
+        self.host_skill_paths = Some(paths);
+    }
+
+    pub(in crate::agent) fn host_skill_paths(&self) -> Option<&super::super::skills::read::Paths> {
+        self.host_skill_paths.as_ref()
     }
 
     pub(crate) fn last_message_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {

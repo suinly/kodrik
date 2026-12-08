@@ -33,8 +33,22 @@ their saved catalog; older sessions without one load it on their next request.
 
 The prompt catalog uses compact `name (path): quoted description` bullets instead
 of repeating JSON field names. Descriptions retain escaped quotes and newlines;
-the catalog is reference data, not instructions. Skill files and tool payloads
-keep their existing formats.
+the catalog is reference data, not instructions.
+
+In ordinary chats, agents read a skill with `read_skill({"name":"code-review"})`.
+To read a supporting text file on demand, use the same tool with a path relative
+to the skill directory, for example
+`read_skill({"name":"code-review","path":"references/checklist.md"})`.
+Use `/` as the separator. Absolute paths, parent traversal and symlinks are not
+allowed. This reads text; it does not execute scripts.
+
+In remote mode, a shared device skill wins over a same-named server skill.
+Use `server:code-review` to select the server copy or `device:code-review` to
+require the device copy. For supporting files, keep the same explicit prefix
+so that a disconnected device does not cause a switch to the server copy.
+Existing sessions with a pre-upgrade server catalog need `/new` to enable
+named reads of server skills. Isolated chats and delegated agents keep their
+existing skill access.
 
 In isolated chats, skills are available at `/skills` inside Bashkit. Only that
 chat's on-disk skills are imported; skills created through the virtual shell stay
