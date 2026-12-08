@@ -577,12 +577,19 @@ impl ChatClient {
         limit: usize,
         directory: &str,
         query: &str,
+        worktrees: Option<&str>,
     ) -> anyhow::Result<serde_json::Value> {
         let request = self
             .http
             .get(self.url(None, None)?)
             .query(&[("limit", limit), ("offset", offset)])
-            .query(&[("directory", directory), ("q", query)]);
+            .query(&[
+                (
+                    worktrees.map_or("directory", |_| "worktrees"),
+                    worktrees.unwrap_or(directory),
+                ),
+                ("q", query),
+            ]);
         self.json(request).await
     }
 

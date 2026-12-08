@@ -87,6 +87,7 @@ struct SessionsQuery {
     #[serde(default)]
     offset: usize,
     directory: Option<String>,
+    worktrees: Option<String>,
     #[serde(default)]
     q: String,
 }
@@ -101,13 +102,31 @@ async fn sessions(
     Query(query): Query<SessionsQuery>,
 ) -> Result<Json<Value>, Response> {
     let chat = state.chat().map_err(IntoResponse::into_response)?;
-    let scope = match query.directory {
-        Some(directory) if !directory.is_empty() && directory.len() <= 4096 => Scope::Remote {
+    let scope = if let Some(raw) = query.worktrees {
+        let invalid = || error(StatusCode::BAD_REQUEST, "Invalid worktree directories");
+        if raw.len() > 4096 || query.directory.is_some() {
+            return Err(invalid());
+        }
+        let directories: Vec<String> = serde_json::from_str(&raw).map_err(|_| invalid())?;
+        if directories.is_empty()
+            || directories.len() > 32
+            || directories.iter().any(|d| d.is_empty())
+        {
+            return Err(invalid());
+        }
+        Scope::RemoteWorktrees {
             device: device.device_id,
-            directory,
-        },
-        Some(_) => return Err(error(StatusCode::BAD_REQUEST, "Invalid directory")),
-        None => Scope::Unfiltered,
+            directories,
+        }
+    } else {
+        match query.directory {
+            Some(directory) if !directory.is_empty() && directory.len() <= 4096 => Scope::Remote {
+                device: device.device_id,
+                directory,
+            },
+            Some(_) => return Err(error(StatusCode::BAD_REQUEST, "Invalid directory")),
+            None => Scope::Unfiltered,
+        }
     };
     Ok(Json(
         chat.remote_sessions(query.limit, query.offset, scope, query.q)

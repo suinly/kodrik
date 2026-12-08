@@ -10,6 +10,10 @@ pub(crate) enum Scope {
         device: uuid::Uuid,
         directory: String,
     },
+    RemoteWorktrees {
+        device: uuid::Uuid,
+        directories: Vec<String>,
+    },
     Unfiltered,
 }
 
@@ -45,7 +49,8 @@ fn picker_sql(search: bool) -> String {
             AND (?1 IS NULL OR CASE WHEN ?2 IS NULL
                 THEN json_extract(a.listing_payload,'$.tui_directory')=?1
                 ELSE s.id IN (SELECT rb.session_id FROM remote_bindings rb
-                    WHERE rb.device_id=?2 AND json_extract(rb.manifest,'$.project_root')=?1)
+                    WHERE rb.device_id=?2 AND (json_extract(rb.manifest,'$.project_root')=?1
+                        OR json_extract(rb.manifest,'$.project_root') IN (SELECT value FROM json_each(?6))))
             END)
     ), ranked AS (
         SELECT e.*,t.title,p.root_id IS NOT NULL AS pinned,
@@ -90,15 +95,32 @@ impl SqliteSessionStore {
                     },
                 )?;
             }
-            let (device, directory) = match scope {
-                Scope::Local(directory) => (None, Some(directory)),
-                Scope::Remote { device, directory } => (Some(device.to_string()), Some(directory)),
-                Scope::Unfiltered => (None, None),
+            let (device, directory, worktrees) = match scope {
+                Scope::Local(directory) => (None, Some(directory), None),
+                Scope::Remote { device, directory } => {
+                    (Some(device.to_string()), Some(directory), None)
+                }
+                Scope::RemoteWorktrees {
+                    device,
+                    directories,
+                } => (
+                    Some(device.to_string()),
+                    Some(String::new()),
+                    Some(serde_json::to_string(&directories)?),
+                ),
+                Scope::Unfiltered => (None, None, None),
             };
             let mut statement = db.prepare(&picker_sql(!query.is_empty()))?;
             Ok(statement
                 .query_map(
-                    params![directory, device, query, limit as i64, offset as i64],
+                    params![
+                        directory,
+                        device,
+                        query,
+                        limit as i64,
+                        offset as i64,
+                        worktrees
+                    ],
                     |row| {
                         Ok(Row {
                             id: SessionId::new(row.get::<_, String>(0)?),
@@ -174,9 +196,10 @@ mod tests {
                     (Some("/remote"), Some("device")),
                 ] {
                     let steps = plan
-                        .query_map(params![directory, device, "", 1, 0], |row| {
-                            row.get::<_, String>(3)
-                        })?
+                        .query_map(
+                            params![directory, device, "", 1, 0, None::<String>],
+                            |row| row.get::<_, String>(3),
+                        )?
                         .collect::<rusqlite::Result<Vec<_>>>()?;
                     assert!(
                         steps
@@ -191,7 +214,15 @@ mod tests {
             })
             .await
             .unwrap();
-        for scope in [Scope::Unfiltered, Scope::Local("/project".into()), remote()] {
+        for scope in [
+            Scope::Unfiltered,
+            Scope::Local("/project".into()),
+            remote(),
+            Scope::RemoteWorktrees {
+                device,
+                directories: vec!["/launch".into(), "/remote".into()],
+            },
+        ] {
             let rows = store.picker_page(scope, " \n ".into(), 1, 0).await.unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].id.as_str(), "pick-me");

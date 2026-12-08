@@ -319,12 +319,18 @@ fn reconnect(
     root: PathBuf,
     session: SessionId,
     manifest: crate::remote::protocol::EnvironmentManifest,
+    worktree_launch: Option<PathBuf>,
 ) -> Reconnect {
     Reconnect(tokio::spawn(async move {
         for attempt in 0..15 {
             tokio::time::sleep(Duration::from_secs(2)).await;
             // Rebuild only the previously granted catalog; never prompt or grant in a retry.
             let result = async {
+                if let Some(launch) = &worktree_launch {
+                    validate_bound_worktree(launch, &root)
+                        .await
+                        .map_err(|_| ReconnectAccessChanged)?;
+                }
                 let prepared = prepare_reconnect(&config, &root, &manifest).await?;
                 Binding::open(&config, prepared, session.clone()).await
             }
@@ -421,6 +427,89 @@ fn observe(
     }))
 }
 
+#[derive(Default)]
+struct WorktreeBindings(HashMap<SessionId, PathBuf>);
+
+impl WorktreeBindings {
+    fn root<'a>(&'a self, session: &SessionId, launch: &'a std::path::Path) -> &'a std::path::Path {
+        self.0.get(session).map_or(launch, PathBuf::as_path)
+    }
+
+    fn select(&mut self, session: SessionId, root: PathBuf, launch: &std::path::Path) {
+        if root == launch {
+            self.0.remove(&session);
+        } else {
+            self.0.insert(session, root);
+        }
+    }
+}
+
+// Select only a Git-registered worktree of the launch repository, not a general path.
+async fn registered_worktree(launch: &std::path::Path, path: &str) -> anyhow::Result<PathBuf> {
+    ensure!(!path.is_empty(), "Worktree path is required");
+    let path = launch.join(path).canonicalize()?;
+    ensure!(path.is_dir(), "Worktree path is not a directory");
+    ensure!(
+        registered_worktrees(launch).await?.contains(&path),
+        "Path is not a registered worktree of the launch repository"
+    );
+    Ok(path)
+}
+
+async fn registered_worktrees(launch: &std::path::Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut command = tokio::process::Command::new("git");
+    command
+        .current_dir(launch)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .kill_on_drop(true);
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(name);
+        }
+    }
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+    ensure!(
+        output.status.success(),
+        "Could not list worktrees of the launch repository"
+    );
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .collect::<Vec<_>>()
+        .split(|field| field.is_empty())
+        .filter_map(|record| {
+            if record
+                .iter()
+                .any(|field| *field == b"bare" || field.starts_with(b"prunable"))
+            {
+                return None;
+            }
+            let path = PathBuf::from(
+                std::str::from_utf8(record.first()?.strip_prefix(b"worktree ")?).ok()?,
+            );
+            path.canonicalize().ok()
+        })
+        .collect())
+}
+
+async fn validate_bound_worktree(
+    launch: &std::path::Path,
+    root: &std::path::Path,
+) -> anyhow::Result<()> {
+    if root != launch {
+        ensure!(
+            registered_worktree(launch, root.to_str().context("Non-UTF8 worktree path")?).await?
+                == root,
+            "Worktree path changed; select it again"
+        );
+    }
+    Ok(())
+}
+
 struct Remote {
     config: RemoteConfig,
     attach_manually: bool,
@@ -440,8 +529,41 @@ struct Remote {
     uncertain: Option<ChatCommand>,
     detached_jobs: crate::agent::tools::exec_jobs::JobSnapshot,
     root: PathBuf,
+    worktrees: WorktreeBindings,
 }
 impl Remote {
+    fn project_root(&self) -> &std::path::Path {
+        self.worktrees.root(&self.session, &self.root)
+    }
+
+    async fn switch_worktree(&mut self, app: &mut App, path: Option<&str>) -> anyhow::Result<()> {
+        ensure!(
+            self.uncertain.is_none()
+                && self.pending.is_none()
+                && !matches!(
+                    app.status,
+                    Status::Working | Status::Recovering | Status::Stopping
+                ),
+            "Finish the current run or pending action before switching worktrees"
+        );
+        let root = match path {
+            Some(path) => registered_worktree(&self.root, path).await?,
+            None => self.root.clone(),
+        };
+        if root != self.project_root() {
+            let latest = self.chat.snapshot(&self.session).await?;
+            ensure!(
+                !latest.run.as_ref().is_some_and(|run| run["busy"] == true),
+                "Finish the current run before switching worktrees"
+            );
+            self.detach().await?;
+            self.worktrees
+                .select(self.session.clone(), root, &self.root);
+            app.file_search = super::file_search::FileSearch::new(self.project_root().to_owned());
+            app.remote_connection = Some("detached");
+        }
+        self.manual_attach(app).await
+    }
     async fn save_skills(&mut self, app: &mut App, names: Vec<String>) -> anyhow::Result<()> {
         let picker = app.skill_picker.as_ref().context("No skill picker open")?;
         let mut original = picker.original.clone();
@@ -520,9 +642,9 @@ impl Remote {
     }
     fn connection_status(&self, app: &mut App) {
         app.remote_environment = Some(
-            self.root
+            self.project_root()
                 .file_name()
-                .unwrap_or(self.root.as_os_str())
+                .unwrap_or(self.project_root().as_os_str())
                 .to_string_lossy()
                 .chars()
                 .flat_map(char::escape_debug)
@@ -582,8 +704,9 @@ impl Remote {
             return Ok(());
         }
         self.binding_failed = true;
+        validate_bound_worktree(&self.root, self.project_root()).await?;
         let prepared = Prepared(Some(
-            LocalEnvironment::open(&self.config, &self.root).await?,
+            LocalEnvironment::open(&self.config, self.project_root()).await?,
         ));
         let manifest = prepared.0.as_ref().unwrap().manifest()?;
         if self.config.manifest_authorized(&manifest)? {
@@ -622,6 +745,7 @@ impl Remote {
             return Ok(());
         }
         self.binding_failed = true;
+        validate_bound_worktree(&self.root, self.project_root()).await?;
         let manifest = prepared.0.as_ref().unwrap().manifest()?;
         self.config.authorize_manifest(&manifest, || Ok(true))?;
         self.binding = Some(Binding::open(&self.config, prepared, self.session.clone()).await?);
@@ -686,6 +810,7 @@ impl Remote {
         self.observer.take();
         self.epoch += 1;
         self.session = id;
+        app.file_search = super::file_search::FileSearch::new(self.project_root().to_owned());
         self.detached_jobs = Default::default();
         self.projection = Projection::default();
         self.snapshot = snapshot;
@@ -946,6 +1071,17 @@ impl Remote {
             "/attach" | "/attach yes" => {
                 self.manual_attach(app).await?;
             }
+            "/worktree reset" => self.switch_worktree(app, None).await?,
+            "/worktree" => {
+                app.push_kodrik_message(format!(
+                    "{}\n/worktree use <path> · /worktree reset",
+                    self.project_root().display()
+                ));
+            }
+            input if input.starts_with("/worktree use ") => {
+                self.switch_worktree(app, Some(input["/worktree use ".len()..].trim()))
+                    .await?;
+            }
             "/attach allow" => self.decide_grant(app, true).await?,
             "/attach deny" => self.decide_grant(app, false).await?,
             "/older" => self.older(app).await?,
@@ -1111,6 +1247,7 @@ impl Remote {
                             | "/detach"
                             | "/skills"
                             | "/attach"
+                            | "/worktree"
                             | "/older"
                             | "/retry"
                             | "/approvals"
@@ -1185,6 +1322,7 @@ pub(crate) async fn run_with(
         detached_jobs: Default::default(),
 
         root: std::env::current_dir()?.canonicalize()?,
+        worktrees: Default::default(),
     };
     let mut app = App {
         language,
@@ -1258,6 +1396,9 @@ async fn event_loop(
         )).to_owned()),
         Some(Ok(())) => {}
     }
+    if app.remote_grant.is_some() {
+        deferred.clear();
+    }
     let mut pages = session_picker::Pages::default();
     let update = super::update::check();
     tokio::pin!(update);
@@ -1267,10 +1408,21 @@ async fn event_loop(
         pages.refresh(app, |query, limit, offset| {
             let chat = remote.chat.clone();
             let root = remote.root.clone();
+            let current = remote.project_root().to_owned();
             async move {
-                let directory = root.to_str().context("Non-UTF8 project root")?;
+                let directory = current.to_str().context("Non-UTF8 project root")?;
+                let mut roots = vec![root.clone(), current.clone()];
+                roots.extend(registered_worktrees(&root).await.unwrap_or_default());
+                roots.sort();
+                roots.dedup();
+                let worktrees = if (2..=32).contains(&roots.len()) {
+                    Some(serde_json::to_string(&roots)?).filter(|raw| raw.len() <= 4096)
+                } else {
+                    None
+                };
                 session_rows(
-                    chat.sessions_page(offset, limit, directory, &query).await?,
+                    chat.sessions_page(offset, limit, directory, &query, worktrees.as_deref())
+                        .await?,
                     limit,
                 )
             }
@@ -1378,7 +1530,9 @@ async fn event_loop(
                     let result=remote.detach().await;
                     remote.binding_failed=true;
                     report_disconnect(app,result);
-                    remote.reconnect=Some(reconnect(remote.config.clone(),remote.root.clone(),session,manifest));
+                    let root = remote.project_root().to_owned();
+                    let launch = (root != remote.root).then(|| remote.root.clone());
+                    remote.reconnect=Some(reconnect(remote.config.clone(),root,session,manifest,launch));
                 }
             },
             Some((epoch,update))=updates.recv()=>{
@@ -1473,6 +1627,7 @@ async fn event_loop(
                         Some(SelectionCommand::Copy(text))=>{let id=app.view.selection_id();copies.spawn(async move{(id,clipboard::copy(text).await)});continue;},
                         None=>(),
                     }
+                    let grant_was_visible = app.remote_grant.is_some();
                     let operation=async {
                         if reconnect_key {
                             return remote.manual_attach(app).await;
@@ -1521,7 +1676,8 @@ async fn event_loop(
                         }
                     };
                     let Some(operation)=operation else {app.should_quit=true;continue;};
-                    if let Err(error)=operation {app.status=Status::Error;let message=app.language.pick(&format!("Remote action not confirmed: {error}. Uncertain input: /retry checks its original ID."), &format!("Удалённое действие не подтверждено: {error}. Для неподтверждённого ввода /retry проверяет исходный ID запроса.")).to_owned();if app.navigation.editing.is_some() {app.set_copy_notice(app.language.pick("Remote action not confirmed", "Удалённое действие не подтверждено").into());}app.push_kodrik_message(message);}
+                    if !grant_was_visible && app.remote_grant.is_some() { deferred.clear(); }
+                    if let Err(error)=operation {if !matches!(app.status, Status::Working | Status::Recovering | Status::Stopping) { app.status=Status::Error; }let message=app.language.pick(&format!("Remote action not confirmed: {error}. Uncertain input: /retry checks its original ID."), &format!("Удалённое действие не подтверждено: {error}. Для неподтверждённого ввода /retry проверяет исходный ID запроса.")).to_owned();if app.navigation.editing.is_some() {app.set_copy_notice(app.language.pick("Remote action not confirmed", "Удалённое действие не подтверждено").into());}app.push_kodrik_message(message);}
                 }
                 Event::Paste(text) if app.sessions.is_some() && app.remote_grant.is_none()=>app.append_session_query(&text),
                 Event::Paste(text)=>{super::images::paste(app, &text).await;},
@@ -1575,6 +1731,146 @@ mod binding_tests {
     use super::*;
 
     #[tokio::test]
+    async fn worktree_selection_is_per_conversation_and_reset_preserves_dirty_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let launch = directory.path().join("launch");
+        let first = directory.path().join("first worktree");
+        let second = directory.path().join("second");
+        std::fs::create_dir(&launch).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&launch)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+            "--allow-empty",
+        ]);
+        git(&["worktree", "add", "--detach", first.to_str().unwrap()]);
+        git(&["worktree", "add", "--detach", second.to_str().unwrap()]);
+        std::fs::write(first.join("dirty.txt"), "keep this").unwrap();
+        let launch = launch.canonicalize().unwrap();
+        let (first_root, second_root) = tokio::try_join!(
+            registered_worktree(&launch, "../first worktree"),
+            registered_worktree(&launch, second.to_str().unwrap())
+        )
+        .unwrap();
+        assert!(registered_worktree(&launch, "..").await.is_err());
+        let a = SessionId::new("a");
+        let b = SessionId::new("b");
+        let mut bindings = WorktreeBindings::default();
+        bindings.select(a.clone(), first_root.clone(), &launch);
+        bindings.select(b.clone(), second_root.clone(), &launch);
+        assert_eq!(bindings.root(&a, &launch), first_root);
+        assert_eq!(bindings.root(&b, &launch), second_root);
+        use crate::remote::protocol::{EnvironmentKey, Invocation};
+        use serde_json::json;
+        let config = RemoteConfig {
+            credential: None,
+            server: "https://example.invalid/".parse().unwrap(),
+            credential_file: directory.path().join("private/device"),
+            label: "test".into(),
+            allow_shell: true,
+            skills: vec![],
+            config_file: None,
+            mcp: Default::default(),
+            optional_mcp: vec![],
+        };
+        let exercise = |session: SessionId, root: PathBuf, marker: &'static str| {
+            let config = &config;
+            async move {
+                std::fs::write(root.join("marker.txt"), marker).unwrap();
+                let env = LocalEnvironment::open(config, &root).await.unwrap();
+                let key = EnvironmentKey {
+                    connection_id: uuid::Uuid::new_v4(),
+                    generation: uuid::Uuid::new_v4(),
+                };
+                env.attach(uuid::Uuid::new_v4(), key.clone(), session.clone())
+                    .await
+                    .unwrap();
+                let run_id = uuid::Uuid::new_v4().to_string();
+                let call = |tool: &str, arguments| Invocation {
+                    environment: key.clone(),
+                    session_id: session.clone(),
+                    run_id: run_id.clone(),
+                    call_id: tool.into(),
+                    tool_id: tool.into(),
+                    arguments,
+                    deadline: chrono::Utc::now() + chrono::Duration::seconds(30),
+                };
+                let read = env
+                    .execute(call("read_file", json!({"path":"marker.txt"})))
+                    .await
+                    .unwrap();
+                assert_eq!(read.result.unwrap().output["text"], marker);
+                let search = env
+                    .execute(call("search_files", json!({"query":marker})))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    search.result.unwrap().output["matches"],
+                    json!([{"path":"marker.txt","line":1,"snippet":marker}])
+                );
+                let patch =
+                    format!("*** Begin Patch\n*** Add File: patched.txt\n+{marker}\n*** End Patch");
+                env.execute(call("apply_patch", json!({"patch":patch})))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    std::fs::read_to_string(root.join("patched.txt"))
+                        .unwrap()
+                        .trim(),
+                    marker
+                );
+                let command = env
+                    .execute(call(
+                        "exec_command",
+                        json!({"cmd":format!("echo {marker} > command.txt")}),
+                    ))
+                    .await
+                    .unwrap();
+                assert_eq!(command.result.unwrap().output["exit_code"], 0);
+                assert_eq!(
+                    std::fs::read_to_string(root.join("command.txt"))
+                        .unwrap()
+                        .trim(),
+                    marker
+                );
+                env.close().await.unwrap();
+            }
+        };
+        tokio::join!(
+            exercise(a.clone(), bindings.root(&a, &launch).to_owned(), "first"),
+            exercise(b.clone(), bindings.root(&b, &launch).to_owned(), "second")
+        );
+        assert!(!launch.join("patched.txt").exists());
+        assert!(!launch.join("command.txt").exists());
+        bindings.select(a.clone(), launch.clone(), &launch);
+        assert_eq!(bindings.root(&a, &launch), launch);
+        assert_eq!(bindings.root(&b, &launch), second_root);
+        assert_eq!(
+            std::fs::read_to_string(first.join("dirty.txt")).unwrap(),
+            "keep this"
+        );
+    }
+
+    #[tokio::test]
     async fn reconnect_opens_fresh_binding_and_drop_cancels_pending_retry() {
         use crate::remote::protocol::*;
         use futures::{SinkExt, StreamExt};
@@ -1610,6 +1906,7 @@ mod binding_tests {
             directory.path().into(),
             SessionId::new("same"),
             manifest.clone(),
+            None,
         );
         drop(cancelled);
         assert!(
@@ -1654,6 +1951,7 @@ mod binding_tests {
             directory.path().into(),
             SessionId::new("same"),
             manifest,
+            None,
         );
         let mut binding = tokio::time::timeout(Duration::from_secs(8), &mut retry.0)
             .await
@@ -1744,6 +2042,7 @@ mod binding_tests {
             uncertain: None,
             detached_jobs: Default::default(),
             root: directory.path().into(),
+            worktrees: Default::default(),
         };
         let mut app = App {
             language: Language::En,
@@ -1818,6 +2117,7 @@ mod binding_tests {
                 detached_jobs: Default::default(),
 
                 root: directory.path().into(),
+                worktrees: Default::default(),
             };
             let mut app = App {
                 language,

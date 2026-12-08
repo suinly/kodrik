@@ -449,6 +449,13 @@ impl App {
                     ),
                 ),
                 (
+                    "/worktree",
+                    self.language.pick(
+                        "Select this conversation's Git worktree",
+                        "Выбрать Git worktree для этого диалога",
+                    ),
+                ),
+                (
                     "/older",
                     self.language
                         .pick("Load older messages", "Загрузить предыдущие сообщения"),
@@ -1004,6 +1011,7 @@ impl App {
                                 | "/model"
                                 | "/attach"
                                 | "/detach"
+                                | "/worktree"
                                 | "/skills"
                                 | "/stop-job"
                                 | "/older"
@@ -1054,7 +1062,7 @@ impl App {
                     || (self.remote_environment.is_some()
                         && matches!(
                             command.split_whitespace().next(),
-                            Some("/attach" | "/detach" | "/older" | "/retry")
+                            Some("/attach" | "/detach" | "/worktree" | "/older" | "/retry")
                         ))
                     || matches!(
                         command.split_whitespace().next(),

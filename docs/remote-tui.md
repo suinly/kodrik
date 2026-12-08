@@ -159,7 +159,10 @@ the first message saves the conversation; attaching alone does not save it.
 | `/sessions` | Search titles, IDs and messages in saved conversations previously attached to this project directory on this device; pages fit the terminal height |
 | `/models` | Search the server provider's model catalogue; ↑/↓ and Enter select, Esc cancels; the default entry resets the override. Changes apply to the next model request, even within an active run |
 | `/new` | Create and select a server conversation |
-| `/attach` or F5 | Reconnect the launch project; F5 leaves the composer draft untouched |
+| `/attach` or F5 | Reconnect the current conversation's project; F5 leaves the composer draft untouched |
+| `/worktree` | Show the current project directory and worktree commands |
+| `/worktree use <path>` | Attach an existing registered worktree of the launch repository to this conversation |
+| `/worktree reset` | Return this conversation to the launch directory without deleting the worktree |
 | `/detach` | Revoke this environment binding and clean up local work; pause sending from the terminal |
 | `/retry` | Check an unconfirmed message/edit using its original request ID; not a tool retry |
 | `/older` | Load another server history page; PageUp also requests older history |
@@ -167,6 +170,13 @@ the first message saves the conversation; attaching alone does not save it.
 | `/approvals`, `/approve <id>`, `/deny <id>` | Refresh pending approvals or decide one for this session |
 | Ctrl+T | Expand/collapse complete received tool arguments and results inline; keep the normal editor and scrolling |
 | Esc while working, with no menu/editor open | Stop the current server request |
+
+Worktree choices survive conversation switches and reconnects within the running
+TUI, not a TUI restart. Paths may be absolute or relative to the launch directory.
+Switch while idle; the new directory uses the regular project-specific access
+confirmation. Relative reads, searches, patches and commands then default to that
+directory. Worktrees separate checkouts, not OS permissions. Kodrik does not
+create or remove worktrees through these commands.
 
 The session picker opens immediately with a loading indicator. Near the end,
 it loads the next page automatically. Esc closes it even during a request;

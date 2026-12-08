@@ -232,7 +232,7 @@ async fn sessions_page_preserves_array_prefix_auth_and_offset() {
     let mut f = fixture(vec![json_response(rows.clone())]).await;
     assert_eq!(
         f.client
-            .sessions_page(60, 21, "/my project", "old & new")
+            .sessions_page(60, 21, "/my project", "old & new", None)
             .await
             .unwrap(),
         rows
