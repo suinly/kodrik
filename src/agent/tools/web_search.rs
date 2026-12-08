@@ -52,6 +52,7 @@ struct SearchResult {
     title: String,
     url: String,
     content: Option<String>,
+    snippet: Option<String>,
     #[serde(rename = "publishedDate")]
     published_at: Option<String>,
 }
@@ -216,6 +217,7 @@ impl Tool for WebSearchTool {
                         title: r.title,
                         url: r.url,
                         content: r.snippet,
+                        snippet: None,
                         published_at: r.published_at,
                     })
                     .collect(),
@@ -244,10 +246,15 @@ impl Tool for WebSearchTool {
                 !result.title.trim().is_empty(),
                 "Missing search result title"
             );
+            let excerpt = result
+                .content
+                .filter(|text| !text.trim().is_empty())
+                .or(result.snippet)
+                .unwrap_or_default();
             results.push(json!({
                 "title": result.title.chars().take(500).collect::<String>(),
                 "url": url.as_str(),
-                "excerpt": result.content.unwrap_or_default().chars().take(1500).collect::<String>(),
+                "excerpt": excerpt.chars().take(1500).collect::<String>(),
                 "published_at": result.published_at.map(|s| s.chars().take(100).collect::<String>())
             }));
             if results.len() >= usize::from(limit) {
@@ -418,8 +425,8 @@ mod tests {
     async fn web_search_normalizes_ranked_results_and_reports_engine_failures() {
         let body = json!({"results":[
             {"title":"Ignored", "url":"file:///etc/passwd", "content":"local"},
-            {"title":"First", "url":"https://example.org/a", "content":"я".repeat(1700), "publishedDate":"2026-10-15"},
-            {"title":"Second", "url":"https://example.org/b", "content":"B"},
+            {"title":"First", "url":"https://example.org/a", "content":"я".repeat(1700), "snippet":"short copy", "publishedDate":"2026-10-15"},
+            {"title":"Second", "url":"https://example.org/b", "content":" \t", "snippet":"B"},
             {"title":"Third", "url":"https://example.org/c", "content":"C"}
         ],"unresponsive_engines":[["bing","timeout"]]}).to_string();
         let (url, server) = fixture(200, body).await;
@@ -441,6 +448,7 @@ mod tests {
             1500
         );
         assert_eq!(out["results"][0]["published_at"], "2026-10-15");
+        assert_eq!(out["results"][1]["excerpt"], "B");
         assert_eq!(out["results"][1]["published_at"], Value::Null);
         assert_eq!(out["unresponsive_engines"], json!([["bing", "timeout"]]));
         assert!(
