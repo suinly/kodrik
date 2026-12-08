@@ -358,7 +358,9 @@ async fn sender_encrypts_generic_payload_retries_temporarily_and_removes_expired
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/push", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let now = chrono::Utc::now().timestamp();
+    // Delivery uses the later of the tick and wall clocks. Keep the synthetic
+    // tick ahead of wall time so crossing a second cannot change the retry or TTL.
+    let now = chrono::Utc::now().timestamp() + 300;
     seed(&chat, &token, &endpoint, "one", now).await;
     chat.push_tick(now).await.unwrap();
     let next = chat

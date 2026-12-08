@@ -1838,11 +1838,15 @@ mod binding_tests {
                         .trim(),
                     marker
                 );
+                // Windows PowerShell redirects text as UTF-16; write UTF-8 explicitly.
+                #[cfg(windows)]
+                let cmd = format!(
+                    "[IO.File]::WriteAllText((Join-Path (Get-Location) 'command.txt'), '{marker}')"
+                );
+                #[cfg(not(windows))]
+                let cmd = format!("echo {marker} > command.txt");
                 let command = env
-                    .execute(call(
-                        "exec_command",
-                        json!({"cmd":format!("echo {marker} > command.txt")}),
-                    ))
+                    .execute(call("exec_command", json!({"cmd":cmd})))
                     .await
                     .unwrap();
                 assert_eq!(command.result.unwrap().output["exit_code"], 0);
