@@ -522,13 +522,52 @@ impl Remote {
                 .flat_map(char::escape_debug)
                 .collect(),
         );
-        app.remote_connection = Some(if !self.server_connected || self.binding_failed {
-            "disconnected"
-        } else if self.binding.is_some() {
-            "connected"
-        } else {
-            "detached"
-        });
+        app.remote_connection = Some(
+            if !self.server_connected
+                || self.binding_failed
+                || (self.binding.is_some() && !self.device_connected())
+            {
+                "disconnected"
+            } else if self.binding.is_some() {
+                "connected"
+            } else {
+                "detached"
+            },
+        );
+    }
+
+    fn device_connected(&self) -> bool {
+        self.binding.as_ref().is_some_and(|binding| {
+            binding.session == self.session
+                && !binding.task.is_finished()
+                && binding.environment.admission_open()
+        })
+    }
+
+    fn reconnect_notice(language: Language) -> &'static str {
+        language.pick(
+            "Reconnect device: F5 or /attach",
+            "Подключите устройство: F5 или /attach",
+        )
+    }
+
+    fn check_device(&self, app: &mut App) -> bool {
+        if self.device_connected() {
+            return true;
+        }
+        app.set_copy_notice(Self::reconnect_notice(app.language).into());
+        false
+    }
+
+    async fn manual_attach(&mut self, app: &mut App) -> anyhow::Result<()> {
+        if self.attach_manually
+            && let Some(path) = &self.config.config_file
+        {
+            self.config.skills = RemoteConfig::load(path)?.skills;
+        }
+        self.attach(app).await?;
+        self.attach_manually = false;
+        Ok(())
     }
 
     async fn attach(&mut self, app: &mut App) -> anyhow::Result<()> {
@@ -573,7 +612,7 @@ impl Remote {
         app.remote_grant = None;
         if !allow {
             app.remote_connection = Some("detached");
-            app.push_kodrik_message(app.language.pick("Local access declined; server chat remains available. Use /attach to review again.", "Локальный доступ отклонён; чат на сервере доступен. Для повторного просмотра используйте /attach.").into());
+            app.push_kodrik_message(app.language.pick("Local access declined. To send from the terminal, connect the device with /attach.", "Локальный доступ отклонён. Чтобы отправлять сообщения из терминала, подключите устройство через /attach.").into());
             return Ok(());
         }
         self.binding_failed = true;
@@ -664,8 +703,12 @@ impl Remote {
         Ok(())
     }
     async fn send(&mut self, app: &mut App, text: String, follow_up: bool) -> anyhow::Result<()> {
+        if !self.check_device(app) {
+            app.input = text;
+            app.input_cursor = app.input.len();
+            return Ok(());
+        }
         if self.uncertain.is_some() {
-            app.discard_pending_input(&text, app.input_images.len());
             app.input = text;
             app.input_cursor = app.input.len();
             anyhow::bail!(app.language.pick(
@@ -682,7 +725,6 @@ impl Remote {
                     "User message is not loaded",
                     "Сообщение пользователя не загружено",
                 ))?;
-            self.detach().await?;
             ChatCommand::Edit {
                 request_id: uuid::Uuid::new_v4(),
                 user_turn: turn,
@@ -715,6 +757,9 @@ impl Remote {
             } => Some(*request_id),
             _ => None,
         };
+        if !is_edit {
+            app.start_pending_input(&text);
+        }
         self.uncertain = Some(command.clone());
         let result = self.chat.command(&self.session, command).await;
         match result {
@@ -738,7 +783,9 @@ impl Remote {
                 Ok(())
             }
             Err(error) => {
-                app.discard_pending_input(&text, app.input_images.len());
+                if !is_edit {
+                    app.discard_pending_input(&text, app.input_images.len());
+                }
                 app.input = text;
                 app.input_cursor = app.input.len();
                 Err(error)
@@ -884,20 +931,14 @@ impl Remote {
                 app.push_kodrik_message(
                     app.language
                         .pick(
-                            "Local access detached; server conversation remains available.",
-                            "Локальный доступ отключён; диалог на сервере доступен.",
+                            "Local access detached. Use /attach before sending from the terminal.",
+                            "Локальный доступ отключён. Перед отправкой из терминала используйте /attach.",
                         )
                         .into(),
                 );
             }
             "/attach" | "/attach yes" => {
-                if self.attach_manually
-                    && let Some(path) = &self.config.config_file
-                {
-                    self.config.skills = RemoteConfig::load(path)?.skills;
-                }
-                self.attach(app).await?;
-                self.attach_manually = false;
+                self.manual_attach(app).await?;
             }
             "/attach allow" => self.decide_grant(app, true).await?,
             "/attach deny" => self.decide_grant(app, false).await?,
@@ -918,6 +959,9 @@ impl Remote {
                     .command(&self.session, ChatCommand::SubmissionStatus { request_id })
                     .await?;
                 if status.is_null() {
+                    if !self.check_device(app) {
+                        return Ok(());
+                    }
                     let response = self.chat.command(&self.session, command.clone()).await?;
                     self.uncertain = None;
                     if matches!(command, ChatCommand::Edit { .. }) {
@@ -990,6 +1034,9 @@ impl Remote {
                         "Перед разрешением просмотрите полный ожидающий запрос через /approvals"
                     )
                 );
+                if allow && !self.check_device(app) {
+                    return Ok(());
+                }
                 self.chat
                     .command(
                         &self.session,
@@ -1015,6 +1062,9 @@ impl Remote {
                             "Запрос разрешения больше не отображается в этом диалоге"
                         )
                     );
+                    if !self.check_device(app) {
+                        return Ok(());
+                    }
                     self.chat
                         .command(
                             &self.session,
@@ -1031,6 +1081,9 @@ impl Remote {
                         "Используйте /audit allow-all|review|ask|read-only для текущего диалога на сервере"
                     ))
                 })?;
+                if !self.check_device(app) {
+                    return Ok(());
+                }
                 self.chat
                     .command(
                         &self.session,
@@ -1193,9 +1246,9 @@ async fn event_loop(
     match startup {
         None => return Ok(()),
         Some(Err(error)) => app.push_kodrik_message(app.language.pick(&format!(
-            "Local attachment failed: {error}. Server chat remains available; use /attach to retry."
+            "Local attachment failed: {error}. Use /attach before sending from the terminal."
         ), &format!(
-            "Не удалось подключить локальное окружение: {error}. Чат на сервере доступен; для повтора используйте /attach."
+            "Не удалось подключить локальное окружение: {error}. Перед отправкой из терминала используйте /attach."
         )).to_owned()),
         Some(Ok(())) => {}
     }
@@ -1349,13 +1402,19 @@ async fn event_loop(
                     }
                     continue;
                 }
-                if let Some(action) = app.question_event(&event) {
+                let reconnect_key = matches!(event, Event::Key(key) if key.code == KeyCode::F(5) && key.kind == KeyEventKind::Press && key.modifiers.is_empty())
+                    && app.remote_grant.is_none() && !remote.device_connected();
+                if !reconnect_key && let Some(action) = app.question_event(&event) {
                     use super::question_picker::Action;
                     let async_answer = match &action {
                         Action::Submit(id, _) if app.pending_question.is_none() => Some(*id),
                         _ => None,
                     };
                     let command = match action {
+                        Action::Submit(..) if !remote.device_connected() => {
+                            app.question_picker.error = Remote::reconnect_notice(app.language).into();
+                            continue;
+                        },
                         Action::Submit(question_id, answer) => ChatCommand::AnswerQuestion { question_id, answer },
                         Action::Cancel => ChatCommand::Stop,
                         Action::Exit => { app.should_quit = true; continue; },
@@ -1409,6 +1468,9 @@ async fn event_loop(
                         None=>(),
                     }
                     let operation=async {
+                        if reconnect_key {
+                            return remote.manual_attach(app).await;
+                        }
                         if app.recall_queue_key(key) {
                             if let Some(request_id) = app.queued_draft_to_recall() {
                                 let result = remote.chat.command(&remote.session, ChatCommand::RecallQueued { request_id }).await?;
@@ -1424,7 +1486,7 @@ async fn event_loop(
                         }
                         let turn=app.selected_user_turn();
                         let granting=app.remote_grant.is_some();
-                        if let Some((input,mode))=app.update_with_mode(key){remote.input(app,input,mode==crate::agent::inbox::BusyMode::FollowUp).await?;}
+                        if let Some((input,mode))=app.update_input_with_mode(key, false){remote.input(app,input,mode==crate::agent::inbox::BusyMode::FollowUp).await?;}
                         if !granting && app.sessions.is_none() && key.code==KeyCode::PageUp && app.navigation.selected.is_none() {remote.older(app).await?;}
                         if let Some(id)=app.navigation.pending_version.take() && let Some(turn)=turn {
                             let user_turn=remote.absolute_turn(turn).context(app.language.pick("User message is not loaded", "Сообщение пользователя не загружено"))?;
@@ -1499,7 +1561,7 @@ fn report_disconnect(app: &mut App, result: anyhow::Result<()>) {
         Err(error) => format!("{error:#}"),
     };
     let reason: String = reason.chars().flat_map(char::escape_debug).collect();
-    app.push_kodrik_message(app.language.pick(&format!("Local environment disconnected: {reason}; reconnecting if the original grant remains valid (or use /attach). Server chat remains available."), &format!("Локальное окружение отключено: {reason}; переподключение, если исходное разрешение ещё действует (или используйте /attach). Чат на сервере доступен.")).to_owned());
+    app.push_kodrik_message(app.language.pick(&format!("Local environment disconnected: {reason}. Sending is paused until the device reconnects. Wait for automatic reconnect or use /attach."), &format!("Локальное окружение отключено: {reason}. Отправка недоступна до восстановления связи. Дождитесь переподключения или используйте /attach.")).to_owned());
 }
 
 #[cfg(test)]
@@ -1628,6 +1690,73 @@ mod binding_tests {
                 .unwrap()
         );
         changed.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnected_terminal_keeps_the_draft_and_does_not_submit_it() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = RemoteConfig {
+            credential: Some(crate::remote::client::Credential {
+                device_id: uuid::Uuid::new_v4(),
+                token: "fixture".into(),
+            }),
+            server: format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+            credential_file: directory.path().join("device"),
+            label: "test".into(),
+            allow_shell: false,
+            skills: vec![],
+            config_file: None,
+            mcp: Default::default(),
+            optional_mcp: vec![],
+        };
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "session_id":"test", "revision":1, "environment_revision":0,
+            "messages":[], "previous_cursor":null, "versions":null, "environment":null, "run":null
+        }))
+        .unwrap();
+        let mut remote = Remote {
+            chat: ChatClient::new(&config).unwrap(),
+            config,
+            attach_manually: false,
+            session: SessionId::new("test"),
+            binding: None,
+            reconnect: None,
+            pending: None,
+            server_connected: true,
+            binding_failed: true,
+            observer: None,
+            updates: mpsc::channel(1).0,
+            epoch: 0,
+            projection: Projection::default(),
+            previews: None,
+            snapshot,
+            uncertain: None,
+            detached_jobs: Default::default(),
+            root: directory.path().into(),
+        };
+        let mut app = App {
+            language: Language::En,
+            input: "keep this draft".into(),
+            input_cursor: "keep this draft".len(),
+            ..Default::default()
+        };
+        let (text, _) = app
+            .update_input_with_mode(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), false)
+            .unwrap();
+        tokio::select! {
+            result = remote.send(&mut app, text, false) => result.unwrap(),
+            result = listener.accept() => panic!("disconnected terminal opened an HTTP connection: {result:?}"),
+        }
+        assert_eq!(app.input, "keep this draft");
+        assert!(app.waiting_messages.is_empty());
+        assert!(matches!(app.status, Status::Ready));
+        assert!(remote.uncertain.is_none());
+        assert!(app.copy_notice.as_ref().unwrap().0.contains("/attach"));
     }
 
     #[tokio::test]
@@ -2766,7 +2895,7 @@ fn project_snapshot(
     }
     app.audit_session = Some(snapshot.session_id.clone());
     if run["phase"].get("EnvironmentPaused").is_some() {
-        app.push_kodrik_message(app.language.pick("Device disconnected. History is saved; send a new message to continue.","Связь с устройством потеряна. История сохранена; для продолжения отправьте новое сообщение.").into());
+        app.push_kodrik_message(app.language.pick("Device disconnected. History is saved; reconnect and send a new message to continue.","Связь с устройством потеряна. История сохранена; подключите устройство и отправьте новое сообщение для продолжения.").into());
     }
     if let Some(reason) = run["blocked_reason"].as_str() {
         let translated = match reason {

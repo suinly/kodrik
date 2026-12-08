@@ -649,6 +649,21 @@ impl App {
         }
     }
 
+    pub(super) fn start_pending_input(&mut self, input: &str) {
+        if self.plan_completed {
+            self.plan = None;
+            self.plan_completed = false;
+        }
+        self.waiting_messages
+            .push(super::waiting_summary(input, self.input_images.len()));
+        if !matches!(self.status, Status::Working) {
+            self.task_started_at = Some(chrono::Utc::now());
+            self.task_finished_at = None;
+        }
+        self.status = Status::Working;
+        self.animation_frame = 0;
+    }
+
     pub fn push_user_message(&mut self, content: String) {
         if self.plan_completed {
             self.plan = None;
@@ -771,15 +786,28 @@ impl App {
     }
 
     pub(super) fn update_with_mode(&mut self, key: KeyEvent) -> Option<(String, BusyMode)> {
+        self.update_input_with_mode(key, true)
+    }
+
+    pub(super) fn update_input_with_mode(
+        &mut self,
+        key: KeyEvent,
+        optimistic: bool,
+    ) -> Option<(String, BusyMode)> {
         let mode = if key.code == KeyCode::Tab && matches!(self.status, Status::Working) {
             BusyMode::FollowUp
         } else {
             BusyMode::Steer
         };
-        self.update(key).map(|input| (input, mode))
+        self.update_input(key, optimistic)
+            .map(|input| (input, mode))
     }
 
     pub fn update(&mut self, key: KeyEvent) -> Option<String> {
+        self.update_input(key, true)
+    }
+
+    fn update_input(&mut self, key: KeyEvent, optimistic: bool) -> Option<String> {
         if self.tool_details_key(key) {
             return None;
         }
@@ -1037,18 +1065,9 @@ impl App {
                 {
                     return Some(command.to_owned());
                 }
-                if self.plan_completed {
-                    self.plan = None;
-                    self.plan_completed = false;
+                if optimistic {
+                    self.start_pending_input(&input);
                 }
-                self.waiting_messages
-                    .push(super::waiting_summary(&input, self.input_images.len()));
-                if !matches!(self.status, Status::Working) {
-                    self.task_started_at = Some(chrono::Utc::now());
-                    self.task_finished_at = None;
-                }
-                self.status = Status::Working;
-                self.animation_frame = 0;
                 return Some(input);
             }
             KeyCode::Char(c)

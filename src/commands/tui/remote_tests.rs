@@ -696,10 +696,15 @@ async fn terminal_remote_fixture() {
         ))
         .await
         .unwrap();
+        let disconnect_case =
+            std::env::var("KODRIK_TUI_CASE").as_deref() == Ok("remote-device-disconnect");
         while let Some(Ok(frame)) = ws.recv().await {
             if let WsMessage::Binary(bytes) = frame {
                 match decode_frame::<ClientFrame>(&bytes).unwrap() {
                     ClientFrame::Heartbeat { .. } => {
+                        if disconnect_case && std::path::Path::new("disconnect-device").exists() {
+                            break;
+                        }
                         if ws
                             .send(WsMessage::Binary(
                                 encode_frame(&ServerFrame::HeartbeatAck {
@@ -952,7 +957,9 @@ async fn terminal_remote_fixture() {
         .route(
             "/api/remote/environment",
             get(|ws: WebSocketUpgrade| async move {
-                if std::env::var("KODRIK_TUI_CASE").as_deref() == Ok("remote-failed-attach") {
+                if std::env::var("KODRIK_TUI_CASE").as_deref() == Ok("remote-failed-attach")
+                    || std::path::Path::new("disconnect-device").exists()
+                {
                     return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
                 ws.on_upgrade(socket)
@@ -1063,16 +1070,18 @@ fn first_remote_grant_uses_picker_before_sharing_and_is_cached() {
     assert!(!has_grant());
     terminal.send(b"\x1b[27u");
     terminal.wait_for(b"Local access declined", 0);
-    terminal.send(b"still online\r");
-    terminal.wait_for(b"remote echo: still online", 0);
+    terminal.send(b"not sent\r");
+    terminal.wait_for(b"Reconnect device: F5", 0);
     assert!(!dir.path().join("last-hello").exists());
     let since = terminal.output.len();
-    terminal.send(b"/attach\r");
+    terminal.send(b"\x1b[15~");
     terminal.wait_for(b"Grant local environment access?", since);
     terminal.send(b"\x1b[A\r");
     terminal.wait_for(b"Local environment attached", 0);
     assert!(has_grant());
     assert!(dir.path().join("last-hello").exists());
+    terminal.send(b"\r");
+    terminal.wait_for(b"remote echo: not sent", 0);
     terminal.send(b"\x03");
     terminal.wait_for(b"remote-clean-exit", 0);
     assert!(dir.path().join("local-detached").exists());
@@ -1100,14 +1109,40 @@ fn remote_start_attaches_and_switch_transfers_binding_without_confirmation() {
 
 #[cfg(unix)]
 #[test]
-fn failed_environment_attachment_keeps_server_chat_and_terminal_usable() {
+fn failed_environment_attachment_keeps_history_visible_but_blocks_sending() {
     let dir = tempfile::tempdir().unwrap();
     let mut terminal =
         startup_tests::PrivateTerminal::start_case(dir.path(), "remote-failed-attach");
     terminal.wait_for(b"server answer", 0);
     terminal.wait_for(b"Local attachment failed", 0);
-    terminal.send(b"still online\r");
-    terminal.wait_for(b"remote echo: still online", 0);
+    terminal.send(b"not sent\r");
+    terminal.wait_for(b"Reconnect device: F5", 0);
+    terminal.send(b"\x03\x03");
+    terminal.wait_for(b"remote-clean-exit", 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_device_disconnect_blocks_send_until_reconnect_without_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut terminal =
+        startup_tests::PrivateTerminal::start_case(dir.path(), "remote-device-disconnect");
+    terminal.wait_for(b"Local environment attached", 0);
+    let disconnect = dir.path().join("disconnect-device");
+    std::fs::write(&disconnect, b"1").unwrap();
+    terminal.wait_for(b"Local environment disconnected", 0);
+    terminal.send(b"held draft\r");
+    terminal.wait_for(b"Reconnect device: F5", 0);
+    std::fs::remove_file(disconnect).unwrap();
+    terminal.wait_for(b"Local environment reconnected", 0);
+    assert!(
+        !terminal
+            .output
+            .windows(b"remote echo: held draft".len())
+            .any(|row| row == b"remote echo: held draft")
+    );
+    terminal.send(b"\r");
+    terminal.wait_for(b"remote echo: held draft", 0);
     terminal.send(b"\x03");
     terminal.wait_for(b"remote-clean-exit", 0);
 }

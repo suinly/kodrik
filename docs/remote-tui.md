@@ -145,7 +145,8 @@ server conversation.
 The launch project attaches automatically. For a new or changed environment
 grant, the TUI first shows the server, project and capabilities with an
 **Allow / Reject** keyboard picker, like a command approval. Use arrows and
-Enter; Esc rejects. Rejection keeps server chat available without local access.
+Enter; Esc rejects. Rejection leaves history available, but sending from the
+terminal requires a connected environment. Web Chat and Telegram are unaffected.
 An unchanged saved grant needs no further confirmation.
 
 The environment can connect to a new draft before its first message. A confirmed
@@ -158,8 +159,8 @@ the first message saves the conversation; attaching alone does not save it.
 | `/sessions` | Search titles, IDs and messages in saved conversations previously attached to this project directory on this device; pages fit the terminal height |
 | `/models` | Search the server provider's model catalogue; ↑/↓ and Enter select, Esc cancels; the default entry resets the override. Changes apply to the next model request, even within an active run |
 | `/new` | Create and select a server conversation |
-| `/attach` | Reconnect the launch project; show the grant picker if approval is needed |
-| `/detach` | Revoke this environment binding and clean up local work; keep server chat available |
+| `/attach` or F5 | Reconnect the launch project; F5 leaves the composer draft untouched |
+| `/detach` | Revoke this environment binding and clean up local work; pause sending from the terminal |
 | `/retry` | Check an unconfirmed message/edit using its original request ID; not a tool retry |
 | `/older` | Load another server history page; PageUp also requests older history |
 | `/audit`, `/audit allow-all`, `/audit review`, `/audit ask`, `/audit read-only`, `/audit status` | Inspect/change the current server session's command audit mode (`/audit trusted` still works) |
@@ -233,7 +234,7 @@ handoff in Telegram does not move the remote TUI's device attachment.
 The remote footer shows the audit mode, model, project basename and connection
 state, without the session UUID, device label or full project path. `connected`
 means both server chat and this TUI's local binding are connected; `detached`
-means server chat is available without a local binding; `disconnected` means
+means there is no local binding; `disconnected` means
 server observation or a previously attached local binding has lost connection.
 Use `/attach` to recover a failed local binding. On narrow terminals connection
 state takes priority over model/project details. Standalone TUI has no remote
@@ -357,8 +358,10 @@ for the same session and unchanged catalog under the original explicit grant.
 Each attachment establishes a **fresh generation**. `/detach` and session changes
 cancel pending retries; catalog or grant changes stop automatic reconnect and
 require `/attach` review. Neither reconnect nor reattach automatically resumes paused local
-work. A dependent run enters `EnvironmentPaused`; saved results remain available
-and a new explicit message can continue the discussion or request new work.
+work. A dependent run enters `EnvironmentPaused`. In the terminal, history and
+unsent drafts stay available, but sending or continuing work requires a live
+device connection. Once connected, send the draft explicitly; it is not replayed.
+This terminal restriction does not change Web Chat or Telegram behavior.
 
 Server intents and laptop receipts distinguish known results from `unknown`
 outcomes. Old receipts may reconcile evidence after reattach; they do not renew

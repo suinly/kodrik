@@ -867,6 +867,10 @@ impl LocalEnvironment {
         }).collect()
     }
 
+    pub(crate) fn admission_open(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn stop_admission(&self) -> anyhow::Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.exec_jobs.close();
