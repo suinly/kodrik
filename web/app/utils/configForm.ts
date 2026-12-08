@@ -17,6 +17,7 @@ export type ConfigField = {
   fields?:Record<string,ConfigField>
   item?:ConfigField
   allowedKeys?:readonly string[]
+  choices?:readonly {value:string; label:string}[]
   initial?:ConfigValue
 }
 const string=(optional=false):ConfigField=>({kind:'string',optional})
@@ -52,6 +53,10 @@ export const configSchema=object({
     compact_background_margin_tokens:{...number(),advanced:true},
   }),
   research:{...object({
+    backend:{...string(true),initial:'auto',label:'Поисковик',choices:[
+      {value:'auto',label:'Авто'}, {value:'provider',label:'Провайдер модели по умолчанию'},
+      {value:'searxng',label:'SearXNG'}, {value:'degoog',label:'DeGoog'},
+    ],description:'Выберите поисковик. В режиме «Авто» используется единственный заданный URL или провайдер модели, если URL нет. Если заданы оба URL, выберите поисковик явно. После изменения нужен перезапуск.'},
     searxng_url:string(true),degoog_url:string(true),
     obscura_path:{...string(),advanced:true},
   })},
@@ -103,8 +108,8 @@ configSchema.fields!["companion"]!.fields!["chat_id"]!.description="Положи
 configSchema.fields!["sessions"]!.fields!["restart_limit"]!.description="Число последовательных аварийных сбоев одного этапа задачи до приостановки автоматического восстановления. Переход к следующему этапу сбрасывает счётчик. 0 отключает автовосстановление. Не управляет простоем, темой диалога или перезапуском шлюза."
 configSchema.fields!["sessions"]!.fields!["compact_threshold_tokens"]!.description="При такой оценке входного контекста старые сообщения в контексте модели заменяются сводкой; исходная история сохраняется. Это не лимит модели. 0 отключает автоматическое сжатие; иначе минимум 4096 токенов."
 configSchema.fields!["sessions"]!.fields!["compact_background_margin_tokens"]!.description="За столько токенов до порога начинается подготовка сводки в фоне. При включённом сжатии значение меньше порога. 0 отключает только фоновую подготовку, не сжатие при достижении порога."
-configSchema.fields!["research"]!.fields!["searxng_url"]!.description="Базовый HTTP(S) URL SearXNG, без /search: этот путь добавляется автоматически. Не задавайте одновременно с DeGoog."
-configSchema.fields!["research"]!.fields!["degoog_url"]!.description="Базовый HTTP(S) URL DeGoog, без /api/search: этот путь добавляется автоматически. Не задавайте одновременно с SearXNG."
+configSchema.fields!["research"]!.fields!["searxng_url"]!.description="Базовый HTTP(S) URL SearXNG, без /search: этот путь добавляется автоматически."
+configSchema.fields!["research"]!.fields!["degoog_url"]!.description="Базовый HTTP(S) URL DeGoog, без /api/search: этот путь добавляется автоматически."
 configSchema.fields!["research"]!.fields!["obscura_path"]!.description="Путь к исполняемому файлу Obscura или имя в PATH процесса шлюза. Это не команда с аргументами."
 configSchema.fields!["provider"]!.description="Именованные подключения к API. Один провайдер может использоваться в нескольких профилях. Прежние настройки с моделями в [provider], включая system_one и primary, по-прежнему работают."
 configSchema.fields!["provider"]!.item!.fields!["type"]!.description="openai — протокол OpenAI Responses API, в том числе совместимый сервер. Тип доступен только для чтения."
@@ -116,5 +121,5 @@ configSchema.fields!["gateway"]!.item!.fields!["stream"]!.description="Публ�
 configSchema.fields!["mcp"]!.item!.fields!["type"]!.description="http — транспорт Streamable HTTP для инструментов MCP. stdio и старый HTTP+SSE не поддерживаются."
 configSchema.fields!["mcp"]!.item!.fields!["url"]!.description="Полный HTTP(S) URL точки подключения MCP, например https://example.com/mcp."
 configSchema.fields!["mcp"]!.item!.fields!["headers"]!.description="HTTP-заголовки запросов к этому MCP-серверу, например Authorization. Значения могут содержать секреты."
-configSchema.fields!["research"]!.description="Задайте один поисковый сервис: SearXNG или DeGoog. Без него инструменты веб-поиска и чтения страниц не подключаются."
+configSchema.fields!["research"]!.description="Можно сохранить оба адреса и переключать поисковик. При выборе SearXNG или DeGoog страницы читает локальный Obscura."
 configSchema.fields!["mcp"]!.item!.fields!["headers"]!.item!.description="Значение HTTP-заголовка. Передаётся серверу как есть, включая префикс Bearer, если он нужен."

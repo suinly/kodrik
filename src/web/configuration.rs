@@ -797,6 +797,10 @@ mod tests {
         );
         form["values"]["web"]["listen"] = json!("127.0.0.1:9090");
         form["values"]["system_prompt"] = json!("Custom prompt");
+        form["values"]["research"] = json!({
+            "backend": "degoog", "degoog_url": "http://localhost:4444/",
+            "searxng_url": "https://search.example/", "obscura_path": "obscura",
+        });
         assert_eq!(
             request_at("/api/config/form", &app, &owner, Some(form.clone()), None)
                 .await
@@ -816,6 +820,11 @@ mod tests {
         let source = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         let config = super::validate_source(&source).unwrap();
         assert_eq!(config.system_prompt.as_deref(), Some("Custom prompt"));
+        assert_eq!(saved["values"]["research"], form["values"]["research"]);
+        assert_eq!(
+            config.research.search_endpoint().unwrap().unwrap().1.path(),
+            "/api/search"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("config.toml.bak")).unwrap(),
             SOURCE

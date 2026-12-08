@@ -163,3 +163,24 @@ test('field labels switch between English and Russian without changing input val
   await expect(page.getByRole('checkbox',{name:'Включено',exact:true})).toBeChecked()
  } finally {await browser.close()}
 })
+
+test('settings switches the search backend without clearing either URL',async()=>{
+ const {page,browser,mount}=await componentPage('SettingsPage',{owner:true})
+ try {
+  let saved
+  const research={...values.research,backend:'searxng',searxng_url:'https://search.example/',degoog_url:'http://localhost:4444/'}
+  await page.route('**/api/gateway',r=>r.fulfill({json:{instance_id:'old',pid:1,restart_available:true}}))
+  await page.route('**/api/config/form',r=>{
+   if(r.request().method()==='PUT') {saved=r.request().postDataJSON();return r.fulfill({json:{values:saved.values,revision:'r2'}})}
+   return r.fulfill({json:{values:{...values,research},revision:'r1'}})
+  })
+  await page.setViewportSize({width:390,height:844})
+  await mount();await page.getByRole('button',{name:'Reveal full configuration'}).click()
+  await page.getByRole('combobox',{name:'Settings sections',exact:true}).selectOption('research')
+  const backend=page.getByRole('combobox',{name:'research.backend',exact:true})
+  await expect(backend).toHaveValue('searxng')
+  await backend.selectOption({label:'Default model provider'})
+  await page.getByRole('button',{name:'Save configuration',exact:true}).click()
+  await expect.poll(()=>saved?.values.research).toEqual({...research,backend:'provider'})
+ } finally {await browser.close()}
+})

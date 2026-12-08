@@ -379,26 +379,31 @@ for cancellation, budgets and daily-attempt semantics.
 
 ## Web research
 
-Optional search and page reading are enabled together when `searxng_url` or
-`degoog_url` is set. Configure exactly one search backend:
+Set `backend` to switch without deleting either URL:
 
 ```toml
 [research]
+backend = "searxng" # "searxng", "degoog", or "provider"
 searxng_url = "https://search.example.com/"
+degoog_url = "http://127.0.0.1:4444/"
 obscura_path = "/usr/local/bin/obscura"
 ```
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `searxng_url` | None | SearXNG HTTP(S) base URL; mutually exclusive with `degoog_url` |
-| `degoog_url` | None | DeGoog HTTP(S) base URL; uses its native JSON API |
+| `backend` | Automatic | `searxng` and `degoog` use their configured URL and local Obscura for page fetching. `provider` uses `POST /v1/search` and `POST /v1/web/fetch` on the default chat model’s provider, using its `api_base` and bearer API key. |
+| `searxng_url` | None | SearXNG HTTP(S) base URL; required when `backend = "searxng"` |
+| `degoog_url` | None | DeGoog HTTP(S) base URL; required when `backend = "degoog"` |
 | `obscura_path` | `"obscura"` | Local executable path or program name resolved from the service PATH |
+
+When `backend` is omitted or set to `"auto"`, Kodrik uses the only configured search URL, or the
+model provider if neither URL is set. When both URLs are set, select an explicit backend.
 
 Base URLs may include a reverse-proxy path prefix or private-network address.
 Kodrik appends `/search` for SearXNG or `/api/search` for DeGoog below that path.
-Without either URL, both research tools are disabled. Credentials, query strings and fragments
-are rejected; search requests do not follow redirects. No authentication headers
-are configured by this integration. `obscura_path` must be nonempty and names one
+Credentials, query strings and fragments are rejected in backend base URLs;
+API requests do not follow redirects. SearXNG and DeGoog requests do not use
+the chat provider’s API key. `obscura_path` must be nonempty and names one
 executable, not a shell command with arguments. Unknown `[research]` fields are
 rejected. Restart to apply configuration; see [Web research](web-research.md) for
 SearXNG JSON setup, the Obscura requirement, limits and examples.

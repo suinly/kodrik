@@ -16,6 +16,7 @@ pub(crate) mod messages;
 pub(crate) mod model_selection;
 mod publish_page;
 mod registry;
+pub(crate) mod research_api;
 mod session_search;
 pub(crate) mod session_switch;
 mod show_ui;
@@ -26,7 +27,7 @@ mod ui_components;
 mod update_plan;
 pub(crate) mod view_image;
 mod wakeups;
-mod web_read;
+mod web_fetch;
 mod web_search;
 pub(crate) mod webhooks;
 
@@ -47,7 +48,7 @@ pub use telegram_results::TelegramResultsTool;
 pub(crate) use ui_components::UiComponentsTool;
 pub use view_image::ViewImageTool;
 pub use wakeups::WakeupTool;
-pub use web_read::WebReadTool;
+pub use web_fetch::WebFetchTool;
 pub use web_search::WebSearchTool;
 
 pub use update_plan::{StepStatus, TaskPlan, UpdatePlanTool};

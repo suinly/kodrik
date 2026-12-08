@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {expect} from '@playwright/test'
 import {componentPage} from './devices.test.mjs'
 
-const saved={id:'research',name:'Research',instructions:'Read sources.',model:'fast',tools:['web_read'],skills:[]}
+const saved={id:'research',name:'Research',instructions:'Read sources.',model:'fast',tools:['web_fetch'],skills:[]}
 const draft={...saved,id:'summary',name:'Summary draft',model:null}
-const catalog={profiles:[saved],drafts:[draft],tools:['web_read','web_search'],skills:['news-digest'],models:['fast','smart']}
+const catalog={profiles:[saved],drafts:[draft],tools:['web_fetch','web_search'],skills:['news-digest'],models:['fast','smart']}
 
 test('Settings opens the catalog, saves a new profile and confirms deletion',async()=>{
   const {page,browser,mount}=await componentPage('SettingsPage',{owner:true})

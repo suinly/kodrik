@@ -142,7 +142,7 @@ rerun for this documentation refresh; unresolved full-suite failures above remai
   two ignored browser fixtures.
 - Full web suite before final review hardening: 259/259 passed.
 - Full cargo suite: 1337 passed, 12 ignored, one failure in
-  web_read_timeout_and_cancellation_terminate_child_and_clean_storage; isolated
+  web_fetch_timeout_and_cancellation_terminate_child_and_clean_storage; isolated
   rerun passed. Full cargo suite is not claimed green.
 - Arbitrary MAIN JS is not sandboxed from the website. CSP may reject it;
   the 15-second extension watchdog bounds waiting, not execution. Infinite

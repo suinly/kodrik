@@ -90,9 +90,19 @@ pub struct OwnerConfig {
     pub user_id: std::num::NonZeroU64,
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ResearchBackend {
+    Auto,
+    Provider,
+    Searxng,
+    Degoog,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResearchConfig {
+    pub backend: Option<ResearchBackend>,
     pub searxng_url: Option<String>,
     pub degoog_url: Option<String>,
     pub obscura_path: PathBuf,
@@ -101,6 +111,7 @@ pub struct ResearchConfig {
 impl Default for ResearchConfig {
     fn default() -> Self {
         Self {
+            backend: None,
             searxng_url: None,
             degoog_url: None,
             obscura_path: "obscura".into(),
@@ -109,18 +120,52 @@ impl Default for ResearchConfig {
 }
 
 impl ResearchConfig {
-    pub(crate) fn search_endpoint(&self) -> anyhow::Result<Option<reqwest::Url>> {
+    pub(crate) fn search_endpoint(
+        &self,
+    ) -> anyhow::Result<Option<(ResearchBackend, reqwest::Url)>> {
+        use ResearchBackend::*;
         anyhow::ensure!(
             !self.obscura_path.as_os_str().is_empty(),
             "research.obscura_path must not be empty"
         );
-        anyhow::ensure!(
-            self.searxng_url.is_none() || self.degoog_url.is_none(),
-            "Configure only one of research.searxng_url and research.degoog_url"
-        );
-        let Some(raw) = self.searxng_url.as_ref().or(self.degoog_url.as_ref()) else {
-            return Ok(None);
+        let backend = match (
+            self.backend.unwrap_or(Auto),
+            &self.searxng_url,
+            &self.degoog_url,
+        ) {
+            (Auto, Some(_), Some(_)) => anyhow::bail!(
+                "Set research.backend when both research.searxng_url and research.degoog_url are configured"
+            ),
+            (Auto, Some(_), None) => Searxng,
+            (Auto, None, Some(_)) => Degoog,
+            (Auto, None, None) => Provider,
+            (backend, _, _) => backend,
         };
+        let searxng = self
+            .searxng_url
+            .as_deref()
+            .map(|raw| Self::endpoint(raw, Searxng))
+            .transpose()?;
+        let degoog = self
+            .degoog_url
+            .as_deref()
+            .map(|raw| Self::endpoint(raw, Degoog))
+            .transpose()?;
+        Ok(match backend {
+            Provider => None,
+            Auto => unreachable!("automatic backend already resolved"),
+            Searxng => Some((
+                Searxng,
+                searxng.context("research.backend = 'searxng' requires research.searxng_url")?,
+            )),
+            Degoog => Some((
+                Degoog,
+                degoog.context("research.backend = 'degoog' requires research.degoog_url")?,
+            )),
+        })
+    }
+
+    fn endpoint(raw: &str, backend: ResearchBackend) -> anyhow::Result<reqwest::Url> {
         let mut url = reqwest::Url::parse(raw).context("Invalid research search URL")?;
         anyhow::ensure!(
             matches!(url.scheme(), "http" | "https")
@@ -135,12 +180,12 @@ impl ResearchConfig {
             .path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Invalid search base path"))?;
         path.pop_if_empty();
-        if self.degoog_url.is_some() {
+        if backend == ResearchBackend::Degoog {
             path.push("api");
         }
         path.push("search");
         drop(path);
-        Ok(Some(url))
+        Ok(url)
     }
 }
 
@@ -636,11 +681,32 @@ mod tests {
     }
 
     #[test]
-    fn research_degoog_endpoint_and_exclusive_provider() {
+    fn research_can_switch_between_configured_backends() {
+        let urls = "degoog_url = 'https://degoog.example/proxy'\nsearxng_url = 'https://searxng.example/proxy'";
+        for (backend, expected) in [
+            ("degoog", Some("https://degoog.example/proxy/api/search")),
+            ("searxng", Some("https://searxng.example/proxy/search")),
+            ("provider", None),
+        ] {
+            let research: super::ResearchConfig =
+                toml::from_str(&format!("{urls}\nbackend = '{backend}'")).unwrap();
+            let endpoint = research.search_endpoint().unwrap();
+            assert_eq!(endpoint.as_ref().map(|(_, url)| url.as_str()), expected);
+        }
+        for backend in ["degoog", "searxng"] {
+            let research: super::ResearchConfig =
+                toml::from_str(&format!("backend = '{backend}'")).unwrap();
+            assert!(research.search_endpoint().is_err());
+        }
+        assert!(toml::from_str::<super::ResearchConfig>("backend = 'unknown'").is_err());
+    }
+
+    #[test]
+    fn research_legacy_degoog_endpoint_and_ambiguous_auto_selection() {
         let research: super::ResearchConfig =
             toml::from_str("degoog_url = 'http://127.0.0.1:4444/prefix/'").unwrap();
         assert_eq!(
-            research.search_endpoint().unwrap().unwrap().as_str(),
+            research.search_endpoint().unwrap().unwrap().1.as_str(),
             "http://127.0.0.1:4444/prefix/api/search"
         );
         let both: super::ResearchConfig =
@@ -675,7 +741,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            research.search_endpoint().unwrap().unwrap().as_str(),
+            research.search_endpoint().unwrap().unwrap().1.as_str(),
             "http://127.0.0.1:8080/prefix/search"
         );
         for raw in [

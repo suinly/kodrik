@@ -254,7 +254,7 @@ append a second result to history. Completed sessions can be deleted with their
 run records; deletion of a session with an unfinished run is rejected.
 
 Replay defaults to `Never`. Session search, encyclopedia lookup, local image
-reading and GET-only web search declare `Safe`. Browser-based `web_read` stays
+reading and GET-only web search declare `Safe`. Browser-based `web_fetch` stays
 `Never` because page JavaScript can cause external effects. Shell, patch,
 publishing, memory mutations, Telegram, wakeups and mixed-action tools also stay
 `Never`.

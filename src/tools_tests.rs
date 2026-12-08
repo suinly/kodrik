@@ -108,7 +108,7 @@ async fn owner_tools_only_advertise_session_switching_in_private_telegram() {
         "memory",
         "exec_command",
         "web_search",
-        "web_read",
+        "web_fetch",
     ] {
         assert!(expected.iter().any(|n| n == name), "{name}: {expected:?}");
     }

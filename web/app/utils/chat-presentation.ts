@@ -84,7 +84,7 @@ export function toolSummary(tool:ToolPart):string {
   const input=tool.input as Record<string,unknown>
   const name=tool.origin?.tool_id || tool.toolName
   const fields:Record<string,string[]>={
-    exec_command:['cmd'],web_search:['query'],web_read:['url'],encyclopedia:['query'],
+    exec_command:['cmd'],web_search:['query'],web_fetch:['url'],web_read:['url'],encyclopedia:['query'],
     session_search:['query','session_id'],view_image:['path'],show_ui:['title'],
     datasets:['action','dataset'],memory:['action','target'],companion:['action','topic'],
     spawn_agent:['task'],send_message:['message'],

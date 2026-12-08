@@ -124,12 +124,12 @@ fn bundled(catalog: &ProfileCatalog) -> impl Iterator<Item = AgentProfile> + '_ 
         (
             "builtin-reviewer", "Reviewer",
             "Review the supplied work for correctness, regressions, safety, and missing tests. Use shell commands to inspect the repository and run focused checks when appropriate. Do not edit source or configuration, commit, deploy, or run destructive commands. Report prioritized findings with evidence and locations, and which checks actually ran.",
-            &["exec_command", "web_read", "web_search", "read_file", "file_read", "view_image"][..],
+            &["exec_command", "web_fetch", "web_search", "read_file", "file_read", "view_image"][..],
         ),
         (
             "builtin-researcher", "Researcher",
             "Research the assigned question using public sources. Read relevant pages, cite sources for important claims, and separate evidence from uncertainty. Do not publish or modify anything.",
-            &["web_search", "web_read"],
+            &["web_search", "web_fetch"],
         ),
         (
             "builtin-implementer", "Implementer",
@@ -173,7 +173,15 @@ fn stored_settings(payload: &str) -> serde_json::Result<ProfileSettings> {
         fields.remove("timeout_secs");
         fields.remove("max_model_calls");
     }
-    serde_json::from_value(value)
+    let mut settings: ProfileSettings = serde_json::from_value(value)?;
+    if let Some(index) = settings.tools.iter().position(|name| name == "web_read") {
+        if settings.tools.iter().any(|name| name == "web_fetch") {
+            settings.tools.remove(index);
+        } else {
+            settings.tools[index] = "web_fetch".into();
+        }
+    }
+    Ok(settings)
 }
 
 // One store per space. This table also works for the personal runner when web is disabled.
@@ -315,7 +323,7 @@ mod tests {
 
     fn catalog() -> ProfileCatalog {
         (
-            vec!["exec_command".into(), "web_read".into()],
+            vec!["exec_command".into(), "web_fetch".into()],
             vec!["reviewing".into()],
             vec!["fast".into()],
         )
@@ -328,7 +336,7 @@ mod tests {
             instructions: "Review the draft".into(),
             model: Some("fast".into()),
             skills: vec!["reviewing".into()],
-            tools: vec!["web_read".into()],
+            tools: vec!["web_fetch".into()],
         }
     }
 
@@ -447,7 +455,7 @@ mod tests {
                 ..valid.clone()
             },
             ProfileSettings {
-                tools: vec!["web_read".into(), "web_read".into()],
+                tools: vec!["web_fetch".into(), "web_fetch".into()],
                 ..valid
             },
         ] {
@@ -485,9 +493,9 @@ mod tests {
         for (id, tools) in [
             (
                 "builtin-reviewer",
-                vec!["device_exec", "device_read", "exec_command", "web_read"],
+                vec!["device_exec", "device_read", "exec_command", "web_fetch"],
             ),
-            ("builtin-researcher", vec!["web_read"]),
+            ("builtin-researcher", vec!["web_fetch"]),
             (
                 "builtin-implementer",
                 vec![

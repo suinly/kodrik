@@ -101,6 +101,7 @@ test('tool summaries show a compact primary argument without dumping payloads',(
   for(const [name,input,expected] of [
     ['exec_command',{cmd:'cargo test\n  --locked',workdir:'/tmp'},'cargo test --locked'],
     ['web_search',{query:'Rust docs'},'Rust docs'],
+    ['web_fetch',{url:'https://example.com/docs'},'https://example.com/docs'],
     ['web_read',{url:'https://example.com/docs'},'https://example.com/docs'],
     ['datasets',{action:'query',dataset:'meals',records:[{note:'large payload'}]},'query · meals'],
     ['show_ui',{title:'Дневник',body:'# Long document'},'Дневник'],

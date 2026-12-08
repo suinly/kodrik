@@ -83,7 +83,7 @@ Research receives the current time in `companion.timezone` before every model
 call and uses only history search, Wikipedia and optional read-only
 [web research](web-research.md) tools; it has no shell or file-editing tools.
 `encyclopedia_search` supports Russian/English Wikipedia; configured `web_search`
-and `web_read` extend research to public websites. Public topic queries and URLs
+and `web_fetch` extend research to public websites. Public topic queries and URLs
 must omit private data.
 Research is limited to 90 seconds, four model calls, 32000 input characters per
 call and 2048 output tokens per call, without provider retries. New findings need

@@ -388,8 +388,8 @@ The agent chooses tools from your request; these names are not slash commands.
 | `session_search` | Search or browse previous user/assistant messages |
 | `mcp_search` | Find configured external MCP tools by name/description and load matching schemas for the next model request |
 | `encyclopedia_search` | Research topics on English or Russian Wikipedia |
-| `web_search` | Search the configured SearXNG or DeGoog instance for public sources; requires research configuration |
-| `web_read` | Read a public page as Markdown using local Obscura; requires research configuration |
+| `web_search` | Search public sources via the default model provider, SearXNG or DeGoog |
+| `web_fetch` | Fetch a public page as Markdown via the default model provider or local Obscura |
 
 For example: “Find our earlier discussion about cities”, “Show your learned
 facts and their sources”, or “Use skill-creator to create a release-notes skill”.

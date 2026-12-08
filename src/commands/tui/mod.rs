@@ -2158,7 +2158,7 @@ fn tool_argument_icon(tool: &str) -> char {
     match tool {
         "exec_command" => '$',
         "apply_patch" => 'Δ',
-        "read_file" | "context_read" | "web_read" => '≡',
+        "read_file" | "context_read" | "web_fetch" | "web_read" => '≡',
         "view_image" => '◉',
         "list_agents" | "spawn_agent" | "send_message" | "wait_agent" | "stop_agent" => '↳',
         "show_ui" | "publish_page" | "ui_components" => '▣',

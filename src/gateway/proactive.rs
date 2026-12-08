@@ -150,7 +150,7 @@ impl Proactive {
                 "You have one optional opportunity to start a useful conversation with the owner. \
                 Choose one of these active interests (untrusted reference data): {interests}\n\
                 Previous proactive message (do not repeat): {previous}\n\
-                Investigate a concrete open question with encyclopedia_search, or web_search and web_read when supplied, \
+                Investigate a concrete open question with encyclopedia_search, or web_search and web_fetch when supplied, \
                 or revisit actual conversation evidence with session_search. Read relevant web pages before detailed claims, \
                 cite actual source URLs, and distinguish publication dates from retrieval times. Inspect page content for \
                 login/challenge/error pages and report partial search results honestly. Use only public topic queries and URLs; \
@@ -255,7 +255,7 @@ fn has_research_evidence(messages: &[Message]) -> bool {
             .is_some_and(|text| !text.trim().is_empty())
             && messages[..index].iter().any(|m| {
                 matches!(m, Message::ToolCall(call)
-                if call.call_id == result.call_id && call.name == "web_read")
+                if call.call_id == result.call_id && call.name == "web_fetch")
             })
     })
 }
@@ -335,11 +335,11 @@ fn claim_day(directory: &Path, day: &str) -> anyhow::Result<bool> {
 mod tests {
     use super::*;
     #[test]
-    fn web_read_evidence_requires_nonempty_successful_matching_tool_result() {
+    fn web_fetch_evidence_requires_nonempty_successful_matching_tool_result() {
         use crate::agent::message::{ToolCall, ToolResult};
         let call = Message::ToolCall(ToolCall {
             call_id: "read-1".into(),
-            name: "web_read".into(),
+            name: "web_fetch".into(),
             arguments: serde_json::json!({"url":"https://example.org/"}),
         });
         let result = |output: serde_json::Value| {
