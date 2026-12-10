@@ -190,25 +190,10 @@ async fn update(State(state): State<ConfigurationState>, request: Request) -> Re
         if let Err(error) = validate_source(&input.config) {
             return Ok(failure(StatusCode::BAD_REQUEST, &error.to_string()));
         }
-        let _lock = CONFIG_LOCK
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Configuration lock unavailable"))?;
-        if std::fs::symlink_metadata(&state.path)?.is_symlink() {
-            return Ok(failure(
-                StatusCode::BAD_REQUEST,
-                "Configuration is a managed symlink; edit its target on the host",
-            ));
-        }
-        let current = std::fs::read_to_string(&state.path)?;
-        if document(current.clone()).revision != input.revision {
-            return Ok(failure(
-                StatusCode::CONFLICT,
-                "Configuration changed; reload before saving",
-            ));
-        }
-        persist(&state.path.with_extension("toml.bak"), current.as_bytes())?;
-        persist(&state.path, input.config.as_bytes())?;
-        Ok(Json(document(input.config)).into_response())
+        update_current(&state.path, &input.revision, |current| {
+            save_with_backup(&state.path, current, &input.config)?;
+            Ok(Json(document(input.config)).into_response())
+        })
     })
     .await
 }
@@ -270,7 +255,7 @@ fn form_document(source: &str) -> anyhow::Result<FormDocument> {
     merge(&mut values, serde_json::to_value(original)?);
     Ok(FormDocument {
         values,
-        revision: document(source.to_owned()).revision,
+        revision: revision(source),
     })
 }
 
@@ -335,26 +320,11 @@ async fn update_form(State(state): State<ConfigurationState>, request: Request) 
         if let Err(error) = validate_source(&source) {
             return Ok(failure(StatusCode::BAD_REQUEST, &error.to_string()));
         }
-        let _lock = CONFIG_LOCK
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Configuration lock unavailable"))?;
-        if std::fs::symlink_metadata(&state.path)?.is_symlink() {
-            return Ok(failure(
-                StatusCode::BAD_REQUEST,
-                "Configuration is a managed symlink; edit its target on the host",
-            ));
-        }
-        let current = std::fs::read_to_string(&state.path)?;
-        if document(current.clone()).revision != input.revision {
-            return Ok(failure(
-                StatusCode::CONFLICT,
-                "Configuration changed; reload before saving",
-            ));
-        }
-        let saved = form_document(&source)?;
-        persist(&state.path.with_extension("toml.bak"), current.as_bytes())?;
-        persist(&state.path, source.as_bytes())?;
-        Ok(Json(saved).into_response())
+        update_current(&state.path, &input.revision, |current| {
+            let saved = form_document(&source)?;
+            save_with_backup(&state.path, current, &source)?;
+            Ok(Json(saved).into_response())
+        })
     })
     .await
 }
@@ -461,38 +431,52 @@ async fn update_skills(State(state): State<ConfigurationState>, request: Request
         Err(response) => return response,
     };
     run(move || {
-        let _lock = CONFIG_LOCK
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Configuration lock unavailable"))?;
-        if std::fs::symlink_metadata(&state.path)?.is_symlink() {
-            return Ok(failure(
-                StatusCode::BAD_REQUEST,
-                "Configuration is a managed symlink; edit its target on the host",
-            ));
-        }
-        let current = std::fs::read_to_string(&state.path)?;
-        if revision(&current) != input.revision {
-            return Ok(failure(
-                StatusCode::CONFLICT,
-                "Configuration changed; reload before saving",
-            ));
-        }
-        let (root, _) = match saved_skills(&state.path, &current) {
-            Ok(saved) => saved,
-            Err(response) => return Ok(response),
-        };
-        let source = match skills::edit_selection(&current, input.selected.as_deref()) {
-            Ok(source) => source,
-            Err(_) => return Ok(failure(StatusCode::BAD_REQUEST, "Invalid skill selection")),
-        };
-        let saved = skills_document(&root, &source, skills::read_selection(&source)?)?;
-        if source != current {
-            persist(&state.path.with_extension("toml.bak"), current.as_bytes())?;
-            persist(&state.path, source.as_bytes())?;
-        }
-        Ok(Json(saved).into_response())
+        update_current(&state.path, &input.revision, |current| {
+            let (root, _) = match saved_skills(&state.path, current) {
+                Ok(saved) => saved,
+                Err(response) => return Ok(response),
+            };
+            let source = match skills::edit_selection(current, input.selected.as_deref()) {
+                Ok(source) => source,
+                Err(_) => return Ok(failure(StatusCode::BAD_REQUEST, "Invalid skill selection")),
+            };
+            let saved = skills_document(&root, &source, skills::read_selection(&source)?)?;
+            if source != current {
+                save_with_backup(&state.path, current, &source)?;
+            }
+            Ok(Json(saved).into_response())
+        })
     })
     .await
+}
+
+fn update_current(
+    path: &Path,
+    expected_revision: &str,
+    update: impl FnOnce(&str) -> anyhow::Result<Response>,
+) -> anyhow::Result<Response> {
+    let _lock = CONFIG_LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Configuration lock unavailable"))?;
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return Ok(failure(
+            StatusCode::BAD_REQUEST,
+            "Configuration is a managed symlink; edit its target on the host",
+        ));
+    }
+    let current = std::fs::read_to_string(path)?;
+    if revision(&current) != expected_revision {
+        return Ok(failure(
+            StatusCode::CONFLICT,
+            "Configuration changed; reload before saving",
+        ));
+    }
+    update(&current)
+}
+
+fn save_with_backup(path: &Path, current: &str, source: &str) -> anyhow::Result<()> {
+    persist(&path.with_extension("toml.bak"), current.as_bytes())?;
+    persist(path, source.as_bytes())
 }
 
 fn persist(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -1162,6 +1146,45 @@ mod tests {
         );
         assert!([a.0, b.0].contains(&StatusCode::OK));
         assert!([a.0, b.0].contains(&StatusCode::CONFLICT));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.bak")).unwrap(),
+            SOURCE
+        );
+    }
+
+    #[tokio::test]
+    async fn configuration_endpoints_cannot_both_save_the_same_revision() {
+        let (dir, app, owner, _) = fixture();
+        let (status, mut form) = request_at("/api/config/form", &app, &owner, None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        form["values"]["provider"]["primary"]["model"] = json!("form-model");
+        let skills = json!({"selected": ["test-skill"], "revision": form["revision"]});
+
+        let (form, skills) = tokio::join!(
+            request_at("/api/config/form", &app, &owner, Some(form), Some(ORIGIN)),
+            request_at(SKILLS_PATH, &app, &owner, Some(skills), Some(ORIGIN)),
+        );
+        let saved = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let values: toml::Table = toml::from_str(&saved).unwrap();
+        match (form.0, skills.0) {
+            (StatusCode::OK, StatusCode::CONFLICT) => {
+                assert_eq!(
+                    values["provider"]["primary"]["model"].as_str(),
+                    Some("form-model")
+                );
+            }
+            (StatusCode::CONFLICT, StatusCode::OK) => {
+                assert_eq!(
+                    values["skills"].as_array().unwrap()[0].as_str(),
+                    Some("test-skill")
+                );
+                assert_eq!(
+                    values["provider"]["primary"]["model"].as_str(),
+                    Some("test")
+                );
+            }
+            statuses => panic!("expected one successful save and one conflict, got {statuses:?}"),
+        }
         assert_eq!(
             std::fs::read_to_string(dir.path().join("config.toml.bak")).unwrap(),
             SOURCE

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-// teloxide 0.17 drops rich_message; preserve its readable content before decoding.
+// teloxide-core 0.13 drops rich_message; preserve its readable content before decoding.
 pub(super) fn normalize(message: &mut Value) {
     if !message["text"].is_string()
         && !message["caption"].is_string()

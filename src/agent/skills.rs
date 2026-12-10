@@ -28,9 +28,7 @@ pub(crate) fn install_for_catalog(root: &Path) -> anyhow::Result<fs::File> {
 }
 
 pub(super) fn is_builtin_name(name: &str) -> bool {
-    builtin::BUNDLED
-        .get_file(format!("{name}/SKILL.md"))
-        .is_some()
+    builtin::contains(&format!("{name}/SKILL.md"))
 }
 
 pub(super) fn selected_catalog(
@@ -81,15 +79,19 @@ pub(crate) fn edit_selection(source: &str, selected: Option<&[String]>) -> anyho
         .map_err(|_| anyhow::anyhow!("Invalid TOML configuration"))?;
     if let Some(names) = selected {
         validate_selection(names)?;
-        let mut values: toml_edit::Array = names.iter().map(String::as_str).collect();
-        if let Some(old) = document.get("skills").and_then(toml_edit::Item::as_array) {
-            *values.decor_mut() = old.decor().clone();
-        }
-        document["skills"] = toml_edit::value(values);
+        document["skills"] = selection_value(document.get("skills"), names);
     } else {
         document.remove("skills");
     }
     Ok(document.to_string())
+}
+
+pub(crate) fn selection_value(old: Option<&toml_edit::Item>, names: &[String]) -> toml_edit::Item {
+    let mut values: toml_edit::Array = names.iter().map(String::as_str).collect();
+    if let Some(old) = old.and_then(toml_edit::Item::as_array) {
+        *values.decor_mut() = old.decor().clone();
+    }
+    toml_edit::value(values)
 }
 
 pub(crate) fn catalog(
@@ -274,6 +276,16 @@ pub(super) fn virtual_catalog(snapshot: &bashkit::VfsSnapshot) -> anyhow::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_selection_preserves_the_key_and_surrounding_comments() {
+        let source = "# Enabled skills\n'skills'  = ['old'] # list comment\n";
+        let edited = edit_selection(source, Some(&["new".into()])).unwrap();
+        assert_eq!(
+            edited,
+            "# Enabled skills\n'skills'  = [\"new\"] # list comment\n"
+        );
+    }
 
     #[test]
     fn compact_catalog_keeps_descriptions_and_resolvable_relative_paths() {

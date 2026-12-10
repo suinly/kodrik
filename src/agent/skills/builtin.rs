@@ -7,9 +7,15 @@ use std::{
 };
 
 use anyhow::Context;
-use include_dir::{Dir, DirEntry};
 
-pub(super) const BUNDLED: Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/skills");
+include!(concat!(env!("OUT_DIR"), "/bundled-skills.rs"));
+
+pub(super) fn contains(path: &str) -> bool {
+    BUNDLED
+        .iter()
+        .any(|&(name, _)| Path::new(name) == Path::new(path))
+}
+
 const MARKER: &str = ".kodrik-builtin-skills.marker";
 
 /// Retain the returned lock until the caller finishes reading the catalog.
@@ -39,7 +45,7 @@ pub(in crate::agent) fn install(root: &Path) -> anyhow::Result<fs::File> {
         Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(error) => return Err(error).context("Cannot inspect built-in skills destination"),
     };
-    let expected = fingerprint(&BUNDLED);
+    let expected = fingerprint(BUNDLED, BUNDLED_DIRS);
     // ponytail: the marker checks bundle version, not cache integrity;
     // remove the marker to repair the cache, add file checks if tampering matters.
     if exists
@@ -52,9 +58,12 @@ pub(in crate::agent) fn install(root: &Path) -> anyhow::Result<fs::File> {
         .prefix(".system-")
         .tempdir_in(root)
         .context("Cannot create built-in skills staging directory")?;
-    BUNDLED
-        .extract(staging.path())
-        .context("Cannot extract built-in skills")?;
+    for path in BUNDLED_DIRS {
+        fs::create_dir_all(staging.path().join(path)).context("Cannot extract built-in skills")?;
+    }
+    for (path, bytes) in BUNDLED {
+        fs::write(staging.path().join(path), bytes).context("Cannot extract built-in skills")?;
+    }
     fs::write(staging.path().join(MARKER), format!("{expected}\n"))
         .context("Cannot write built-in skills marker")?;
     if exists {
@@ -64,21 +73,12 @@ pub(in crate::agent) fn install(root: &Path) -> anyhow::Result<fs::File> {
     Ok(lock)
 }
 
-fn fingerprint(directory: &Dir<'_>) -> String {
-    fn hash_directory(directory: &Dir<'_>, hasher: &mut DefaultHasher) {
-        let mut entries: Vec<_> = directory.entries().iter().collect();
-        entries.sort_unstable_by_key(|entry| entry.path());
-        for entry in entries {
-            entry.path().hash(hasher);
-            match entry {
-                DirEntry::Dir(directory) => hash_directory(directory, hasher),
-                DirEntry::File(file) => file.contents().hash(hasher),
-            }
-        }
-    }
+// The build script emits both tables in sorted path order.
+fn fingerprint(files: &[(&str, &[u8])], dirs: &[&str]) -> String {
     let mut hasher = DefaultHasher::new();
-    "v1".hash(&mut hasher);
-    hash_directory(directory, &mut hasher);
+    "v2".hash(&mut hasher);
+    files.hash(&mut hasher);
+    dirs.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -101,27 +101,21 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_tracks_nested_paths_and_contents_independent_of_entry_order() {
-        use include_dir::File;
-
-        let files = [
-            DirEntry::File(File::new("skill/SKILL.md", b"instructions")),
-            DirEntry::File(File::new("skill/script.py", b"print(1)")),
+    fn fingerprint_tracks_nested_paths_contents_and_empty_directories() {
+        let files: [(&str, &[u8]); 2] = [
+            ("skill/SKILL.md", b"instructions"),
+            ("skill/script.py", b"print(1)"),
         ];
-        let nested = [DirEntry::Dir(Dir::new("skill", &files))];
-        let expected = fingerprint(&Dir::new("", &nested));
-        let reversed = [files[1].clone(), files[0].clone()];
-        let nested_reversed = [DirEntry::Dir(Dir::new("skill", &reversed))];
-        assert_eq!(expected, fingerprint(&Dir::new("", &nested_reversed)));
-
-        for changed in [
-            DirEntry::File(File::new("skill/script.py", b"print(2)")),
-            DirEntry::File(File::new("skill/renamed.py", b"print(1)")),
-        ] {
-            let changed = [files[0].clone(), changed];
-            let nested = [DirEntry::Dir(Dir::new("skill", &changed))];
-            assert_ne!(expected, fingerprint(&Dir::new("", &nested)));
+        let dirs = ["skill"];
+        let expected = fingerprint(&files, &dirs);
+        let changes: [(&str, &[u8]); 2] = [
+            ("skill/script.py", b"print(2)"),
+            ("skill/renamed.py", b"print(1)"),
+        ];
+        for changed in changes {
+            assert_ne!(expected, fingerprint(&[files[0], changed], &dirs));
         }
+        assert_ne!(expected, fingerprint(&files, &["skill", "skill/empty"]));
     }
 
     #[test]
@@ -134,10 +128,11 @@ mod tests {
         let original = fs::read(&creator).unwrap();
         assert_eq!(
             original,
-            BUNDLED
-                .get_file("skill-creator/SKILL.md")
-                .unwrap()
-                .contents()
+            include_bytes!("../../../skills/skill-creator/SKILL.md")
+        );
+        assert_eq!(
+            fs::read(system.join("web-pages/examples/select.html")).unwrap(),
+            include_bytes!("../../../skills/web-pages/examples/select.html")
         );
         let marker = fs::read_to_string(system.join(MARKER)).unwrap();
         assert!(!marker.trim().is_empty());
@@ -185,16 +180,13 @@ mod tests {
         });
         assert_eq!(
             fs::read(root.path().join(".system/skill-creator/SKILL.md")).unwrap(),
-            BUNDLED
-                .get_file("skill-creator/SKILL.md")
-                .unwrap()
-                .contents()
+            include_bytes!("../../../skills/skill-creator/SKILL.md")
         );
         assert_eq!(
             fs::read_to_string(root.path().join(".system").join(MARKER))
                 .unwrap()
                 .trim(),
-            fingerprint(&BUNDLED)
+            fingerprint(BUNDLED, BUNDLED_DIRS)
         );
     }
 

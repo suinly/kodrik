@@ -2,11 +2,18 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::path::Path;
 
-static ASSETS: include_dir::Dir<'_> = include_dir::include_dir!("$OUT_DIR/chat-assets");
+include!(concat!(env!("OUT_DIR"), "/chat-assets.rs"));
+
+fn asset(path: &str) -> Option<&'static [u8]> {
+    ASSETS
+        .iter()
+        .find_map(|&(name, bytes)| (Path::new(name) == Path::new(path)).then_some(bytes))
+}
 
 pub(crate) fn available() -> bool {
-    ASSETS.get_file("index.html").is_some()
+    asset("index.html").is_some()
 }
 
 pub(super) fn index(prefix: &str) -> Response {
@@ -56,7 +63,7 @@ pub(super) fn document(settings: &super::Settings, slug: &str) -> anyhow::Result
 }
 
 fn page(prefix: &str, bootstrap: &str) -> Response {
-    let Some(file) = ASSETS.get_file("index.html") else {
+    let Some(bytes) = asset("index.html") else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -69,7 +76,7 @@ fn page(prefix: &str, bootstrap: &str) -> Response {
          <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{prefix}chat/apple-touch-icon.png\">\
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"{prefix}chat/icon.svg\">"
     );
-    let html = String::from_utf8_lossy(file.contents())
+    let html = String::from_utf8_lossy(bytes)
         .replace("/__kodrik_chat__/", prefix)
         .replace("<head>", &format!("<head>{links}<script id=\"kodrik-config\" type=\"application/json\">{config}</script>{bootstrap}"))
         .replace("<script", &format!("<script nonce=\"{nonce}\""));
@@ -80,18 +87,35 @@ fn page(prefix: &str, bootstrap: &str) -> Response {
 }
 
 pub(super) fn response(path: &str) -> Response {
-    let Some(file) = ASSETS.get_file(path) else {
+    let Some(bytes) = asset(path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     (
         [(header::CONTENT_TYPE, mime_guess::from_path(path).first_or_octet_stream().to_string()),
          (header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".into())],
-        file.contents(),
+        bytes,
     ).into_response()
 }
 
 #[cfg(test)]
-mod sidebar_tests {
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serves_embedded_asset_with_mime_and_security_headers() {
+        let icon = response("chat/icon.svg");
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(icon.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        let csp = icon.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("script-src 'self'"));
+        for path in ["chat/missing.svg", "chat", "chat/../index.html"] {
+            assert_eq!(response(path).status(), StatusCode::NOT_FOUND);
+        }
+    }
+
     #[test]
     fn only_chat_html_allows_extension_framing() {
         for (response, allowed) in [

@@ -437,29 +437,10 @@ impl Compactor {
         let snapshot = self.prepare(session, builder, tools, 0)?.context(
             "Context overflow: no compactable history; reduce input or start a new session",
         )?;
-        if let Some(tx) = progress {
-            let _ = tx.try_send(AgentEvent::Compaction(
-                "Compacting conversation context…".into(),
-            ));
-        }
-        let candidate = self
-            .generate(
-                &snapshot,
-                None,
-                progress.map(mpsc::Sender::downgrade),
-                false,
-            )
-            .await?;
         ensure!(
-            candidate.apply(session)?,
+            self.compact_snapshot(session, &snapshot, progress).await?,
             "Context overflow: compaction became stale"
         );
-        if let Some(tx) = progress {
-            let _ = tx.try_send(AgentEvent::Compaction(
-                "Context compacted; continuing…".into(),
-            ));
-            let _ = tx.try_send(AgentEvent::ContextTokens(None));
-        }
         Ok(())
     }
 
@@ -473,18 +454,22 @@ impl Compactor {
         let Some(snapshot) = self.prepare(session, builder, tools, self.threshold)? else {
             return Ok(false);
         };
+        self.compact_snapshot(session, &snapshot, progress).await
+    }
+
+    async fn compact_snapshot(
+        &self,
+        session: &mut Session,
+        snapshot: &CompactionSnapshot,
+        progress: Option<&mpsc::Sender<AgentEvent>>,
+    ) -> anyhow::Result<bool> {
         if let Some(tx) = progress {
             let _ = tx.try_send(AgentEvent::Compaction(
                 "Compacting conversation context…".into(),
             ));
         }
         let candidate = self
-            .generate(
-                &snapshot,
-                None,
-                progress.map(mpsc::Sender::downgrade),
-                false,
-            )
+            .generate(snapshot, None, progress.map(mpsc::Sender::downgrade), false)
             .await?;
         let applied = candidate.apply(session)?;
         if applied && let Some(tx) = progress {

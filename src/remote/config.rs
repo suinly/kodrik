@@ -444,14 +444,8 @@ impl RemoteDocument {
             .get_mut("remote")
             .and_then(toml_edit::Item::as_table_like_mut)
             .context("Missing [remote] configuration")?;
-        let mut values = names
-            .iter()
-            .map(String::as_str)
-            .collect::<toml_edit::Array>();
-        if let Some(old) = remote.get("skills").and_then(toml_edit::Item::as_array) {
-            *values.decor_mut() = old.decor().clone();
-        }
-        remote.insert("skills", toml_edit::value(values));
+        let value = crate::agent::skills::selection_value(remote.get("skills"), names);
+        remote.insert("skills", value);
         self.save()
     }
 
