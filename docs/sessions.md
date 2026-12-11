@@ -143,8 +143,17 @@ the edit and render source links using the new session's identity.
 
 ### Reading original evidence
 
-`session_search` continues searching user/assistant text only; each result also
-returns a generation. `context_read` reads one original message selected by
+`session_search` searches saved user/assistant messages in the current conversation
+space. `time_from` (inclusive) and `time_to` (exclusive) accept RFC 3339 timestamps
+with an offset. Either bound can be omitted. The filter uses the message timestamp,
+not the session's last save time; messages with no saved timestamp are excluded
+only when filtering by time. With a time bound, `query: null` lists activity without
+keywords. Set `unique_sessions: true` to get only the latest matching message per
+session, sorted by match time (undated matches last). Each hit includes its
+timestamp, generation and original message index. Search remains bounded;
+`truncated: true` means the result is not exhaustive.
+
+`context_read` reads one original message selected by
 `message_index`, or a tool result by `call_id`, from the same scoped session store.
 Its pages contain text/data rather than executable historical tool calls, with
 source identity, timestamps and pagination. It does not expose system prompts,
