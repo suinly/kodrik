@@ -143,6 +143,8 @@ pub struct Session {
     webhook_messages: std::collections::BTreeMap<usize, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     remote_context_events: Vec<RemoteContextEvent>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    recall_notes: std::collections::BTreeMap<usize, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     telegram_group: Option<TelegramGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +185,7 @@ impl Session {
             approval_parent: None,
             webhook_messages: Default::default(),
             remote_context_events: Vec::new(),
+            recall_notes: Default::default(),
             telegram_group: None,
             skills_catalog: None,
             host_skill_paths: None,
@@ -348,6 +351,16 @@ impl Session {
         messages
     }
 
+    pub(crate) fn record_recall_note(&mut self, note: String) {
+        self.recall_notes
+            .entry(self.messages.len() - 1)
+            .or_insert(note);
+    }
+
+    pub(crate) fn recall_note(&self, user_index: usize) -> Option<&str> {
+        self.recall_notes.get(&user_index).map(String::as_str)
+    }
+
     pub(crate) fn unresolved_remote_operations(&self) -> Vec<(String, String)> {
         let mut seen = std::collections::HashSet::new();
         self.remote_context_events
@@ -389,6 +402,7 @@ impl Session {
         branch.messages.truncate(index);
         branch.message_times.truncate(index);
         branch.webhook_messages.retain(|key, _| *key < index);
+        branch.recall_notes.retain(|key, _| *key < index);
         branch
             .remote_context_events
             .retain(|event| event.before_message < index);
@@ -413,6 +427,7 @@ impl Session {
         self.messages.truncate(len);
         self.message_times.truncate(len);
         self.webhook_messages.retain(|index, _| *index < len);
+        self.recall_notes.retain(|index, _| *index < len);
         self.remote_context_events
             .retain(|event| event.before_message < len);
         Ok(())

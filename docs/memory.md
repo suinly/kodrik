@@ -17,6 +17,8 @@ Kodrik uses an OpenAI-compatible `/embeddings` endpoint on a literal loopback ad
 
 This separate, opt-in feature indexes short exchanges from private session history and may provide a few dated excerpts to the **configured chat model** before it replies. Local embeddings do not make a cloud chat model local. With `shadow_followup` enabled, a detail introduced in the answer can trigger another lookup and a tool-free evaluation using the configured background model. Only diagnostic outcomes are logged; no second message is sent. Disable the shadow pass independently if you do not want that extra model call.
 
+Excerpts sent to the chat model are saved with the receiving conversation, outside the visible transcript. Later model requests include them at the same point in the history, immediately after the user message that triggered recall. They are no longer sent once that message is compacted out of the model context.
+
 Each Telegram chat has its own memory. CLI/TUI share the configured owner's space. Paths below are relative to the current [space directory](storage.md#chat-spaces):
 
 - `memories/USER.md`: profile and preferences, up to 1375 Unicode characters.

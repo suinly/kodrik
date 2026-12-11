@@ -228,7 +228,15 @@ impl ContextBuilder {
             })
             .collect::<Vec<_>>();
         // A receipt at the old tail must stay before a user/clock appended there later.
-        let mut turn_clocks = session.remote_context_messages();
+        let mut turn_clocks = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| matches!(message, Message::User(_)))
+            .filter_map(|(index, _)| {
+                Some((index + 1, session.recall_note(index + offset)?.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        turn_clocks.extend(session.remote_context_messages());
         turn_clocks.extend(clocks);
         turn_clocks.sort_by_key(|(index, _)| *index);
         LlmContext {
@@ -805,6 +813,38 @@ mod tests {
             matches!(&context.messages[2], Message::User(m) if m.content.is_empty() && m.images.len() == 1)
         );
         assert_eq!(session.system_prompt(), Some("saved"));
+    }
+
+    #[test]
+    fn recall_stays_after_its_user_message_until_that_message_is_compacted() {
+        let builder = ContextBuilder::new("base");
+        let mut session: Session = serde_json::from_value(serde_json::json!({
+            "id": "restored", "messages": [{"User": {"content": "first"}}],
+            "recall_notes": {"0": "historical excerpt"}
+        }))
+        .unwrap();
+        let note = (1, "historical excerpt".to_owned());
+        assert_eq!(builder.build(&session).turn_clocks, [note.clone()]);
+
+        let mut saved = serde_json::to_value(&session).unwrap();
+        saved["messages"].as_array_mut().unwrap().extend([
+            serde_json::json!({"Assistant": {"content": "answer"}}),
+            serde_json::json!({"User": {"content": "follow-up"}}),
+        ]);
+        session = serde_json::from_value(saved).unwrap();
+        assert_eq!(builder.build(&session).turn_clocks, [note.clone()]);
+
+        session.record_recall_note("another excerpt".into());
+        assert_eq!(
+            builder.build(&session).turn_clocks,
+            [note, (3, "another excerpt".into())]
+        );
+
+        session.set_compaction(2, "Earlier turn".into());
+        assert_eq!(
+            builder.build(&session).turn_clocks,
+            [(2, "another excerpt".into())]
+        );
     }
 
     #[test]
