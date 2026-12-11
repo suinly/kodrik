@@ -27,6 +27,7 @@ const sections=[
   {id:'provider',label:'Модели',icon:'i-lucide-brain-circuit',description:'Профили моделей и подключения к провайдерам ИИ.',fields:['provider','model']},
   {id:'gateway',label:'Telegram',icon:'i-lucide-send',description:'Боты Telegram и владелец шлюза.',fields:['gateway','owner']},
   {id:'behavior',label:'Поведение',icon:'i-lucide-sliders-horizontal',description:'Общение, инициативные сообщения и работа с контекстом.',fields:['companion','sessions','system_prompt']},
+  {id:'associative_memory',label:'Память',icon:'i-lucide-brain-circuit',description:'Настройки ассоциативной памяти и локального сервиса эмбеддингов.',fields:['associative_memory']},
   {id:'research',label:'Поиск',icon:'i-lucide-search',description:'Поисковый сервис и чтение веб-страниц.',fields:['research']},
   {id:'web',label:'Веб-сервер',icon:'i-lucide-globe',description:'Адрес сервера и подключения веб-чата.',fields:['web']},
   {id:'mcp',label:'Интеграции',icon:'i-lucide-plug',description:'Внешние инструменты через серверы MCP.',fields:['mcp']},

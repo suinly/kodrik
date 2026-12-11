@@ -66,6 +66,34 @@ test('settings saves a model profile separately from legacy provider settings',a
  } finally {await browser.close()}
 })
 
+test('associative memory settings mask the optional key and save edits',async()=>{
+ const {page,browser,mount}=await componentPage('SettingsPage',{owner:true})
+ try {
+  let saved
+  const original={...values,associative_memory:{enabled:false,base_url:'http://127.0.0.1:8091/v1',model:'qwen3-embedding-0.6b',shadow_followup:true}}
+  await page.route('**/api/gateway',r=>r.fulfill({json:{instance_id:'old',pid:1,restart_available:true}}))
+  await page.route('**/api/config/form',r=>{
+   if(r.request().method()==='PUT') {saved=r.request().postDataJSON();return r.fulfill({json:{values:saved.values,revision:'r2'}})}
+   return r.fulfill({json:{values:original,revision:'r1'}})
+  })
+  await page.setViewportSize({width:390,height:844})
+  await mount();await page.getByRole('button',{name:'Reveal full configuration'}).click()
+  await page.getByRole('combobox',{name:'Settings sections',exact:true}).selectOption('associative_memory')
+  const group=page.getByRole('group',{name:'Associative memory',exact:true})
+  const key=group.getByLabel('associative_memory.api_key',{exact:true})
+  await expect(key).toHaveAttribute('type','password')
+  await expect(key).toHaveValue('')
+  await key.fill('memory-key-fixture')
+  await key.clear()
+  await group.getByRole('checkbox',{name:'Enabled',exact:true}).check()
+  await group.getByRole('checkbox',{name:'Shadow follow-up',exact:true}).uncheck()
+  await group.getByLabel('associative_memory.base_url',{exact:true}).fill('https://[::1]:8091/v1')
+  await group.getByLabel('associative_memory.model',{exact:true}).fill('custom-embedding')
+  await page.getByRole('button',{name:'Save configuration',exact:true}).click()
+  await expect.poll(()=>saved?.values.associative_memory).toEqual({enabled:true,base_url:'https://[::1]:8091/v1',model:'custom-embedding',shadow_followup:false,api_key:null})
+ } finally {await browser.close()}
+})
+
 test('sections keep edits and unknown values, keys are optional, and saving includes hidden sections',async()=>{
  const {page,browser,mount}=await componentPage('SettingsPage',{owner:true})
  try {

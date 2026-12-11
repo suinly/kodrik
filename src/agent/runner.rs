@@ -29,6 +29,7 @@ pub struct AgentRunner {
     pub(super) agent: Arc<Agent>,
     pub(super) sessions: Arc<dyn SessionStore>,
     learning: Option<Arc<super::learning::LearningService>>,
+    associations: Option<Arc<super::associative_turn::AssociativeTurns>>,
     group_decider: Option<super::system_one::SystemOne>,
     pub(super) restart_limit: u32,
     pub(super) shutdown: tokio::sync::watch::Sender<bool>,
@@ -142,6 +143,7 @@ impl AgentRunner {
         let mut runner = Self::new(self.agent.clone(), sessions);
         runner.restart_limit = self.restart_limit;
         runner.learning = self.learning.clone();
+        runner.associations = self.associations.clone();
         runner.shutdown = self.shutdown.clone();
         if let Some(environments) = self.environments.get() {
             let _ = runner.environments.set(environments.clone());
@@ -154,6 +156,7 @@ impl AgentRunner {
             agent,
             sessions,
             learning: None,
+            associations: None,
             restart_limit: 5,
             group_decider: None,
             conversations: Default::default(),
@@ -171,6 +174,19 @@ impl AgentRunner {
     pub(crate) fn with_learning(mut self, learning: Arc<super::learning::LearningService>) -> Self {
         self.learning = Some(learning);
         self
+    }
+
+    pub(crate) fn with_associations(
+        mut self,
+        config: &crate::config::AssociativeMemoryConfig,
+        llm: Arc<dyn super::llm::LlmProvider>,
+    ) -> anyhow::Result<Self> {
+        let service = Arc::new(super::associative_turn::AssociativeTurns::new(config, llm)?);
+        if let Some(store) = self.sqlite_store() {
+            service.index.schedule(store);
+        }
+        self.associations = Some(service);
+        Ok(self)
     }
 
     pub(crate) fn with_group_decider(mut self, decider: super::system_one::SystemOne) -> Self {
@@ -625,6 +641,17 @@ impl AgentRunner {
                     &message,
                 );
                 let web_chat = message.is_web_chat();
+                let associative = self.associations.as_ref().filter(|_| {
+                    !message.is_group
+                        && message.guest_query_id.is_none()
+                        && message.guest_user_id.is_none()
+                        && message.webhook.is_none()
+                        && message.async_answer_generation.is_none()
+                        && !message.is_telegram_question_response()
+                        && session.telegram_group().is_none()
+                        && session.child_policy.is_none()
+                        && !session.id().as_str().starts_with("companion:")
+                });
                 let question_recipient = if web_chat {
                     Some("web".to_owned())
                 } else if message.from_tui && message.source.interface.0 == "web" {
@@ -670,18 +697,34 @@ impl AgentRunner {
                 {
                     cp.record.submission_ids.push(record.id.clone());
                 }
-                let response = super::reminders::WAKEUP_CONTEXT
-                    .scope(wakeup_context, async {
-                        self.execute_controlled(
-                            &mut session,
-                            input.clone(),
-                            progress.as_ref(),
-                            incoming.as_deref_mut(),
-                            checkpoint.as_mut(),
-                            cancel,
-                        )
-                        .await
-                    })
+                let store = associative.and_then(|_| self.sqlite_store());
+                let recalled = if let (Some(service), Some(store)) = (associative, store.as_ref()) {
+                    tokio::time::timeout(
+                        std::time::Duration::from_millis(350),
+                        service.index.recall(store, &session, &input.content, &[]),
+                    )
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let recall =
+                    super::associative_turn::Recall::new(&session, &input.content, &recalled);
+                let response = super::associative_turn::CURRENT
+                    .scope(
+                        recall,
+                        super::reminders::WAKEUP_CONTEXT.scope(wakeup_context, async {
+                            self.execute_controlled(
+                                &mut session,
+                                input.clone(),
+                                progress.as_ref(),
+                                incoming.as_deref_mut(),
+                                checkpoint.as_mut(),
+                                cancel,
+                            )
+                            .await
+                        }),
+                    )
                     .await;
                 if response
                     .as_ref()
@@ -717,7 +760,7 @@ impl AgentRunner {
                         .is_err_and(|e| e.is::<super::tools::ask_user::Waiting>())
                 {
                     if session.messages().len() == initial_messages {
-                        session.push(crate::agent::message::Message::User(input));
+                        session.push(crate::agent::message::Message::User(input.clone()));
                     }
                     if !response.as_ref().is_err_and(|error| {
                         error.is::<crate::remote::tools::EnvironmentUnavailable>()
@@ -733,6 +776,30 @@ impl AgentRunner {
                 }
                 self.finish_run(&session, checkpoint.as_mut(), &response)
                     .await?;
+
+                if let (Some(service), Some(store), Ok(answer)) = (associative, store, &response) {
+                    service.index.schedule(store.clone());
+                    if super::associative_turn::same_input(
+                        &session,
+                        initial_messages,
+                        &input.content,
+                    ) {
+                        let charge = super::llm::charge::Charge::new(
+                            &store,
+                            &session,
+                            checkpoint.as_ref().map(|cp| cp.record.id.as_str()),
+                            "associative_followup",
+                        );
+                        service.shadow(
+                            store,
+                            &session,
+                            &input.content,
+                            &answer.content,
+                            recalled,
+                            charge,
+                        );
+                    }
+                }
 
                 if response.is_ok()
                     && let Some(learning) = &self.learning

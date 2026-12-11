@@ -29,6 +29,8 @@ static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 /// does not activate providers, gateways or tools. Do not return raw parser
 /// diagnostics: they can contain submitted secrets.
 pub(crate) fn validate_source(source: &str) -> anyhow::Result<Config> {
+    // Typed decoding also enforces the associative memory loopback constraint,
+    // just as it does when loading configuration outside the web interface.
     let config: Config = toml::from_str(source).map_err(|error: toml::de::Error| {
         let line = error.span().map(|span| {
             source.as_bytes()[..span.start.min(source.len())]
@@ -759,6 +761,54 @@ mod tests {
             previous_source = saved_source;
             doc = saved;
         }
+    }
+
+    #[tokio::test]
+    async fn associative_memory_validates_raw_and_form_updates() {
+        const FORM: &str = "/api/config/form";
+        let (dir, app, owner, _) = fixture();
+        let origin = Some("http://127.0.0.1");
+        let (_, mut form) = request_at(FORM, &app, &owner, None, None).await;
+        assert_eq!(
+            form["values"]["associative_memory"],
+            json!({"enabled":false,"base_url":"http://127.0.0.1:8091/v1",
+                   "model":"qwen3-embedding-0.6b","shadow_followup":true})
+        );
+        let fixture = "memory-key-fixture";
+        let invalid_url = format!("http://{fixture}@127.0.0.1/v1");
+        let raw = json!({"config": format!("{SOURCE}\n[associative_memory]\nbase_url={invalid_url:?}\n"),
+                         "revision": form["revision"]});
+        let (status, error) = request_at("/api/config", &app, &owner, Some(raw), origin).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!error.to_string().contains(fixture));
+
+        let memory = &mut form["values"]["associative_memory"];
+        memory["enabled"] = json!(true);
+        memory["base_url"] = json!("http://localhost/v1");
+        memory["api_key"] = json!(fixture);
+        memory["shadow_followup"] = json!(false);
+        let (status, error) = request_at(FORM, &app, &owner, Some(form.clone()), origin).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!error.to_string().contains(fixture));
+        let path = dir.path().join("config.toml");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SOURCE);
+
+        form["values"]["associative_memory"]["base_url"] = json!("https://[::1]:8091/v1");
+        let (status, mut saved) = request_at(FORM, &app, &owner, Some(form.clone()), origin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            saved["values"]["associative_memory"],
+            form["values"]["associative_memory"]
+        );
+        saved["values"]["associative_memory"]["api_key"] = Value::Null;
+        let (status, saved) = request_at(FORM, &app, &owner, Some(saved), origin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            saved["values"]["associative_memory"]
+                .get("api_key")
+                .is_none()
+        );
+        assert!(!std::fs::read_to_string(path).unwrap().contains(fixture));
     }
 
     #[tokio::test]

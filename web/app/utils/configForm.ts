@@ -47,6 +47,13 @@ export const configSchema=object({
     quiet_end:{...number(false,0,23)},
     interface:{...string(true),advanced:true},chat_id:{...number(true,1),advanced:true},
   }),
+  associative_memory:{...object({
+    enabled:{...boolean,description:'Разрешает использование ассоциативной памяти. По умолчанию выключено.'},
+    base_url:{...string(),label:'Базовый URL эмбеддингов',description:'HTTP(S) URL с числовым loopback-адресом, например http://127.0.0.1:8091/v1 или http://[::1]:8091/v1. Имена хостов, учётные данные, параметры запроса и фрагменты не допускаются.'},
+    model:{...string(),label:'Модель эмбеддингов',description:'Идентификатор модели, который принимает локальный сервис эмбеддингов.'},
+    api_key:{...secret,optional:true,description:'Ключ локального сервиса эмбеддингов. Оставьте поле пустым, если ключ не нужен.'},
+    shadow_followup:{...boolean,label:'Теневой режим для продолжений',description:'Управляет теневым режимом для продолжений диалога. По умолчанию включено.'},
+  }),label:'Ассоциативная память'},
   sessions:object({
     restart_limit:number(false,0,4294967295),
     compact_threshold_tokens:{...number(),advanced:true},

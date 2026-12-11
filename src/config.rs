@@ -52,6 +52,8 @@ pub struct Config {
     #[serde(default)]
     pub companion: CompanionConfig,
     #[serde(default)]
+    pub associative_memory: AssociativeMemoryConfig,
+    #[serde(default)]
     pub sessions: SessionsConfig,
     #[serde(default)]
     pub research: ResearchConfig,
@@ -88,6 +90,63 @@ impl std::fmt::Debug for McpServerConfig {
 pub struct OwnerConfig {
     pub interface: String,
     pub user_id: std::num::NonZeroU64,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct AssociativeMemoryConfig {
+    pub enabled: bool,
+    #[serde(deserialize_with = "deserialize_associative_memory_url")]
+    pub base_url: String,
+    #[serde(deserialize_with = "deserialize_associative_memory_model")]
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub shadow_followup: bool,
+}
+
+impl Default for AssociativeMemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "http://127.0.0.1:8091/v1".into(),
+            model: "qwen3-embedding-0.6b".into(),
+            api_key: None,
+            shadow_followup: true,
+        }
+    }
+}
+
+impl std::fmt::Debug for AssociativeMemoryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssociativeMemoryConfig")
+            .field("enabled", &self.enabled)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("shadow_followup", &self.shadow_followup)
+            .finish_non_exhaustive()
+    }
+}
+
+fn deserialize_associative_memory_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    crate::agent::associative_memory::embedding_endpoint(raw.trim_end_matches('/'))
+        .map_err(serde::de::Error::custom)?;
+    Ok(raw)
+}
+
+fn deserialize_associative_memory_model<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let model = String::deserialize(deserializer)?;
+    if model.trim().is_empty() {
+        return Err(serde::de::Error::custom(
+            "associative_memory.model must not be empty",
+        ));
+    }
+    Ok(model)
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -551,6 +610,67 @@ fn deserialize_rates<'de, D: serde::Deserializer<'de>>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn associative_memory_defaults_and_partial_config() {
+        for source in ["", "[associative_memory]\n"] {
+            let config: super::Config = toml::from_str(source).unwrap();
+            let memory = config.associative_memory;
+            assert!(!memory.enabled);
+            assert_eq!(memory.base_url, "http://127.0.0.1:8091/v1");
+            assert_eq!(memory.model, "qwen3-embedding-0.6b");
+            assert_eq!(memory.api_key, None);
+            assert!(memory.shadow_followup);
+        }
+        let fixture = "memory-key-fixture";
+        let memory: super::AssociativeMemoryConfig =
+            toml::from_str(&format!("enabled=true\napi_key={fixture:?}")).unwrap();
+        assert!(memory.enabled && memory.shadow_followup);
+        assert_eq!(memory.api_key.as_deref(), Some(fixture));
+        assert!(!format!("{memory:?}").contains(fixture));
+        assert!(toml::from_str::<super::AssociativeMemoryConfig>("typo=true").is_err());
+    }
+
+    #[test]
+    fn associative_memory_url_requires_a_literal_loopback_ip_even_when_disabled() {
+        for url in [
+            "http://127.0.0.1:8091/v1",
+            "https://127.2.3.4/v1/",
+            "http://[::1]:8091/v1",
+            "HTTPS://[0:0:0:0:0:0:0:1]/v1",
+        ] {
+            let config: super::Config =
+                toml::from_str(&format!("[associative_memory]\nbase_url={url:?}")).unwrap();
+            assert_eq!(config.associative_memory.base_url, url);
+        }
+        for url in [
+            "127.0.0.1:8091/v1",
+            "ftp://127.0.0.1/v1",
+            "http:///127.0.0.1/v1",
+            "http://localhost/v1",
+            "http://local.example/v1",
+            "http://0.0.0.0/v1",
+            "http://192.168.1.1/v1",
+            "http://[::]/v1",
+            "http://[2001:db8::1]/v1",
+            "http://127.1/v1",
+            "http://0x7f000001/v1",
+            "http://%31%32%37.0.0.1/v1",
+            "http://127.0.0.1:99999/v1",
+            "http://user:pass@127.0.0.1/v1",
+            "http://@127.0.0.1/v1",
+            "http://127.0.0.1/v1?",
+            "http://127.0.0.1/v1#",
+        ] {
+            let err =
+                toml::from_str::<super::Config>(&format!("[associative_memory]\nbase_url={url:?}"))
+                    .unwrap_err();
+            assert!(
+                err.message().contains("literal loopback IP"),
+                "{url}: {err}"
+            );
+        }
+    }
+
     #[test]
     fn provider_tool_discovery_defaults_to_compatible_and_roundtrips_native() {
         for (setting, expected) in [("", "compatible"), ("tool_discovery='native'", "native")] {

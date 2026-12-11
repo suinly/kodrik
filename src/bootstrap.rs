@@ -511,6 +511,10 @@ pub(crate) async fn build_app_with_access(
     let mut agent_runner = AgentRunner::new(Arc::new(agent), Arc::new(sessions))
         .with_restart_limit(config.sessions.restart_limit)
         .with_group_decider(SystemOne::new(decision_llm.clone()));
+    if config.associative_memory.enabled && !isolated {
+        agent_runner =
+            agent_runner.with_associations(&config.associative_memory, background_llm.clone())?;
+    }
     if config.companion.learning_enabled {
         agent_runner = agent_runner.with_learning(Arc::new(
             LearningService::new(CompanionStore::new(data), background_llm)

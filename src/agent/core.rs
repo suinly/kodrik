@@ -893,6 +893,9 @@ impl Agent {
                     cp.save(session, RunPhase::NeedModel, None).await?;
                 }
                 let mut context = self.context.build(session);
+                if let Some(note) = super::associative_turn::note(session) {
+                    context.append_developer_note(note);
+                }
                 if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
                     context
                         .append_developer_note(include_str!("web_chat_reply.md").trim().to_owned());

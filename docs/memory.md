@@ -1,5 +1,22 @@
 # Persistent memory
 
+## Associative recall
+
+Enable **Associative memory** in web Settings or in `config.toml`:
+
+```toml
+[associative_memory]
+enabled = true
+base_url = "http://127.0.0.1:8091/v1"
+model = "qwen3-embedding-0.6b"
+shadow_followup = true
+# api_key = "…" # omit for an unauthenticated local llama-server
+```
+
+Kodrik uses an OpenAI-compatible `/embeddings` endpoint on a literal loopback address, without proxies or redirects. A local proxy must not forward those requests to a cloud backend if your goal is to keep embedding input local. Use the same model for indexing and queries. If you replace the underlying model, change its configured ID as well. If the endpoint is unavailable or slow, chat continues without recall.
+
+This separate, opt-in feature indexes short exchanges from private session history and may provide a few dated excerpts to the **configured chat model** before it replies. Local embeddings do not make a cloud chat model local. With `shadow_followup` enabled, a detail introduced in the answer can trigger another lookup and a tool-free evaluation using the configured background model. Only diagnostic outcomes are logged; no second message is sent. Disable the shadow pass independently if you do not want that extra model call.
+
 Each Telegram chat has its own memory. CLI/TUI share the configured owner's space. Paths below are relative to the current [space directory](storage.md#chat-spaces):
 
 - `memories/USER.md`: profile and preferences, up to 1375 Unicode characters.

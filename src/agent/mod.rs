@@ -1,4 +1,6 @@
 pub(crate) mod agent_profiles;
+pub(crate) mod associative_memory;
+mod associative_turn;
 pub(crate) mod command_audit;
 mod compact;
 pub(crate) mod companion;
