@@ -1,7 +1,7 @@
 use super::chat::{Input, error};
 use crate::agent::{
     FileAttachment, Image,
-    file::{MAX_FILE_BYTES, MAX_REQUEST_FILE_BYTES, file_type},
+    file::{MAX_FILE_BYTES, file_type},
 };
 use axum::{
     Json,
@@ -13,8 +13,9 @@ use std::path::Path;
 
 pub(super) const MESSAGE_BODY_LIMIT: usize = 1024 * 1024;
 const SEND_JSON_LIMIT: usize = MESSAGE_BODY_LIMIT + crate::agent::BrowserContext::MAX_BYTES;
-pub(super) const BODY_LIMIT: usize = MAX_REQUEST_FILE_BYTES + SEND_JSON_LIMIT + 64 * 1024;
-pub(super) const MAX_ATTACHMENTS: usize = 10;
+const MAX_UPLOAD_FILE_BYTES: usize = 250_000_000;
+pub(super) const BODY_LIMIT: usize = MAX_UPLOAD_FILE_BYTES + SEND_JSON_LIMIT + 128 * 1024;
+const MAX_ATTACHMENTS: usize = 25;
 
 pub(super) struct Upload {
     filename: String,
@@ -77,7 +78,7 @@ pub(super) async fn parse(request: Request) -> Result<(Input, Vec<Upload>), Resp
         {
             return Err(error(
                 StatusCode::BAD_REQUEST,
-                "Invalid fields or more than 10 attachments",
+                &format!("Invalid fields or more than {MAX_ATTACHMENTS} attachments"),
             ));
         }
         let limit = if is_file {
@@ -101,8 +102,10 @@ pub(super) async fn parse(request: Request) -> Result<(Input, Vec<Upload>), Resp
             .await
             .map_err(|e| error(e.status(), &e.to_string()))?
         {
-            total += chunk.len();
-            if bytes.len() + chunk.len() > limit || total > MAX_REQUEST_FILE_BYTES {
+            if is_file {
+                total += chunk.len();
+            }
+            if bytes.len() + chunk.len() > limit || total > MAX_UPLOAD_FILE_BYTES {
                 return Err(error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "Attachment or total upload is too large",

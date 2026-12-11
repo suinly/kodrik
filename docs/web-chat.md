@@ -466,10 +466,13 @@ return 429; a duplicate accepted request remains idempotent at these limits.
 Recovered work reserves capacity before HTTP admission; excess recovery jobs
 wait for a slot. Provider retry waits occupy their conversation's slot.
 JSON sends have a 2 MiB request-body limit, including any browser context.
-Multipart sends allow a text field up to 1 MiB, 10 attachments and 50 MB total upload.
+Multipart sends allow a text field up to 1 MiB and up to 25 attachments totaling
+250 MB per message, including any document attached from the browser tab.
+The OpenAI Responses API adapter separately limits documents in the conversation
+to 50 MB per model request; the upload limit does not raise that limit.
 Multipart sends have a 300-second request timeout; other requests retain the
 10-second timeout. Once admission starts, disconnecting does not cancel it.
-Documents are limited to 20 MB each, photos to 10 MiB. Supported files use the
+Documents are limited to 20 MB each, photos to 20 MiB. Supported files use the
 agent's existing allowlist: PDF, documents, presentations, spreadsheets, text and
 code. Photos support PNG, JPEG and WebP and are decoded for validation. Voice
 and replacing existing attachments during an edit are not supported. Web Chat

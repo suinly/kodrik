@@ -461,11 +461,15 @@ watch(snapshot, async () => {
   if (follow.value) scrollToLatest()
 }, { flush: 'post' })
 
+function exceedsAttachmentLimit(selected: File[]) {
+  return selected.length > 25 || selected.reduce((size, file) => size + file.size, 0) > 250_000_000
+}
+
 function selectFiles(selected: File[] | null | undefined) {
   if (editorLocked.value) return
   const next = selected ?? []
-  if (next.length > 10 || next.reduce((size, file) => size + file.size, 0) > 50_000_000) {
-    problem.value = t("Можно отправить до 10 вложений, суммарно до 50 MB.")
+  if (exceedsAttachmentLimit(next)) {
+    problem.value = t("Можно отправить до 25 вложений, суммарно до 250 MB.")
     return
   }
   for (const file of next) {
@@ -605,10 +609,10 @@ async function submit() {
       const browser_context=capture ? context as BrowserContext : null
       if(tabDocument) {
         selectedFiles.push(tabDocument)
+        if(exceedsAttachmentLimit(selectedFiles)) throw new Error(t('С учётом документа вкладки разрешено не более 25 вложений и 250 MB суммарно.'))
         keys=await fingerprints(selectedFiles)
         if(!mounted) return
       }
-      if(selectedFiles.length>10 || selectedFiles.reduce((sum,file)=>sum+file.size,0)>49_000_000) throw new Error(t('С учётом документа вкладки разрешено не более 10 вложений и 49 MB суммарно.'))
       pending = { id: crypto.randomUUID(), text, files: keys, browser_context }
     }
     sessionStorage.setItem(pendingKey.value, JSON.stringify(pending))
@@ -822,7 +826,7 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
         <ChatCommandApprovals v-if="snapshot?.command_approvals?.length" :approvals="snapshot.command_approvals" :deciding="decidingCommands" :problems="commandProblems" :disabled="editorLocked || savingCommandAudit"
           @decide="decideCommand" @refresh="reload()" />
         <UFileUpload v-if="attachmentsOpen || files.length" :model-value="files" multiple layout="list" :disabled="editorLocked" :dropzone="false"
-          :label="t('Добавить файлы и фото')" :description="t('До 10 вложений · фото до 20 MiB · файлы до 20 MB')"
+          :label="t('Добавить файлы и фото')" :description="t('До 25 вложений и 250 MB суммарно · фото до 20 MiB · файлы до 20 MB')"
           icon="i-lucide-paperclip" class="max-h-56 overflow-y-auto" @update:model-value="selectFiles" />
         <ChatSubagents v-if="snapshot?.subagents?.length" :agents="snapshot.subagents" :stopping="childStopping" :problems="childProblems" :disabled="editorLocked"
           :side-panel="canInspectChild" :selected="inspectedChild" @inspect="inspectChild" @stop="stopChild" @refresh="reload()" />

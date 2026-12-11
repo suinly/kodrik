@@ -1766,6 +1766,49 @@ async fn chat_attachments_roundtrip_deduplicate_and_download_privately() {
 }
 
 #[tokio::test]
+async fn chat_multipart_accepts_25_attachments_and_enforces_250_mb_file_budget() {
+    use axum::{
+        body::{Body, Bytes},
+        extract::DefaultBodyLimit,
+        http::Request,
+    };
+
+    let payload = Bytes::from(vec![b'x'; 1_000_000]);
+    for (extra_bytes, expected) in [(0, 200), (1, 413)] {
+        let fields = multipart("test", "request", "With a message", &[]);
+        let fields = fields.strip_suffix(b"--chat-test--\r\n").unwrap().to_vec();
+        let header = Bytes::from_static(b"--chat-test\r\nContent-Disposition: form-data; name=\"files\"; filename=\"notes.txt\"\r\n\r\n");
+        let parts = (0..25).flat_map(|i| {
+            let mut chunks = vec![header.clone()];
+            chunks.extend(std::iter::repeat_n(payload.clone(), 10));
+            if i == 24 && extra_bytes != 0 {
+                chunks.push(payload.slice(..extra_bytes));
+            }
+            chunks.push(Bytes::from_static(b"\r\n"));
+            chunks
+        });
+        let chunks: Vec<_> = std::iter::once(Bytes::from(fields))
+            .chain(parts)
+            .chain(std::iter::once(Bytes::from_static(b"--chat-test--\r\n")))
+            .collect();
+        let mut request = Request::builder()
+            .header("Content-Type", "multipart/form-data; boundary=chat-test")
+            .body(Body::from_stream(futures::stream::iter(
+                chunks.into_iter().map(Ok::<_, std::io::Error>),
+            )))
+            .unwrap();
+        DefaultBodyLimit::max(super::chat_upload::BODY_LIMIT).apply(&mut request);
+        match super::chat_upload::parse(request).await {
+            Ok((_, uploads)) => {
+                assert_eq!(expected, 200);
+                assert_eq!(uploads.len(), 25);
+            }
+            Err(response) => assert_eq!(response.status(), expected),
+        }
+    }
+}
+
+#[tokio::test]
 async fn chat_attachments_reject_invalid_input_without_saving_messages() {
     let f = Fixture::new().await;
     let id = f.create().await;
@@ -1773,7 +1816,7 @@ async fn chat_attachments_reject_invalid_input_without_saving_messages() {
         vec![("bad.png", &b"not an image"[..])],
         vec![("bad.exe", &b"executable"[..])],
         vec![("empty.txt", &b""[..])],
-        vec![("notes.txt", &b"hello"[..]); 11],
+        vec![("notes.txt", &b"hello"[..]); 26],
     ] {
         let response = f
             .request(reqwest::Method::POST, "send")

@@ -118,7 +118,7 @@ test('every bridge error and tab attachment quota has ru/en translations, includ
   const bridge=await readFile(new URL('../app/utils/browser-tab.ts',import.meta.url),'utf8');
   const conversation=await readFile(new URL('../app/components/ChatConversation.vue',import.meta.url),'utf8');
   const errors=[...bridge.matchAll(/new Error\('([^']+)'\)/g)].map(match=>match[1]);
-  errors.push('С учётом документа вкладки разрешено не более 10 вложений и 49 MB суммарно.');
+  errors.push('С учётом документа вкладки разрешено не более 25 вложений и 250 MB суммарно.');
   const {messageOf}=await import('../app/utils/api.ts');
   for(const text of errors) {
     assert.ok(Object.hasOwn(catalogs.en,text),text);
