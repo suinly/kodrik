@@ -21,6 +21,7 @@ pub struct App {
     pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
+    pub(super) cached_input_percent: Option<f64>,
     pub(super) wakeup_countdown: Option<String>,
     pub(super) background_jobs: usize,
     pub(super) job_updates: HashMap<uuid::Uuid, serde_json::Value>,

@@ -1,5 +1,11 @@
 use crate::{agent::session::TokenUsage, i18n::Language};
 
+pub(super) fn cached_input_percent(input: u64, cached: Option<u64>) -> Option<f64> {
+    cached
+        .filter(|cached| input > 0 && *cached <= input)
+        .map(|cached| cached as f64 / input as f64 * 100.0)
+}
+
 pub(super) fn report(
     language: Language,
     usage: Option<&TokenUsage>,

@@ -3114,6 +3114,10 @@ fn project_snapshot(
     app.context_compaction_threshold = run["context_compaction_threshold"].as_u64();
     let cost = &run["session_cost"];
     app.session_cost = cost["total_usd"].as_f64().zip(cost["partial"].as_bool());
+    let usage = &run["token_usage"];
+    app.cached_input_percent = usage["input_tokens"].as_u64().and_then(|input| {
+        super::stats::cached_input_percent(input, usage["cached_tokens"].as_u64())
+    });
     if app.remote_environment.is_none() {
         app.remote_environment = Some(String::new());
         app.remote_connection = Some("detached");

@@ -1491,19 +1491,24 @@ async fn refresh_session_cost(
     runner: &crate::agent::AgentRunner,
     session: &Session,
 ) -> bool {
-    let cost = if let Some(store) = runner.sqlite_store() {
-        match crate::billing::tracked_session_cost(&store, session).await {
-            Ok(cost) => Some((cost.total_usd, cost.partial)),
+    let (usage, cost) = if let Some(store) = runner.sqlite_store() {
+        match crate::billing::dialogue_usage_and_cost(&store, session).await {
+            Ok((usage, cost)) => (Some(usage), Some((cost.total_usd, cost.partial))),
             Err(error) => {
-                log::warn!("Could not refresh TUI session cost: {error:#}");
-                None
+                log::warn!("Could not refresh TUI session usage and cost: {error:#}");
+                (None, None)
             }
         }
     } else {
-        None
+        (Some(session.token_usage()), None)
     };
-    let changed = app.session_cost != cost || app.context_tokens != session.input_tokens;
+    let cached_input_percent = usage
+        .and_then(|usage| stats::cached_input_percent(usage.input_tokens, usage.cached_tokens));
+    let changed = app.session_cost != cost
+        || app.context_tokens != session.input_tokens
+        || app.cached_input_percent != cached_input_percent;
     app.session_cost = cost;
+    app.cached_input_percent = cached_input_percent;
     app.context_tokens = session.input_tokens;
     changed
 }
@@ -1814,6 +1819,7 @@ fn project_progress(
             app.tools_expanded = false;
             app.context_tokens = None;
             app.session_cost = None;
+            app.cached_input_percent = None;
             app.streaming_message = None;
             app.pending_tools.clear();
             app.live_tools.clear();

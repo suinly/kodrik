@@ -140,7 +140,7 @@ fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_with
     let run = view.run.as_mut().unwrap();
     run["context_tokens"] = json!(12_000);
     run["context_limit"] = json!(250_000);
-    run["session_cost"] = json!({"total_usd":0.023456,"partial":true,"calls":[]});
+    run["session_cost"] = json!({"total_usd":0.026456,"partial":true,"calls":[]});
     run["run_cost"] = json!({"total_usd":0.01,"partial":false});
     remote::project(&mut app, &view).unwrap();
     terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
@@ -150,11 +150,13 @@ fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_with
             .collect::<String>()
     };
     let row = footer(&terminal);
-    assert!(row.contains("≥$0.023456"), "{row}");
+    assert!(row.contains("≥$0.03"), "{row}");
+    assert!(row.contains("Cache 25%"), "{row}");
     assert!(row.contains("12K · 5%"), "{row}");
 
     view.run.as_mut().unwrap()["session_cost"] = serde_json::Value::Null;
     view.run.as_mut().unwrap()["context_limit"] = serde_json::Value::Null;
+    view.run.as_mut().unwrap()["token_usage"]["cached_tokens"] = serde_json::Value::Null;
     remote::project(&mut app, &view).unwrap();
     terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
     let row = footer(&terminal);

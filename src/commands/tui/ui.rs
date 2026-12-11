@@ -1010,18 +1010,7 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
 
 fn format_session_cost((usd, partial): (f64, bool)) -> String {
     let bound = if partial { "≥" } else { "" };
-    if usd > 0.0 && usd < 0.000001 {
-        return if partial { "≥$0.00" } else { "<$0.000001" }.into();
-    }
-    let value = format!("{usd:.6}");
-    let (whole, fraction) = value.split_once('.').unwrap_or((&value, "00"));
-    let significant = fraction.trim_end_matches('0');
-    let cents = if significant.len() < 2 {
-        &fraction[..2]
-    } else {
-        significant
-    };
-    format!("{bound}${whole}.{cents}")
+    format!("{bound}${usd:.2}")
 }
 
 fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
@@ -1078,6 +1067,8 @@ fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
             .filter(|name| !name.is_empty())
             .map(literal_text),
         app.session_cost.map(format_session_cost),
+        app.cached_input_percent
+            .map(|percent| format!("{} {percent:.0}%", language.pick("Cache", "Кэш"))),
     ]
     .into_iter()
     .flatten()
@@ -1906,7 +1897,7 @@ mod tests {
     }
 
     #[test]
-    fn local_footer_shows_session_cost_without_rounding_small_charges_to_zero() {
+    fn local_footer_rounds_session_cost_to_two_decimal_places() {
         let mut app = App {
             model: "provider/model".into(),
             context_tokens: Some(12_000),
@@ -1918,7 +1909,7 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains("provider/model · <$0.000001"), "{row}");
+        assert!(row.contains("provider/model · $0.00"), "{row}");
         assert!(!row.contains("12K"), "{row}");
     }
 

@@ -297,7 +297,7 @@ fn read_usage(
     };
 
     let recorded_chat_calls = if ledger {
-        // Mirrors tracked_session_cost for personal stores. The child columns were added in v19.
+        // Mirrors dialogue cost accounting for personal stores. The child columns were added in v19.
         let child_scope = has_ledger_column(db, "child_id")?;
         let child_count = if child_scope {
             "+ (SELECT COUNT(*) FROM model_calls WHERE child_id=s.id AND child_generation=json_extract(CAST(s.payload AS TEXT),'$.generation') AND kind='subagent' AND input_tokens IS NOT NULL)"
@@ -619,13 +619,6 @@ fn read_dialogue_cost(
 pub(crate) struct RunCost {
     total_usd: f64,
     partial: bool,
-}
-
-pub(crate) async fn tracked_session_cost(
-    store: &SqliteSessionStore,
-    session: &Session,
-) -> anyhow::Result<SessionCost> {
-    Ok(dialogue_usage_and_cost(store, session).await?.1)
 }
 
 pub(crate) async fn dialogue_token_usage(
