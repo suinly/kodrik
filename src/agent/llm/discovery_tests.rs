@@ -336,6 +336,7 @@ async fn positioned_developer_context_emits_multiple_notes_and_tail() {
     let context = LlmContext {
         instructions: "base".into(),
         messages: messages.into(),
+        cache_scope: None,
         turn_clocks: vec![
             (0, "receipt".into()),
             (0, "clock".into()),

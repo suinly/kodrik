@@ -107,8 +107,10 @@ Restart the process to apply the setting. Existing sessions remain readable;
 changing discovery mode changes the wire representation and causes a one-time
 prefix change. Compaction also replaces part of the prefix, and a tool whose
 definition is no longer in the compacted context may need to be discovered again.
-Stable prefixes allow provider caching but do not guarantee a particular hit
-rate: model selection, upstream routing and cache retention still matter.
+Conversation requests include an opaque `prompt_cache_key` that stays stable
+for the same conversation generation and model. This helps the provider route
+repeated requests to the same cache, but does not guarantee a particular hit
+rate: matching prefixes, upstream routing and cache retention still matter.
 
 ### Model profiles
 

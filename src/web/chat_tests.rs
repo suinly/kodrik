@@ -1054,6 +1054,7 @@ async fn fake_subagents_waits_for_running_child_not_first_completed_result() {
     let context = LlmContext {
         instructions: "".into(),
         messages: messages.into(),
+        cache_scope: None,
         turn_clocks: Vec::new(),
     };
     let (messages, _) = FakeLlm.generate(&context, &[], None).await.unwrap();
@@ -1070,6 +1071,7 @@ async fn fake_subagents_waits_for_running_child_not_first_completed_result() {
     let context = LlmContext {
         instructions: "".into(),
         messages: messages.into(),
+        cache_scope: None,
         turn_clocks: Vec::new(),
     };
     let (messages, _) = FakeLlm.generate(&context, &[], None).await.unwrap();

@@ -489,6 +489,18 @@ impl OpenAiLlm {
             .tools(api_tools)
             .build()?;
         request.max_output_tokens = self.max_output_tokens;
+        if let Some((id, generation)) = context.cache_scope {
+            use sha2::{Digest, Sha256};
+
+            // Route repeats consistently without exposing internal conversation identifiers.
+            let mut hash = Sha256::new();
+            hash.update(b"kodrik-prompt-cache-v1");
+            for value in [id, generation, self.model.as_str()] {
+                hash.update((value.len() as u64).to_be_bytes());
+                hash.update(value.as_bytes());
+            }
+            request.prompt_cache_key = Some(format!("{:x}", hash.finalize()));
+        }
         request.reasoning = self.reasoning_effort.clone().map(|effort| Reasoning {
             effort: Some(effort),
             ..Default::default()
@@ -797,6 +809,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prompt_cache_key_is_stable_for_a_conversation_and_model() {
+        use crate::agent::{ContextBuilder, session::Session};
+
+        let builder = ContextBuilder::new("base");
+        let mut keys = Vec::new();
+        for (id, generation, text, model) in [
+            ("dialogue-a", "generation-a", "first", "test"),
+            ("dialogue-a", "generation-a", "follow-up", "test"),
+            ("dialogue-b", "generation-a", "first", "test"),
+            ("dialogue-a", "generation-a", "first", "other-model"),
+            ("dialogue-a", "generation-b", "first", "test"),
+        ] {
+            let session: Session = serde_json::from_value(json!({
+                "id": id, "generation": generation, "messages": [{"User": {"content": text}}]
+            }))
+            .unwrap();
+            let (llm, finish, server) = streaming_server(Some(json!({
+                "type": "response.completed", "response": {"output": []}
+            })))
+            .await;
+            let llm = llm.with_model(model).unwrap();
+            let (progress, _events) = mpsc::channel(32);
+            finish.send(()).unwrap();
+            llm.generate(&builder.build(&session), &[], Some(&progress))
+                .await
+                .unwrap();
+            let request = server.await.unwrap();
+            let key = request["prompt_cache_key"]
+                .as_str()
+                .expect("conversation request must carry a prompt cache key");
+            assert!(!key.is_empty() && key.len() <= 64);
+            assert!(!key.contains(id) && !key.contains(generation));
+            keys.push(key.to_owned());
+        }
+        assert_eq!(keys[0], keys[1]);
+        for other in &keys[2..] {
+            assert_ne!(&keys[0], other);
+        }
+    }
+
+    #[tokio::test]
     async fn changing_audit_mode_only_changes_the_final_developer_message() {
         use crate::agent::{ContextBuilder, session::Session};
 
@@ -862,6 +915,7 @@ mod tests {
         let context = LlmContext {
             instructions: "test".into(),
             messages: (&[][..]).into(),
+            cache_scope: None,
             turn_clocks: Vec::new(),
         };
         let (tx, _rx) = mpsc::channel(8);
@@ -972,6 +1026,7 @@ mod tests {
         let context = LlmContext {
             instructions: "test".into(),
             messages: (&[] as &[Message]).into(),
+            cache_scope: None,
             turn_clocks: Vec::new(),
         };
         for result in [
@@ -1036,6 +1091,7 @@ mod tests {
             let context = LlmContext {
                 instructions: "rules".into(),
                 messages: (&[][..]).into(),
+                cache_scope: None,
                 turn_clocks: Vec::new(),
             };
             let (tx, _rx) = mpsc::channel(8);
@@ -1138,6 +1194,7 @@ mod tests {
                 &LlmContext {
                     instructions: "test".into(),
                     messages: (&[][..]).into(),
+                    cache_scope: None,
                     turn_clocks: Vec::new(),
                 },
                 &[],
@@ -1223,6 +1280,7 @@ mod tests {
                     &LlmContext {
                         instructions: "test".into(),
                         messages: messages.as_slice().into(),
+                        cache_scope: None,
                         turn_clocks: Vec::new(),
                     },
                     &[],
@@ -1271,6 +1329,7 @@ mod tests {
                 &LlmContext {
                     instructions: "test".into(),
                     messages: (&[][..]).into(),
+                    cache_scope: None,
                     turn_clocks: Vec::new(),
                 },
                 &[],
@@ -1361,6 +1420,7 @@ mod tests {
                 &LlmContext {
                     instructions: "test".into(),
                     messages: messages.as_slice().into(),
+                    cache_scope: None,
                     turn_clocks: Vec::new(),
                 },
                 &[],
@@ -1395,6 +1455,7 @@ mod tests {
             &LlmContext {
                 instructions: "test".into(),
                 messages: messages.as_slice().into(),
+                cache_scope: None,
                 turn_clocks: Vec::new(),
             },
             &[],
@@ -1436,6 +1497,7 @@ mod tests {
             &LlmContext {
                 instructions: "test".into(),
                 messages: messages.as_slice().into(),
+                cache_scope: None,
                 turn_clocks: Vec::new(),
             },
             &[],
@@ -1484,6 +1546,7 @@ mod tests {
                 &LlmContext {
                     instructions: "test".into(),
                     messages: (&[][..]).into(),
+                    cache_scope: None,
                     turn_clocks: Vec::new(),
                 },
                 &[],
@@ -1527,7 +1590,7 @@ mod tests {
             }))).await;
             let (tx, mut rx) = mpsc::channel(32);
             let request = tokio::spawn(async move {
-                llm.generate(&LlmContext { instructions: "test".into(), messages: (&[][..]).into(), turn_clocks: Vec::new() }, &[], Some(&tx)).await
+                llm.generate(&LlmContext { instructions: "test".into(), messages: (&[][..]).into(), cache_scope: None, turn_clocks: Vec::new() }, &[], Some(&tx)).await
             });
             for expected in ["При", "вет"] {
                 assert!(matches!(rx.recv().await, Some(AgentEvent::TextDelta(delta)) if delta == expected));
@@ -1557,7 +1620,7 @@ mod tests {
                 let (llm, finish, server) = streaming_server(terminal).await;
                 let (tx, _rx) = mpsc::channel(32);
                 finish.send(()).unwrap();
-                let error = llm.generate_once(&LlmContext { instructions: "test".into(), messages: (&[][..]).into(), turn_clocks: Vec::new() }, &[], Some(&tx)).await.unwrap_err();
+                let error = llm.generate_once(&LlmContext { instructions: "test".into(), messages: (&[][..]).into(), cache_scope: None, turn_clocks: Vec::new() }, &[], Some(&tx)).await.unwrap_err();
                 assert!(error.to_string().contains(expected), "{error:#}");
                 assert!(error.to_string().starts_with("Response stream"), "{error:#}");
                 server.await.unwrap();

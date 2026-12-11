@@ -311,6 +311,7 @@ impl Compactor {
             let mut request = LlmContext {
                 instructions: Cow::Borrowed(&instructions),
                 messages: input.into(),
+                cache_scope: None,
                 turn_clocks: Vec::new(),
             };
             let (response, usage) = loop {

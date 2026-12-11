@@ -440,6 +440,7 @@ Facts and interests require direct user evidence, not speculation. Procedures re
             let context = LlmContext {
                 instructions: Cow::Borrowed(&instructions),
                 messages: messages.as_slice().into(),
+                cache_scope: None,
                 turn_clocks: Vec::new(),
             };
             let (response, _) =

@@ -15,6 +15,7 @@ use crate::agent::{
 pub struct LlmContext<'a> {
     pub instructions: Cow<'a, str>,
     pub messages: Cow<'a, [Message]>,
+    pub(crate) cache_scope: Option<(&'a str, &'a str)>,
     // Positioned developer notes: clocks, remote receipts and request-local state.
     pub(crate) turn_clocks: Vec<(usize, String)>,
 }
@@ -164,6 +165,7 @@ impl ContextBuilder {
     }
 
     pub fn build<'a>(&'a self, session: &'a Session) -> LlmContext<'a> {
+        let cache_scope = Some((session.id().as_str(), session.generation()));
         if session.id().as_str().starts_with(super::subagents::PREFIX) {
             return LlmContext {
                 instructions: Cow::Owned(format!(
@@ -174,6 +176,7 @@ impl ContextBuilder {
                     session.skills_catalog().unwrap_or_default()
                 )),
                 messages: truncate_tool_outputs(session.context_messages()),
+                cache_scope,
                 turn_clocks: session.remote_context_messages(),
             };
         }
@@ -233,6 +236,7 @@ impl ContextBuilder {
                 "{prompt}{soul}{skills}{memory}{companion}{group}{webhook}\n\nUse the developer [Turn clock] attached to the latest user message as that turn's local time. Earlier clocks are historical; if the latest message has no clock, its time is unknown.\n{image_guidance}{group_guidance}",
             )),
             messages,
+            cache_scope,
             turn_clocks,
         }
     }
