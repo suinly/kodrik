@@ -2,7 +2,11 @@ use super::{
     CompactionCandidate, CompactionProgress, CompactionSnapshot, Compactor, ContextBuilder,
     Session, Tool, hash,
 };
-use crate::agent::{AgentEvent, run_state::Checkpoint, session::SqliteSessionStore};
+use crate::agent::{
+    AgentEvent,
+    run_state::{Checkpoint, RunRecord},
+    session::SqliteSessionStore,
+};
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -45,6 +49,33 @@ fn write(db: &Connection, job: &Job) -> anyhow::Result<()> {
     db.execute("INSERT INTO compaction_jobs VALUES(?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET id=excluded.id,run_id=excluded.run_id,status=excluded.status,payload=excluded.payload",params![job.snapshot.session.id().as_str(),job.id,job.run_id,job.status,serde_json::to_vec(job)?])?;
     Ok(())
 }
+fn read_owner(db: &Connection, job: &Job) -> anyhow::Result<RunRecord> {
+    let bytes: Vec<u8> =
+        db.query_row("SELECT payload FROM runs WHERE id=?1", [&job.run_id], |r| {
+            r.get(0)
+        })?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn matches_session(db: &Connection, job: &Job, run: &RunRecord) -> anyhow::Result<bool> {
+    let session = job.snapshot.session.id().as_str();
+    if run.session_id != session || run.conversation_id != job.conversation_id {
+        return Ok(false);
+    }
+    // Source-bound wakeups run under an internal conversation without selecting the source.
+    if run.wakeup_history_start.is_some() {
+        return Ok(true);
+    }
+    let active: Option<String> = db
+        .query_row(
+            "SELECT session_id FROM active_sessions WHERE conversation_id=?1",
+            [&job.conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(active.as_deref().unwrap_or(&job.conversation_id) == session)
+}
+
 pub(crate) fn view(db: &Connection, session: &str) -> anyhow::Result<Option<serde_json::Value>> {
     Ok(read(db,session)?.map(|mut job| {
         if !matches!(job.status.as_str(), "preparing" | "ready")
@@ -156,11 +187,7 @@ impl SqliteSessionStore {
                     [&job.run_id],
                     |r| r.get(0),
                 )?;
-                let run: Vec<u8> =
-                    tx.query_row("SELECT payload FROM runs WHERE id=?1", [&job.run_id], |r| {
-                        r.get(0)
-                    })?;
-                let run: crate::agent::run_state::RunRecord = serde_json::from_slice(&run)?;
+                let run = read_owner(&tx, &job)?;
                 ensure!(
                     !cancelled
                         && !matches!(
@@ -170,16 +197,8 @@ impl SqliteSessionStore {
                         ),
                     "Compaction owner was stopped"
                 );
-                let active: Option<String> = tx
-                    .query_row(
-                        "SELECT session_id FROM active_sessions WHERE conversation_id=?1",
-                        [&job.conversation_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
                 ensure!(
-                    active.as_deref().unwrap_or(&job.conversation_id)
-                        == job.snapshot.session.id().as_str(),
+                    matches_session(&tx, &job, &run)?,
                     "Compaction session selection changed"
                 );
                 let bytes: Vec<u8> = tx.query_row(
@@ -301,20 +320,13 @@ impl SqliteSessionStore {
                 |r| r.get(0),
             )?;
             let mut saved: Session = serde_json::from_slice(&bytes)?;
-            let active: Option<String> = tx
-                .query_row(
-                    "SELECT session_id FROM active_sessions WHERE conversation_id=?1",
-                    [&job.conversation_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
             let cancelled: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run_controls WHERE run_id=?1)",
                 [&job.run_id],
                 |r| r.get(0),
             )?;
             let applied = !cancelled
-                && active.as_deref().unwrap_or(&job.conversation_id) == session
+                && matches_session(&tx, &job, &read_owner(&tx, &job)?)?
                 && job
                     .candidate
                     .as_ref()
@@ -932,6 +944,66 @@ mod tests {
         assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
         assert!(session.compaction().is_none());
     }
+    #[tokio::test]
+    async fn compact_wakeup_in_inactive_source_without_switching_selection() {
+        let (_dir, store, session, mut previous) = seed().await;
+        previous
+            .save(&session, RunPhase::Completed, None)
+            .await
+            .unwrap();
+        let other = Session::new(SessionId::new("other"));
+        store.save(&other).await.unwrap();
+        store.select(session.id(), other.id()).await.unwrap();
+
+        let internal = SessionId::new("companion:wakeup:compaction-test");
+        use crate::{
+            agent::inbox::{BusyMode, SubmissionRequest},
+            gateway::{IncomingMessage, InterfaceId},
+        };
+        let submission = store
+            .submit_wakeup(
+                SubmissionRequest::new(
+                    &internal,
+                    IncomingMessage::new(InterfaceId("internal".into()), "wakeup", "review"),
+                    BusyMode::FollowUp,
+                ),
+                session.id().as_str().to_owned(),
+            )
+            .await
+            .unwrap();
+        let mut cp = Checkpoint::new(&store, &internal, &session);
+        cp.record.wakeup_history_start = Some(session.messages().len());
+        cp.record.submission_ids.push(submission.id);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+        let compactor = Compactor {
+            llm: Arc::new(Model {
+                calls: AtomicUsize::new(0),
+                fail: false,
+                usage: Some(1),
+            }),
+            threshold: 40000,
+        };
+        let mut job = job(&compactor, &session, &cp);
+        store.put_compaction(job.clone()).await.unwrap();
+        job.candidate = Some(
+            compactor
+                .generate(&job.snapshot, None, None, false)
+                .await
+                .unwrap(),
+        );
+        job.status = "ready".into();
+        store.put_compaction(job.clone()).await.unwrap();
+        let saved = store
+            .apply_compaction(session.id().as_str(), &job.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.id(), session.id());
+        assert!(saved.compaction().is_some());
+        assert_eq!(&store.active_id(session.id()).await.unwrap(), other.id());
+        assert_eq!(store.active_id(&internal).await.unwrap(), internal);
+    }
+
     #[tokio::test]
     async fn compact_stop_and_session_selection_fence_ready_candidate() {
         for cancel in [true, false] {
