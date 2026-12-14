@@ -6,6 +6,24 @@ use crate::agent::{
 };
 use serde_json::{Value, json};
 
+pub(super) fn attach_associative_recall(session: &Session, messages: &mut [Value]) {
+    if !super::chat::personal_session(session) {
+        return;
+    }
+    for row in messages.iter_mut().filter(|row| row["role"] == "user") {
+        let excerpts = row["id"]
+            .as_str()
+            .and_then(|id| id.rsplit_once(':'))
+            .filter(|(id, _)| *id == session.id().as_str())
+            .and_then(|(_, index)| index.parse().ok())
+            .and_then(|index| session.recall_note(index))
+            .and_then(crate::agent::recall_excerpts);
+        if let Some(excerpts) = excerpts {
+            row["associative_recall"] = json!(excerpts);
+        }
+    }
+}
+
 pub(super) fn history(session: &Session) -> Vec<Value> {
     let mut messages = history_range(session, 0, session.messages().len());
     for message in &mut messages {

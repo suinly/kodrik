@@ -555,6 +555,7 @@ export const en = {
   'Версия сообщения': 'Message version',
   'Следующая версия сообщения': 'Next message version',
   'Редактировать сообщение': 'Edit message',
+  'Ассоциативные воспоминания ({0})': 'Associative memories ({0})',
   'Шаги инструментов': 'Tool steps',
   'Вызовы инструментов ({0})': 'Tool calls ({0})',
   'С ошибками: {0}': 'Failed: {0}',

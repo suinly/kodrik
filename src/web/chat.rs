@@ -1,7 +1,7 @@
 use super::{
     Settings,
     auth::{AuthStore, Identity, request_token},
-    chat_stream::{SnapshotProjection, history},
+    chat_stream::{SnapshotProjection, attach_associative_recall, history},
     server::valid_origin,
 };
 use crate::agent::{
@@ -387,6 +387,9 @@ impl Chat {
             .is_some_and(|run| run.run.phase.terminal())
         {
             snapshot["messages"] = json!(history(&view.session));
+        }
+        if let Some(messages) = snapshot["messages"].as_array_mut() {
+            attach_associative_recall(&view.session, messages);
         }
         snapshot["read_revision"] = json!(crate::agent::session::activity::read_revision(
             &view.session
@@ -876,12 +879,14 @@ async fn read(
     let root = chat.root_id(&id).await.map_err(internal)?;
     let title_pending = chat.title_jobs.lock().await.contains(&root);
     let (title, title_default) = chat.display_title(session).await.map_err(internal)?;
+    let mut messages = history(session);
+    attach_associative_recall(session, &mut messages);
     Ok(Json(
         json!({"id":id, "root_id":root, "title_pending":title_pending,
         "title":title, "title_default":title_default,"webhook":webhook_source(session),
         "subagent":id.starts_with(crate::agent::subagents::PREFIX),
         "updated_at":session.last_message_at(),
-        "messages":history(session), "busy":view.busy, "blocked_reason":view.blocked_reason}),
+        "messages":messages, "busy":view.busy, "blocked_reason":view.blocked_reason}),
     ))
 }
 

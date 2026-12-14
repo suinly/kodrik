@@ -117,6 +117,12 @@ function beginEdit() {
             </template>
           </template>
         </template>
+        <details v-if="message.role==='user' && !editing && message.associative_recall?.length" :key="message.id" class="min-w-0 text-sm text-muted">
+          <summary class="cursor-pointer">{{ t('Ассоциативные воспоминания ({0})', message.associative_recall.length) }}</summary>
+          <ul class="mt-2 space-y-2">
+            <li v-for="(clip,index) in message.associative_recall" :key="index" class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ clip }}</li>
+          </ul>
+        </details>
         <p v-if="status" class="text-xs text-muted">{{ status }}</p>
         <div v-if="editing" class="space-y-3 min-w-64">
           <UTextarea v-model="text" :aria-label="t('Редактирование сообщения')" autoresize :rows="3" :maxrows="12" :disabled="saving" class="w-full" autofocus />

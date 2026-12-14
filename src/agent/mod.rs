@@ -26,6 +26,7 @@ pub(crate) mod telegram_group;
 pub mod tools;
 mod wakeup_replies;
 
+pub(crate) use associative_turn::recall_excerpts;
 pub use compact::CompactionProgress;
 pub use context::{ContextBuilder, LlmContext};
 pub(crate) use core::session_change_notice;
