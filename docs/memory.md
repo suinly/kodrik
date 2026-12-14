@@ -19,6 +19,10 @@ This separate, opt-in feature indexes short exchanges from private session histo
 
 Excerpts sent to the chat model are saved with the receiving conversation. In Web Chat, expand **Associative memories** under the user message that triggered recall to see those excerpts. The block is closed by default and appears only when excerpts were saved. Later model requests include them at the same point in the history, immediately after that user message. They are no longer sent once that message is compacted out of the model context.
 
+The lookup starts with the latest user message and adds short excerpts from up to two recent exchanges in the same conversation. It does not include compacted history, tool output, attachments, webhook or wakeup exchanges, or previously retrieved memories. It uses one embedding request and the same time budget as before; no index rebuild is needed.
+
+New excerpts include a `Source` line with the original session ID, its generation and the zero-based user-message index. The line appears in Web Chat and in the model's context. Kodrik can pass those fields to `context_read` to read the original message or nearby messages within the same conversation space. Previously saved excerpts are not rewritten.
+
 Each Telegram chat has its own memory. CLI/TUI share the configured owner's space. Paths below are relative to the current [space directory](storage.md#chat-spaces):
 
 - `memories/USER.md`: profile and preferences, up to 1375 Unicode characters.

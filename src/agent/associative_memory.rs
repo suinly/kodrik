@@ -46,6 +46,9 @@ pub(crate) struct AssociativeMemory {
 pub(crate) struct RecallHit {
     key: [u8; 32],
     date: chrono::NaiveDate,
+    session_id: String,
+    generation: String,
+    message_index: usize,
     user: String,
     assistant: String,
 }
@@ -53,8 +56,15 @@ pub(crate) struct RecallHit {
 impl RecallHit {
     pub(crate) fn snippet(&self) -> String {
         format!(
-            "{}\nUser: {}\nAssistant: {}",
-            self.date, self.user, self.assistant
+            "{}\nSource: {}\nUser: {}\nAssistant: {}",
+            self.date,
+            serde_json::json!({
+                "session_id": self.session_id,
+                "generation": self.generation,
+                "message_index": self.message_index,
+            }),
+            self.user,
+            self.assistant,
         )
     }
 }
@@ -163,6 +173,27 @@ impl AssociativeMemory {
         query: &str,
         excluded: &[RecallHit],
     ) -> Vec<RecallHit> {
+        self.lookup(store, session, query, excluded, true).await
+    }
+
+    pub(super) async fn recall_cue(
+        &self,
+        store: &SqliteSessionStore,
+        session: &Session,
+        cue: &str,
+        excluded: &[RecallHit],
+    ) -> Vec<RecallHit> {
+        self.lookup(store, session, cue, excluded, false).await
+    }
+
+    async fn lookup(
+        &self,
+        store: &SqliteSessionStore,
+        session: &Session,
+        query: &str,
+        excluded: &[RecallHit],
+        with_context: bool,
+    ) -> Vec<RecallHit> {
         let query = query.trim();
         if !self.enabled
             || !personal_store(store)
@@ -189,7 +220,13 @@ impl AssociativeMemory {
         if !has_candidates {
             return Vec::new();
         }
-        let Ok(mut vectors) = self.embed(&[clip(query, MAX_INPUT_BYTES).to_owned()]).await else {
+        let query = clip(query, MAX_INPUT_BYTES);
+        let input = if with_context {
+            turn_query(session, query)
+        } else {
+            query.to_owned()
+        };
+        let Ok(mut vectors) = self.embed(&[input]).await else {
             return Vec::new();
         };
         let Some(vector) = vectors.pop() else {
@@ -342,6 +379,50 @@ fn clip(text: &str, max_bytes: usize) -> &str {
     &text[..text.floor_char_boundary(max_bytes.min(text.len()))]
 }
 
+fn turn_query(session: &Session, query: &str) -> String {
+    let through = session.compaction().map_or(0, |(through, _)| through);
+    let mut reply = None;
+    let mut recent = Vec::new();
+    for (offset, message) in session.messages()[through..].iter().enumerate().rev() {
+        match message {
+            Message::Assistant(message) if !message.content.trim().is_empty() => {
+                reply.get_or_insert(message.content.trim());
+            }
+            Message::User(user) => {
+                let answer = reply.take();
+                let text = user.content.trim();
+                if user.is_wakeup_event()
+                    || session.is_webhook_message(through + offset)
+                    || text.starts_with("[Session handoff ")
+                    || text.starts_with(super::tools::ask_user::ASYNC_ANSWER_PREFIX)
+                    || text.is_empty()
+                {
+                    continue;
+                }
+                recent.push((text, answer));
+                if recent.len() == 2 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    const CONTEXT_HEADER: &str = "\nRecent conversation (newest first):";
+    if recent.is_empty() || query.len() + CONTEXT_HEADER.len() + 16 >= MAX_INPUT_BYTES {
+        return query.to_owned();
+    }
+    let mut result = format!("User: {query}{CONTEXT_HEADER}");
+    for (text, reply) in recent {
+        result.push_str("\nUser: ");
+        result.push_str(clip(text, 450));
+        if let Some(reply) = reply {
+            result.push_str("\nAssistant: ");
+            result.push_str(clip(reply, 450));
+        }
+    }
+    clip(&result, MAX_INPUT_BYTES).to_owned()
+}
+
 fn personal_store(store: &SqliteSessionStore) -> bool {
     // Independently fence known per-group and guest stores, even when their history
     // contains UUID session IDs. Ordinary owner stores are not identified by a name.
@@ -406,6 +487,7 @@ struct SourceRun {
 
 struct Turn {
     generation: String,
+    message_index: usize,
     prefix: [u8; 32],
     key: [u8; 32],
     finished_at: DateTime<Utc>,
@@ -418,10 +500,13 @@ impl Turn {
         format!("User: {}\nAssistant: {}", self.user, self.assistant)
     }
 
-    fn hit(self) -> RecallHit {
+    fn hit(self, session_id: String) -> RecallHit {
         RecallHit {
             key: self.key,
             date: self.finished_at.date_naive(),
+            session_id,
+            generation: self.generation,
+            message_index: self.message_index,
             user: clip(&self.user, 480).to_owned(),
             assistant: clip(&self.assistant, 800).to_owned(),
         }
@@ -536,6 +621,7 @@ fn extract_turn(session: &Session, run: &SourceRun) -> Option<Turn> {
     key.update(assistant.as_bytes());
     Some(Turn {
         generation: session.generation().to_owned(),
+        message_index: start,
         prefix: hash.finalize().into(),
         key: key.finalize().into(),
         finished_at,
@@ -669,7 +755,7 @@ fn ranked_hits(
             && turn.finished_at.timestamp_micros() == finished
             && seen.insert(turn.key)
         {
-            hits.push(turn.hit());
+            hits.push(turn.hit(session));
             if hits.len() == HIT_LIMIT {
                 break;
             }
@@ -779,6 +865,145 @@ mod tests {
             .await
             .unwrap();
         session
+    }
+
+    #[tokio::test]
+    async fn contextual_recall_resolves_a_short_followup_without_using_webhook_payloads() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route(
+                    "/v1/embeddings",
+                    post(|Json(body): Json<Value>| async move {
+                        let inputs = body["input"].as_array().unwrap();
+                        let query = inputs[0].as_str().unwrap();
+                        let vector = if inputs.len() == 1
+                            && query.starts_with("User: When does it leave?")
+                            && query.contains("User: Let's talk about the evening ferry.")
+                            && query.contains("Assistant: Yes, the evening ferry.")
+                            && !query.contains("unrelated webhook")
+                        {
+                            [1.0, 0.0]
+                        } else {
+                            [0.0, 1.0]
+                        };
+                        Json(json!({"data":[{"index":0,"embedding":vector}]}))
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteSessionStore::open(root.path().to_path_buf()).unwrap();
+        let source = save_turn(&store, "past", "cli:past", true).await;
+        let memory = AssociativeMemory::new(&AssociativeMemoryConfig {
+            base_url,
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let namespace = memory.namespace.clone();
+        store
+            .with_connection(move |db| {
+                init(db)?;
+                let batch = next_batch(db, &namespace, i64::MAX)?;
+                finish_batch(db, &namespace, batch, vec![vec![1.0, 0.0]])
+            })
+            .await
+            .unwrap();
+
+        let mut current = Session::new(SessionId::new("current"));
+        for (text, reply, webhook) in [
+            ("unrelated webhook payload", "unrelated webhook reply", true),
+            (
+                "Let's talk about the evening ferry.",
+                "Yes, the evening ferry.",
+                false,
+            ),
+        ] {
+            if webhook {
+                current.record_webhook_message(json!({}));
+            }
+            current.push(Message::User(UserMessage {
+                content: text.into(),
+                browser_client_id: None,
+                browser_context: None,
+                images: vec![],
+                files: vec![],
+            }));
+            current.push(Message::Assistant(AssistantMessage {
+                content: reply.into(),
+            }));
+        }
+        let hits = memory
+            .recall(&store, &current, "When does it leave?", &[])
+            .await;
+        server.abort();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet().contains("Leaves at seven."));
+
+        use crate::agent::{
+            ContextBuilder, associative_turn,
+            tools::{ContextReadTool, Tool},
+        };
+        let recall = associative_turn::Recall::new(&current, "When does it leave?", &hits);
+        let input = |text: &str| {
+            Message::User(UserMessage {
+                content: text.into(),
+                browser_client_id: None,
+                browser_context: None,
+                images: vec![],
+                files: vec![],
+            })
+        };
+        current.push(input("When does it leave?"));
+        let note = associative_turn::CURRENT
+            .scope(recall, async { associative_turn::note(&current).unwrap() })
+            .await;
+        current.record_recall_note(note.clone());
+        let excerpts = associative_turn::recall_excerpts(&note).unwrap();
+        let reference: Value = serde_json::from_str(
+            excerpts[0]
+                .lines()
+                .find_map(|line| line.strip_prefix("Source: "))
+                .expect("missing recall source"),
+        )
+        .unwrap();
+        assert_eq!(
+            reference,
+            json!({"session_id":"past", "generation":source.generation(), "message_index":0})
+        );
+        let original = ContextReadTool::new(root.path())
+            .execute(reference)
+            .await
+            .unwrap();
+        assert_eq!(original.output["text"], "the evening ferry");
+
+        let builder = ContextBuilder::new("base");
+        let first = builder.build(&current);
+        let messages = serde_json::to_value(&first.messages).unwrap();
+        let instructions = first.instructions.into_owned();
+        let notes = first.turn_clocks;
+        assert!(notes.contains(&(5, note)));
+        current.push(Message::Assistant(AssistantMessage {
+            content: "Seven.".into(),
+        }));
+        current.push(input("Thanks!"));
+        store.save(&current).await.unwrap();
+        let restored = store.load(current.id()).await.unwrap().unwrap();
+        let later = builder.build(&restored);
+        assert_eq!(later.instructions, instructions);
+        assert_eq!(
+            serde_json::to_value(&later.messages[..5]).unwrap(),
+            messages
+        );
+        assert_eq!(later.turn_clocks[..notes.len()], notes);
     }
 
     #[tokio::test]

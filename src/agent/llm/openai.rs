@@ -765,14 +765,16 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn responses_request_keeps_previous_turn_clock_in_the_input_prefix() {
+    async fn responses_request_keeps_previous_turn_clock_and_recall_in_the_input_prefix() {
         use crate::agent::{ContextBuilder, session::Session};
 
         let builder = ContextBuilder::new("base");
+        let recall = "2026-12-01\nSource: {\"session_id\":\"past\",\"generation\":\"g1\",\"message_index\":0}\nUser: An old question\nAssistant: An old answer";
         let mut saved = json!({
             "id": "clock",
             "messages": [{"User": {"content": "first"}}],
-            "message_times": ["2026-11-27T10:00:00Z"]
+            "message_times": ["2026-11-27T10:00:00Z"],
+            "recall_notes": {"0": recall}
         });
         let mut requests = Vec::new();
         for _ in 0..2 {
@@ -797,10 +799,16 @@ mod tests {
         let first = requests[0]["input"].as_array().unwrap();
         let second = requests[1]["input"].as_array().unwrap();
         assert_eq!(requests[0]["instructions"], requests[1]["instructions"]);
-        assert_eq!(first.len(), 2);
-        assert_eq!(first, &second[..2]);
-        assert_eq!(second.len(), 5);
-        for (index, clock, text) in [(0, "10:00:00", "first"), (3, "11:00:00", "next")] {
+        assert_eq!(
+            requests[0]["prompt_cache_key"],
+            requests[1]["prompt_cache_key"]
+        );
+        assert_eq!(first.len(), 3);
+        assert_eq!(first, &second[..3]);
+        assert_eq!(second.len(), 6);
+        assert_eq!(second[2]["role"], "developer");
+        assert_eq!(second[2]["content"], recall);
+        for (index, clock, text) in [(0, "10:00:00", "first"), (4, "11:00:00", "next")] {
             assert_eq!(second[index]["role"], "developer");
             assert!(second[index]["content"].as_str().unwrap().contains(clock));
             assert_eq!(second[index + 1]["role"], "user");

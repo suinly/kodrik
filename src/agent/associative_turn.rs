@@ -120,7 +120,7 @@ impl AssociativeTurns {
         tokio::spawn(async move {
             let _slot = slot;
             let result = tokio::time::timeout(Duration::from_secs(8), async {
-                let hits = index.recall(&store, &session, &cue, &recalled).await;
+                let hits = index.recall_cue(&store, &session, &cue, &recalled).await;
                 if hits.is_empty() { return Ok::<_, anyhow::Error>(None); }
                 let excerpts: Vec<_> = hits.iter().map(RecallHit::snippet).collect();
                 let messages = [Message::User(UserMessage {

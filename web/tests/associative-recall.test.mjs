@@ -4,7 +4,8 @@ import {expect} from '@playwright/test';
 import {componentPage} from './devices.test.mjs';
 
 test('user chat shows associative recall as a closed, keyboard-accessible plain text disclosure',async t=>{
-  const clips=['  **Remember this**\n\t<b>Not HTML</b>  ','Another memory'];
+  const source='Source: {"generation":"g1","message_index":0,"session_id":"12345678-1234-4234-8234-123456789abc"}';
+  const clips=[`2026-12-01\n${source}\nUser: An old question\nAssistant: <b>Not HTML</b>`,'  **Another memory**\n\tLegacy excerpt  '];
   const user={id:'web:source:1',role:'user',parts:[{type:'text',text:'My message'}]};
   const message={...user,associative_recall:clips};
   const {page,browser,mount}=await componentPage('ChatItem',{message,editable:true},'en');
@@ -26,8 +27,11 @@ test('user chat shows associative recall as a closed, keyboard-accessible plain 
   await expect(summary).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(firstClip).toBeVisible();
-  await expect(details.getByText(clips[1],{exact:true})).toBeVisible();
+  await expect(firstClip).toContainText(source);
+  const legacyClip=details.getByText(clips[1],{exact:true});
+  await expect(legacyClip).toBeVisible();
   assert.equal(await firstClip.textContent(),clips[0]);
+  assert.equal(await legacyClip.textContent(),clips[1]);
   await expect(details.locator('b, strong, [data-search-text]')).toHaveCount(0);
 
   await page.getByRole('button',{name:'Edit message',exact:true}).click();
