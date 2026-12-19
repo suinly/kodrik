@@ -556,13 +556,13 @@ impl Agent {
         session: &mut Session,
         input: Option<UserMessage>,
         progress: Option<&mpsc::Sender<AgentEvent>>,
-        mut incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
+        incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
         source_wakeup: bool,
         mut checkpoint: Option<&mut Checkpoint>,
     ) -> anyhow::Result<AssistantMessage> {
         // Dropping this sender also stops children when the parent future is cancelled.
         let (_children, child_lifetime) = tokio::sync::watch::channel(false);
-        let mut audit_context = crate::audit::Context::current_or(session.id().as_str(), "message");
+        let audit_context = crate::audit::Context::current_or(session.id().as_str(), "message");
         let input_browser_client = input
             .as_ref()
             .and_then(|input| input.browser_client_id.clone());
@@ -585,586 +585,635 @@ impl Agent {
         if checkpoint.is_none() {
             browser_client_id = input_browser_client;
         }
-        let mut requests = 0;
-        let mut turn_model = checkpoint.as_ref().and_then(|cp| cp.record.turn_model);
-        let mut overflow_retry_used = checkpoint
+        let requests = 0;
+        let turn_model = checkpoint.as_ref().and_then(|cp| cp.record.turn_model);
+        let overflow_retry_used = checkpoint
             .as_ref()
             .is_some_and(|cp| cp.record.overflow_retry_used);
-        let mut overflow_compaction_from = checkpoint
+        let overflow_compaction_from = checkpoint
             .as_ref()
             .and_then(|cp| cp.record.overflow_compaction_from);
 
-        loop {
-            if let Some(cp) = checkpoint.as_deref_mut()
-                && cp.record.pending_handoff.is_some()
-                && cp.record.pending_calls.is_empty()
-            {
-                let previous_user_messages = session
-                    .messages()
-                    .iter()
-                    .filter_map(Message::visible_user)
-                    .count();
-                let creating = cp
-                    .record
-                    .pending_handoff
-                    .as_ref()
-                    .is_some_and(|request| request.create_new);
-                if let Some(target) = cp.apply_handoff(session, &self.context).await? {
-                    *session = target;
-                    turn_model = None;
-                    cp.record.turn_model = None;
-                    overflow_retry_used = false;
-                    overflow_compaction_from = None;
-                    audit_context = crate::audit::Context::new(session.id().as_str(), "message")
-                        .with_run_id(&cp.record.id);
-                    if let Some(tx) = progress {
-                        let _ = tx.try_send(AgentEvent::SessionChanged {
-                            session_id: session.id().clone(),
-                            previous_user_messages,
-                            title: if creating {
-                                None
-                            } else {
-                                Some(cp.store.session_title(session).await)
-                            },
-                        });
-                    }
-                }
-            }
-            if let Some(cp) = checkpoint.as_deref_mut()
-                && let Some(expected) = cp.record.handoff_environment.clone()
-            {
-                let service = crate::remote::tools::CURRENT_ENVIRONMENTS
-                    .try_with(Clone::clone)
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| crate::remote::tools::EnvironmentUnavailable {
-                        key: expected.1.clone(),
-                        reason: "Handoff device service unavailable".into(),
-                    })?;
-                // Legacy checkpoints may already require a device in the target session.
-                service
-                    .wait_handoff_environment(session.id(), expected)
-                    .await?;
-            }
-            let mut input_consumed = false;
-            if let Some(cp) = checkpoint.as_deref_mut()
-                && cp.record.pending_calls.is_empty()
-            {
-                for record in cp.store.steering(&cp.record).await? {
-                    let message = record.request.message;
-                    cp.record.web_chat = message.is_web_chat();
-                    let mut input = UserMessage {
-                        browser_client_id: message.browser_client_id,
-                        browser_context: message.browser_context,
-                        content: message.text,
-                        files: message.files,
-                        images: message.images,
-                    };
-                    self.prepare_input(session, &mut input).await?;
-                    browser_client_id = input.browser_client_id.clone();
-                    cp.record.handoff_inputs.push(input.clone());
-                    session.push(Message::User(input));
-                    cp.record.submission_ids.push(record.id);
-                    input_consumed = true;
-                }
-            }
-            if let Some(incoming) = incoming.as_mut() {
-                while let Ok(mut input) = incoming.try_recv() {
-                    browser_client_id = input.browser_client_id.clone();
-                    if let Some(sandbox) = &self.sandbox {
-                        sandbox.prepare_input(&mut input).await?;
-                    }
-                    if let Some(cp) = checkpoint.as_deref_mut() {
-                        cp.record.handoff_inputs.push(input.clone());
-                    }
-                    session.push(Message::User(input));
-                    input_consumed = true;
-                }
-            }
-            if input_consumed {
-                turn_model = None;
-                if let Some(cp) = checkpoint.as_deref_mut() {
-                    cp.record.turn_model = None;
-                    // Progress consumers can now reconcile the consumed queue with the
-                    // saved user messages, including their attachments.
-                    cp.save(session, RunPhase::NeedModel, None).await?;
-                }
-                if let Some(tx) = progress {
-                    let _ = tx.send(AgentEvent::InputConsumed).await;
-                }
-            }
-            let fixed_model = session
-                .model_override()
-                .filter(|model| *model != "auto")
-                .map(str::to_owned);
-            let allow_model_selection = checkpoint
+        agent_core::run(&mut ClassicRun {
+            agent: self,
+            session,
+            progress,
+            incoming,
+            source_wakeup,
+            checkpoint,
+            child_lifetime,
+            audit_context,
+            browser_client_id,
+            requests,
+            turn_model,
+            overflow_retry_used,
+            overflow_compaction_from,
+        })
+        .await
+    }
+}
+
+struct ClassicRun<'a> {
+    agent: &'a Agent,
+    session: &'a mut Session,
+    progress: Option<&'a mpsc::Sender<AgentEvent>>,
+    incoming: Option<&'a mut mpsc::UnboundedReceiver<UserMessage>>,
+    source_wakeup: bool,
+    checkpoint: Option<&'a mut Checkpoint>,
+    child_lifetime: tokio::sync::watch::Receiver<bool>,
+    audit_context: crate::audit::Context,
+    browser_client_id: Option<String>,
+    requests: usize,
+    turn_model: Option<ModelTier>,
+    overflow_retry_used: bool,
+    overflow_compaction_from: Option<usize>,
+}
+
+struct ToolContext {
+    registry: ToolRegistry,
+    advertised: Vec<String>,
+    environment: Option<crate::remote::tools::EnvironmentScope>,
+    verdicts: HashMap<String, String>,
+    fixed_model: Option<String>,
+    allow_model_selection: bool,
+    audit_charge: Option<Charge>,
+    spawn_charge: Option<Charge>,
+}
+
+impl agent_core::Host for ClassicRun<'_> {
+    type Answer = AssistantMessage;
+    type Call = super::message::ToolCall;
+    type Context = ToolContext;
+
+    async fn generate(&mut self) -> anyhow::Result<agent_core::Turn<Self>> {
+        use agent_core::Turn;
+        let agent = self.agent;
+        let session = &mut *self.session;
+        let progress = self.progress;
+        let incoming = &mut self.incoming;
+        let checkpoint = &mut self.checkpoint;
+        if let Some(cp) = checkpoint.as_deref_mut()
+            && cp.record.pending_handoff.is_some()
+            && cp.record.pending_calls.is_empty()
+        {
+            let previous_user_messages = session
+                .messages()
+                .iter()
+                .filter_map(Message::visible_user)
+                .count();
+            let creating = cp
+                .record
+                .pending_handoff
                 .as_ref()
-                .is_none_or(|cp| cp.record.model_limit.is_none());
-            let charge_for = |kind| {
-                checkpoint
-                    .as_ref()
-                    .map(|cp| Charge::new(&cp.store, session, Some(&cp.record.id), kind))
-            };
-            let chat_charge = charge_for("chat");
-            let audit_charge = charge_for("tool_audit");
-            let spawn_charge = charge_for("subagent");
-            let environment = if session.id().as_str().starts_with("companion:")
-                && !session.id().as_str().starts_with(super::subagents::PREFIX)
-            {
-                None
-            } else if !self.isolated()
-                && let Some(scope) = crate::remote::tools::CURRENT_SCOPE
-                    .try_with(Clone::clone)
-                    .ok()
-                    .flatten()
-            {
-                Some(scope)
-            } else if let Some(service) = crate::remote::tools::CURRENT_ENVIRONMENTS
+                .is_some_and(|request| request.create_new);
+            if let Some(target) = cp.apply_handoff(session, &agent.context).await? {
+                *session = target;
+                self.turn_model = None;
+                cp.record.turn_model = None;
+                self.overflow_retry_used = false;
+                self.overflow_compaction_from = None;
+                self.audit_context = crate::audit::Context::new(session.id().as_str(), "message")
+                    .with_run_id(&cp.record.id);
+                if let Some(tx) = progress {
+                    let _ = tx.try_send(AgentEvent::SessionChanged {
+                        session_id: session.id().clone(),
+                        previous_user_messages,
+                        title: if creating {
+                            None
+                        } else {
+                            Some(cp.store.session_title(session).await)
+                        },
+                    });
+                }
+            }
+        }
+        if let Some(cp) = checkpoint.as_deref_mut()
+            && let Some(expected) = cp.record.handoff_environment.clone()
+        {
+            let service = crate::remote::tools::CURRENT_ENVIRONMENTS
                 .try_with(Clone::clone)
                 .ok()
                 .flatten()
-            {
-                if let Some(cp) = checkpoint.as_deref_mut()
-                    && cp.store.is_draft(session.id().as_str()).await?
-                {
-                    // The first input must exist before its local tool provenance and approvals.
-                    cp.save(session, RunPhase::NeedModel, None).await?;
-                }
-                service.step_scope(session.id()).await?
-            } else {
-                None
-            };
-            let registry = match &environment {
-                Some(scope) => scope.tools(&self.tools)?,
-                None => self.tools.clone(),
-            };
-            if let Some(expected) = checkpoint
-                .as_ref()
-                .and_then(|cp| cp.record.question_environment.as_ref())
-                && environment.as_ref().map(|scope| scope.key()) != Some(expected)
-            {
-                return Err(crate::remote::tools::EnvironmentUnavailable {
-                    key: expected.clone(),
-                    reason: "The device lease used before the question is no longer active".into(),
-                }
-                .into());
-            }
-            let registry =
-                if let Some(allow) = session.child_policy.as_ref().and_then(|p| p.tools.as_ref()) {
-                    registry.child_allowed(allow)
-                } else {
-                    registry
+                .ok_or_else(|| crate::remote::tools::EnvironmentUnavailable {
+                    key: expected.1.clone(),
+                    reason: "Handoff device service unavailable".into(),
+                })?;
+            // Legacy checkpoints may already require a device in the target session.
+            service
+                .wait_handoff_environment(session.id(), expected)
+                .await?;
+        }
+        let mut input_consumed = false;
+        if let Some(cp) = checkpoint.as_deref_mut()
+            && cp.record.pending_calls.is_empty()
+        {
+            for record in cp.store.steering(&cp.record).await? {
+                let message = record.request.message;
+                cp.record.web_chat = message.is_web_chat();
+                let mut input = UserMessage {
+                    browser_client_id: message.browser_client_id,
+                    browser_context: message.browser_context,
+                    content: message.text,
+                    files: message.files,
+                    images: message.images,
                 };
-            let named_skills = !self.isolated()
-                && !session.id().as_str().starts_with(super::subagents::PREFIX)
-                && (session
-                    .host_skill_paths()
-                    .is_some_and(|paths| !paths.is_empty())
-                    || environment.as_ref().is_some_and(|scope| scope.has_skills()));
-            let registry = if named_skills {
-                registry.register(Arc::new(super::skills::read::ReadSkill(
-                    session.host_skill_paths().cloned().unwrap_or_default(),
-                )))
-            } else {
-                registry
-            };
-            let registry = if browser_client_id.is_some() && !self.isolated() {
-                registry
-            } else {
-                registry.without(super::tools::browser_context::BROWSER_TOOLS)
-            };
-            let registry = if checkpoint
-                .as_ref()
-                .is_some_and(|cp| super::session::handoff::allowed(&cp.record, session))
-            {
-                registry
-            } else {
-                registry.without(&["switch_session"])
-            };
-            let registry = if !source_wakeup
-                && session.webhook_instruction.is_none()
-                && checkpoint
-                    .as_ref()
-                    .is_some_and(|cp| cp.record.question_recipient.is_some())
-            {
-                registry.register(Arc::new(super::tools::ask_user::AskUserTool {
-                    nonblocking: super::tools::ask_user::nonblocking_recipient(
-                        checkpoint
-                            .as_ref()
-                            .and_then(|cp| cp.record.question_recipient.as_deref()),
-                    ),
-                }))
-            } else {
-                registry.without(&["ask_user"])
-            };
-            let tools = registry
-                .for_model(session.messages())?
-                .into_iter()
-                .filter(|tool| {
-                    (allow_model_selection && fixed_model.is_none())
-                        || tool.name() != "select_model"
-                })
-                .collect::<Vec<_>>();
-            let messages = if let Some(cp) = checkpoint
-                .as_ref()
-                .filter(|cp| !cp.record.pending_calls.is_empty())
-            {
-                cp.record
-                    .pending_calls
-                    .iter()
-                    .cloned()
-                    .map(Message::ToolCall)
-                    .collect::<Vec<_>>()
-            } else {
-                if let Some(from) = overflow_compaction_from {
-                    anyhow::ensure!(
-                        self.limits.is_none()
-                            && checkpoint
-                                .as_ref()
-                                .is_none_or(|cp| cp.record.model_limit.is_none()),
-                        "Context overflow: automatic recovery unavailable for bounded runs; reduce input"
-                    );
-                    let compactor = self.compactor.as_ref().filter(|c| c.threshold != 0)
-                        .ok_or_else(|| anyhow::anyhow!("Context overflow: compaction disabled; reduce input or start a new session"))?;
-                    // An applied durable candidate can survive a crash before this checkpoint.
-                    if session.compaction().map_or(0, |(through, _)| through) <= from {
-                        if let Some(cp) = checkpoint.as_deref_mut() {
-                            cp.save(session, RunPhase::NeedModel, None).await?;
-                            Box::pin(compactor.force_durable(
-                                session,
-                                &self.context,
-                                &tools,
-                                cp,
-                                progress,
-                            ))
-                            .await?;
-                        } else {
-                            Box::pin(compactor.force(session, &self.context, &tools, progress))
-                                .await?;
-                        }
-                    }
-                    overflow_compaction_from = None;
-                    if let Some(cp) = checkpoint.as_deref_mut() {
-                        cp.record.overflow_compaction_from = None;
-                        cp.save(session, RunPhase::NeedModel, None).await?;
-                    }
+                agent.prepare_input(session, &mut input).await?;
+                self.browser_client_id = input.browser_client_id.clone();
+                cp.record.handoff_inputs.push(input.clone());
+                session.push(Message::User(input));
+                cp.record.submission_ids.push(record.id);
+                input_consumed = true;
+            }
+        }
+        if let Some(incoming) = incoming.as_mut() {
+            while let Ok(mut input) = incoming.try_recv() {
+                self.browser_client_id = input.browser_client_id.clone();
+                if let Some(sandbox) = &agent.sandbox {
+                    sandbox.prepare_input(&mut input).await?;
                 }
-                if !overflow_retry_used
-                    && self.limits.is_none()
-                    && checkpoint
+                if let Some(cp) = checkpoint.as_deref_mut() {
+                    cp.record.handoff_inputs.push(input.clone());
+                }
+                session.push(Message::User(input));
+                input_consumed = true;
+            }
+        }
+        if input_consumed {
+            self.turn_model = None;
+            if let Some(cp) = checkpoint.as_deref_mut() {
+                cp.record.turn_model = None;
+                // Progress consumers can now reconcile the consumed queue with the
+                // saved user messages, including their attachments.
+                cp.save(session, RunPhase::NeedModel, None).await?;
+            }
+            if let Some(tx) = progress {
+                let _ = tx.send(AgentEvent::InputConsumed).await;
+            }
+        }
+        let fixed_model = session
+            .model_override()
+            .filter(|model| *model != "auto")
+            .map(str::to_owned);
+        let allow_model_selection = checkpoint
+            .as_ref()
+            .is_none_or(|cp| cp.record.model_limit.is_none());
+        let charge_for = |kind| {
+            checkpoint
+                .as_ref()
+                .map(|cp| Charge::new(&cp.store, session, Some(&cp.record.id), kind))
+        };
+        let chat_charge = charge_for("chat");
+        let audit_charge = charge_for("tool_audit");
+        let spawn_charge = charge_for("subagent");
+        let environment = if session.id().as_str().starts_with("companion:")
+            && !session.id().as_str().starts_with(super::subagents::PREFIX)
+        {
+            None
+        } else if !agent.isolated()
+            && let Some(scope) = crate::remote::tools::CURRENT_SCOPE
+                .try_with(Clone::clone)
+                .ok()
+                .flatten()
+        {
+            Some(scope)
+        } else if let Some(service) = crate::remote::tools::CURRENT_ENVIRONMENTS
+            .try_with(Clone::clone)
+            .ok()
+            .flatten()
+        {
+            if let Some(cp) = checkpoint.as_deref_mut()
+                && cp.store.is_draft(session.id().as_str()).await?
+            {
+                // The first input must exist before its local tool provenance and approvals.
+                cp.save(session, RunPhase::NeedModel, None).await?;
+            }
+            service.step_scope(session.id()).await?
+        } else {
+            None
+        };
+        let registry = match &environment {
+            Some(scope) => scope.tools(&agent.tools)?,
+            None => agent.tools.clone(),
+        };
+        if let Some(expected) = checkpoint
+            .as_ref()
+            .and_then(|cp| cp.record.question_environment.as_ref())
+            && environment.as_ref().map(|scope| scope.key()) != Some(expected)
+        {
+            return Err(crate::remote::tools::EnvironmentUnavailable {
+                key: expected.clone(),
+                reason: "The device lease used before the question is no longer active".into(),
+            }
+            .into());
+        }
+        let registry =
+            if let Some(allow) = session.child_policy.as_ref().and_then(|p| p.tools.as_ref()) {
+                registry.child_allowed(allow)
+            } else {
+                registry
+            };
+        let named_skills = !agent.isolated()
+            && !session.id().as_str().starts_with(super::subagents::PREFIX)
+            && (session
+                .host_skill_paths()
+                .is_some_and(|paths| !paths.is_empty())
+                || environment.as_ref().is_some_and(|scope| scope.has_skills()));
+        let registry = if named_skills {
+            registry.register(Arc::new(super::skills::read::ReadSkill(
+                session.host_skill_paths().cloned().unwrap_or_default(),
+            )))
+        } else {
+            registry
+        };
+        let registry = if self.browser_client_id.is_some() && !agent.isolated() {
+            registry
+        } else {
+            registry.without(super::tools::browser_context::BROWSER_TOOLS)
+        };
+        let registry = if checkpoint
+            .as_ref()
+            .is_some_and(|cp| super::session::handoff::allowed(&cp.record, session))
+        {
+            registry
+        } else {
+            registry.without(&["switch_session"])
+        };
+        let registry = if !self.source_wakeup
+            && session.webhook_instruction.is_none()
+            && checkpoint
+                .as_ref()
+                .is_some_and(|cp| cp.record.question_recipient.is_some())
+        {
+            registry.register(Arc::new(super::tools::ask_user::AskUserTool {
+                nonblocking: super::tools::ask_user::nonblocking_recipient(
+                    checkpoint
                         .as_ref()
-                        .is_none_or(|cp| cp.record.model_limit.is_none())
-                    && let Some(compactor) = &self.compactor
-                {
+                        .and_then(|cp| cp.record.question_recipient.as_deref()),
+                ),
+            }))
+        } else {
+            registry.without(&["ask_user"])
+        };
+        let tools = registry
+            .for_model(session.messages())?
+            .into_iter()
+            .filter(|tool| {
+                (allow_model_selection && fixed_model.is_none()) || tool.name() != "select_model"
+            })
+            .collect::<Vec<_>>();
+        let messages = if let Some(cp) = checkpoint
+            .as_ref()
+            .filter(|cp| !cp.record.pending_calls.is_empty())
+        {
+            cp.record
+                .pending_calls
+                .iter()
+                .cloned()
+                .map(Message::ToolCall)
+                .collect::<Vec<_>>()
+        } else {
+            if let Some(from) = self.overflow_compaction_from {
+                anyhow::ensure!(
+                    agent.limits.is_none()
+                        && checkpoint
+                            .as_ref()
+                            .is_none_or(|cp| cp.record.model_limit.is_none()),
+                    "Context overflow: automatic recovery unavailable for bounded runs; reduce input"
+                );
+                let compactor = agent.compactor.as_ref().filter(|c| c.threshold != 0)
+                    .ok_or_else(|| anyhow::anyhow!("Context overflow: compaction disabled; reduce input or start a new session"))?;
+                // An applied durable candidate can survive a crash before this checkpoint.
+                if session.compaction().map_or(0, |(through, _)| through) <= from {
                     if let Some(cp) = checkpoint.as_deref_mut() {
                         cp.save(session, RunPhase::NeedModel, None).await?;
-                        Box::pin(compactor.durable_boundary(
+                        Box::pin(compactor.force_durable(
                             session,
-                            &self.context,
+                            &agent.context,
                             &tools,
                             cp,
-                            self.compact_background_margin,
                             progress,
                         ))
                         .await?;
                     } else {
-                        Box::pin(compactor.compact_if_needed(
-                            session,
-                            &self.context,
-                            &tools,
-                            progress,
-                        ))
-                        .await?;
+                        Box::pin(compactor.force(session, &agent.context, &tools, progress))
+                            .await?;
                     }
                 }
+                self.overflow_compaction_from = None;
                 if let Some(cp) = checkpoint.as_deref_mut() {
-                    if let Some(at) = cp.record.next_retry_at {
-                        if let Ok(delay) = (at - chrono::Utc::now()).to_std() {
-                            tokio::time::sleep(delay).await;
-                        }
-                        cp.record.next_retry_at = None;
-                    }
-                    anyhow::ensure!(
-                        cp.record
-                            .model_limit
-                            .is_none_or(|limit| cp.record.model_attempts < limit),
-                        "Wakeup request budget exhausted"
-                    );
-                    let evidence = cp.store.remote_reconciliation(session).await?;
-                    session.record_remote_reconciliation(evidence);
-                    cp.record.model_attempts += 1;
+                    cp.record.overflow_compaction_from = None;
                     cp.save(session, RunPhase::NeedModel, None).await?;
                 }
-                let mut context = self.context.build(session);
-                if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
-                    context
-                        .append_developer_note(include_str!("web_chat_reply.md").trim().to_owned());
+            }
+            if !self.overflow_retry_used
+                && agent.limits.is_none()
+                && checkpoint
+                    .as_ref()
+                    .is_none_or(|cp| cp.record.model_limit.is_none())
+                && let Some(compactor) = &agent.compactor
+            {
+                if let Some(cp) = checkpoint.as_deref_mut() {
+                    cp.save(session, RunPhase::NeedModel, None).await?;
+                    Box::pin(compactor.durable_boundary(
+                        session,
+                        &agent.context,
+                        &tools,
+                        cp,
+                        agent.compact_background_margin,
+                        progress,
+                    ))
+                    .await?;
+                } else {
+                    Box::pin(compactor.compact_if_needed(
+                        session,
+                        &agent.context,
+                        &tools,
+                        progress,
+                    ))
+                    .await?;
                 }
-                if self.command_auditor.is_some() {
-                    let mode = super::command_audit::effective_mode(session, checkpoint.as_deref())
-                        .await?;
-                    // This request-local state must not change the cached history prefix.
-                    context.append_developer_note(format!(
-                        "## Current tool audit mode\n{}",
-                        mode.guidance()
-                    ));
-                }
-                if browser_client_id.is_some() && !self.isolated() {
-                    context
-                        .instructions
-                        .to_mut()
-                        .push_str(super::tools::browser_context::BROWSER_GUIDANCE);
-                }
-                if let Some(scope) = &environment {
-                    context
-                        .instructions
-                        .to_mut()
-                        .push_str(&if let Some(policy) = &session.child_policy {
-                            scope.child_context_overlay(policy.tools.as_deref())
-                        } else {
-                            scope.context_overlay()
-                        });
-                }
-                if let Some((max_requests, max_chars)) = self.limits {
-                    anyhow::ensure!(
-                        requests < max_requests,
-                        "Background request budget exhausted"
-                    );
-                    if let Some(max_chars) = max_chars {
-                        let size = context.instructions.chars().count()
-                            + context
-                                .turn_clocks
-                                .iter()
-                                .map(|(_, clock)| clock.chars().count())
-                                .sum::<usize>()
-                            + serde_json::to_string(&context.messages)?.chars().count();
-                        anyhow::ensure!(size <= max_chars, "Background input budget exhausted");
+            }
+            if let Some(cp) = checkpoint.as_deref_mut() {
+                if let Some(at) = cp.record.next_retry_at {
+                    if let Ok(delay) = (at - chrono::Utc::now()).to_std() {
+                        tokio::time::sleep(delay).await;
                     }
+                    cp.record.next_retry_at = None;
                 }
-                let selected = match checkpoint.as_ref() {
-                    Some(cp) => cp.store.session_model(session.id()).await?,
-                    None => fixed_model.clone(),
+                anyhow::ensure!(
+                    cp.record
+                        .model_limit
+                        .is_none_or(|limit| cp.record.model_attempts < limit),
+                    "Wakeup request budget exhausted"
+                );
+                let evidence = cp.store.remote_reconciliation(session).await?;
+                session.record_remote_reconciliation(evidence);
+                cp.record.model_attempts += 1;
+                cp.save(session, RunPhase::NeedModel, None).await?;
+            }
+            let mut context = agent.context.build(session);
+            if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
+                context.append_developer_note(include_str!("web_chat_reply.md").trim().to_owned());
+            }
+            if agent.command_auditor.is_some() {
+                let mode =
+                    super::command_audit::effective_mode(session, checkpoint.as_deref()).await?;
+                // This request-local state must not change the cached history prefix.
+                context.append_developer_note(format!(
+                    "## Current tool audit mode\n{}",
+                    mode.guidance()
+                ));
+            }
+            if self.browser_client_id.is_some() && !agent.isolated() {
+                context
+                    .instructions
+                    .to_mut()
+                    .push_str(super::tools::browser_context::BROWSER_GUIDANCE);
+            }
+            if let Some(scope) = &environment {
+                context.instructions.to_mut().push_str(
+                    &if let Some(policy) = &session.child_policy {
+                        scope.child_context_overlay(policy.tools.as_deref())
+                    } else {
+                        scope.context_overlay()
+                    },
+                );
+            }
+            if let Some((max_requests, max_chars)) = agent.limits {
+                anyhow::ensure!(
+                    self.requests < max_requests,
+                    "Background request budget exhausted"
+                );
+                if let Some(max_chars) = max_chars {
+                    let size = context.instructions.chars().count()
+                        + context
+                            .turn_clocks
+                            .iter()
+                            .map(|(_, clock)| clock.chars().count())
+                            .sum::<usize>()
+                        + serde_json::to_string(&context.messages)?.chars().count();
+                    anyhow::ensure!(size <= max_chars, "Background input budget exhausted");
                 }
-                .filter(|model| model != "auto");
-                let llm = if allow_model_selection {
-                    self.provider_for(selected.as_deref().or(turn_model.map(ModelTier::name)))?
-                } else {
-                    self.llm.clone()
-                };
-                requests += 1;
-                // Preserve non-streaming callers; headless steering still needs text events.
-                // Some providers only report cached tokens in streaming responses.
-                let stream =
-                    progress.is_some() || incoming.is_some() || session.child_policy.is_some();
-                let (tx, rx) = mpsc::channel(100);
-                let model_progress = if checkpoint.is_some() {
-                    progress.map(|_| &tx)
-                } else {
-                    progress
-                };
-                let (stream_tx, mut stream_rx) = mpsc::channel(100);
-                let mut answer_started = false;
-                // Keep the shared run future small enough for gateway callers' stacks.
-                let generation = Box::pin(async {
-                    let work = charge::scope(chat_charge, async {
-                        if checkpoint.is_some() {
-                            llm.generate_attempt_with_usage(
-                                &context,
-                                &tools,
-                                stream.then_some(&stream_tx),
-                            )
+            }
+            let selected = match checkpoint.as_ref() {
+                Some(cp) => cp.store.session_model(session.id()).await?,
+                None => fixed_model.clone(),
+            }
+            .filter(|model| model != "auto");
+            let llm = if allow_model_selection {
+                agent.provider_for(selected.as_deref().or(self.turn_model.map(ModelTier::name)))?
+            } else {
+                agent.llm.clone()
+            };
+            self.requests += 1;
+            // Preserve non-streaming callers; headless steering still needs text events.
+            // Some providers only report cached tokens in streaming responses.
+            let stream = progress.is_some() || incoming.is_some() || session.child_policy.is_some();
+            let (tx, rx) = mpsc::channel(100);
+            let model_progress = if checkpoint.is_some() {
+                progress.map(|_| &tx)
+            } else {
+                progress
+            };
+            let (stream_tx, mut stream_rx) = mpsc::channel(100);
+            let mut answer_started = false;
+            // Keep the shared run future small enough for gateway callers' stacks.
+            let generation = Box::pin(async {
+                let work = charge::scope(chat_charge, async {
+                    if checkpoint.is_some() {
+                        llm.generate_attempt_with_usage(
+                            &context,
+                            &tools,
+                            stream.then_some(&stream_tx),
+                        )
+                        .await
+                    } else {
+                        llm.generate_with_usage(&context, &tools, stream.then_some(&stream_tx))
                             .await
-                        } else {
-                            llm.generate_with_usage(&context, &tools, stream.then_some(&stream_tx))
-                                .await
-                        }
-                    });
-                    tokio::pin!(work);
-                    loop {
-                        tokio::select! {
-                            biased;
-                            Some(event) = stream_rx.recv() => {
+                    }
+                });
+                tokio::pin!(work);
+                loop {
+                    tokio::select! {
+                        biased;
+                        Some(event) = stream_rx.recv() => {
+                            if matches!(&event, AgentEvent::TextDelta(text) if !text.is_empty()) {
+                                answer_started = true;
+                            }
+                            if let Some(tx) = model_progress { let _ = tx.send(event).await; }
+                        },
+                        _ = async {
+                            if let Some(incoming) = incoming.as_ref() {
+                                loop {
+                                    // Leave input queued so stop/suspend can still save it during cleanup.
+                                    if !incoming.is_empty() {
+                                        return;
+                                    }
+                                    if incoming.is_closed() {
+                                        break;
+                                    }
+                                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                                }
+                            }
+                            std::future::pending::<()>().await
+                        }, if !answer_started => break Err(GenerationSuperseded.into()),
+                        steering = async {
+                            if let Some(cp) = checkpoint.as_ref() {
+                                loop {
+                                    if cp.store.steering(&cp.record).await?.iter().any(|input| input.request.message.async_answer_generation.is_none()) {
+                                        return Ok::<_, anyhow::Error>(());
+                                    }
+                                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                                }
+                            }
+                            std::future::pending().await
+                        }, if !answer_started => {
+                            steering?;
+                            break Err(GenerationSuperseded.into())
+                        },
+                        result = &mut work => {
+                            while let Ok(event) = stream_rx.try_recv() {
                                 if matches!(&event, AgentEvent::TextDelta(text) if !text.is_empty()) {
                                     answer_started = true;
                                 }
                                 if let Some(tx) = model_progress { let _ = tx.send(event).await; }
-                            },
-                            _ = async {
-                                if let Some(incoming) = incoming.as_ref() {
-                                    loop {
-                                        // Leave input queued so stop/suspend can still save it during cleanup.
-                                        if !incoming.is_empty() {
-                                            return;
-                                        }
-                                        if incoming.is_closed() {
-                                            break;
-                                        }
-                                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                                    }
-                                }
-                                std::future::pending::<()>().await
-                            }, if !answer_started => break Err(GenerationSuperseded.into()),
-                            steering = async {
-                                if let Some(cp) = checkpoint.as_ref() {
-                                    loop {
-                                        if cp.store.steering(&cp.record).await?.iter().any(|input| input.request.message.async_answer_generation.is_none()) {
-                                            return Ok::<_, anyhow::Error>(());
-                                        }
-                                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                                    }
-                                }
-                                std::future::pending().await
-                            }, if !answer_started => {
-                                steering?;
-                                break Err(GenerationSuperseded.into())
-                            },
-                            result = &mut work => {
-                                while let Ok(event) = stream_rx.try_recv() {
-                                    if matches!(&event, AgentEvent::TextDelta(text) if !text.is_empty()) {
-                                        answer_started = true;
-                                    }
-                                    if let Some(tx) = model_progress { let _ = tx.send(event).await; }
-                                }
-                                break result;
-                            },
-                        }
+                            }
+                            break result;
+                        },
                     }
-                });
-                let generated = if let Some(cp) = checkpoint.as_ref() {
-                    super::run_view::collect_generation(
-                        &cp.store, &cp.record, progress, rx, generation,
-                    )
+                }
+            });
+            let generated = if let Some(cp) = checkpoint.as_ref() {
+                super::run_view::collect_generation(&cp.store, &cp.record, progress, rx, generation)
                     .await
-                } else {
-                    generation.await
-                };
-                if generated
-                    .as_ref()
-                    .is_err_and(|error| error.is::<GenerationSuperseded>())
-                {
-                    continue;
-                }
-                // Charge completed calls even when fresh input supersedes their output.
-                if let Ok((_, usage)) = &generated {
-                    session.record_token_usage(*usage);
-                    session.input_tokens = usage.input_tokens;
-                }
-                // Input can win the race after the provider finishes, before its output is committed.
-                if generated.is_ok()
-                    && !answer_started
-                    && (if let Some(cp) = checkpoint.as_ref() {
-                        cp.store
-                            .steering(&cp.record)
-                            .await?
-                            .iter()
-                            .any(|input| input.request.message.async_answer_generation.is_none())
-                    } else {
-                        false
-                    } || incoming.as_ref().is_some_and(|rx| !rx.is_empty()))
-                {
-                    if let Some(cp) = checkpoint.as_ref() {
-                        cp.store.clear_live(&cp.record.id).await?;
-                    }
-                    continue;
-                }
-                let (mut messages, usage) = match generated {
-                    Ok(output) => {
-                        overflow_retry_used = false;
-                        if let Some(cp) = checkpoint.as_deref_mut() {
-                            cp.record.model_retries = 0;
-                            cp.record.overflow_retry_used = false;
-                        }
-                        output
-                    }
-                    Err(error) => {
-                        if error.is::<super::llm::ContextOverflow>() {
-                            anyhow::ensure!(
-                                !overflow_retry_used,
-                                "Context overflow after one recovery attempt; reduce input or start a new session"
-                            );
-                            overflow_retry_used = true;
-                            overflow_compaction_from =
-                                Some(session.compaction().map_or(0, |(through, _)| through));
-                            if let Some(cp) = checkpoint.as_deref_mut() {
-                                cp.record.overflow_retry_used = true;
-                                cp.record.overflow_compaction_from = overflow_compaction_from;
-                                cp.record.model_retries = 0;
-                                cp.record.next_retry_at = None;
-                                cp.save(session, RunPhase::NeedModel, None).await?;
-                            }
-                            continue;
-                        }
-                        if let Some(cp) = checkpoint.as_deref_mut()
-                            && let Some(retry) = error.downcast_ref::<super::llm::GenerationRetry>()
-                            && cp.record.model_retries < retry.limit
-                        {
-                            let delay = retry.retry_after.unwrap_or_else(|| {
-                                std::time::Duration::from_secs(
-                                    1u64 << cp.record.model_retries.min(20),
-                                )
-                            });
-                            cp.record.model_retries += 1;
-                            cp.record.next_retry_at =
-                                Some(chrono::Utc::now() + chrono::Duration::from_std(delay)?);
-                            cp.save(session, RunPhase::NeedModel, None).await?;
-                            if let Some(tx) = progress {
-                                let _ = tx.try_send(AgentEvent::Retrying(format!(
-                                    "Request failed. Retry {}/{} in {} sec",
-                                    cp.record.model_retries,
-                                    retry.limit,
-                                    delay.as_secs()
-                                )));
-                            }
-                            continue;
-                        }
-                        return Err(error);
-                    }
-                };
-                for message in &mut messages {
-                    if let Message::ToolCall(call) = message {
-                        if call.name == "read_skill"
-                            && named_skills
-                            && let Some(scope) = &environment
-                        {
-                            scope.route_skill_read(call);
-                        }
-                        if registry.audit_target(&call.name).is_some() {
-                            environment
-                                .as_ref()
-                                .ok_or_else(|| anyhow::anyhow!("Local scope missing"))?
-                                .normalize(call)?;
-                        } else if self.command_auditor.is_some() {
-                            super::command_audit::normalize(call, self.isolated())?;
-                        }
-                    }
-                }
+            } else {
+                generation.await
+            };
+            if generated
+                .as_ref()
+                .is_err_and(|error| error.is::<GenerationSuperseded>())
+            {
+                return Ok(Turn::Restart);
+            }
+            // Charge completed calls even when fresh input supersedes their output.
+            if let Ok((_, usage)) = &generated {
+                session.record_token_usage(*usage);
                 session.input_tokens = usage.input_tokens;
-                if let Some(tx) = progress {
-                    let _ = tx.try_send(AgentEvent::ContextTokens(usage.input_tokens));
-                }
-                let has_tool_calls = messages
-                    .iter()
-                    .any(|message| matches!(message, Message::ToolCall(_)));
-
-                anyhow::ensure!(
-                    messages
+            }
+            // Input can win the race after the provider finishes, before its output is committed.
+            if generated.is_ok()
+                && !answer_started
+                && (if let Some(cp) = checkpoint.as_ref() {
+                    cp.store
+                        .steering(&cp.record)
+                        .await?
                         .iter()
-                        .all(|m| matches!(m, Message::Assistant(_) | Message::ToolCall(_))),
-                    "Unexpected message from LLM"
-                );
-                let calls: Vec<_> = messages
-                    .iter()
-                    .filter_map(|m| {
-                        if let Message::ToolCall(c) = m {
-                            Some(c.clone())
-                        } else {
-                            None
+                        .any(|input| input.request.message.async_answer_generation.is_none())
+                } else {
+                    false
+                } || incoming.as_ref().is_some_and(|rx| !rx.is_empty()))
+            {
+                if let Some(cp) = checkpoint.as_ref() {
+                    cp.store.clear_live(&cp.record.id).await?;
+                }
+                return Ok(Turn::Restart);
+            }
+            let (mut messages, usage) = match generated {
+                Ok(output) => {
+                    self.overflow_retry_used = false;
+                    if let Some(cp) = checkpoint.as_deref_mut() {
+                        cp.record.model_retries = 0;
+                        cp.record.overflow_retry_used = false;
+                    }
+                    output
+                }
+                Err(error) => {
+                    if error.is::<super::llm::ContextOverflow>() {
+                        anyhow::ensure!(
+                            !self.overflow_retry_used,
+                            "Context overflow after one recovery attempt; reduce input or start a new session"
+                        );
+                        self.overflow_retry_used = true;
+                        self.overflow_compaction_from =
+                            Some(session.compaction().map_or(0, |(through, _)| through));
+                        if let Some(cp) = checkpoint.as_deref_mut() {
+                            cp.record.overflow_retry_used = true;
+                            cp.record.overflow_compaction_from = self.overflow_compaction_from;
+                            cp.record.model_retries = 0;
+                            cp.record.next_retry_at = None;
+                            cp.save(session, RunPhase::NeedModel, None).await?;
                         }
-                    })
-                    .collect();
-                let mut ids = std::collections::HashSet::new();
-                for call in &calls {
-                    anyhow::ensure!(
+                        return Ok(Turn::Restart);
+                    }
+                    if let Some(cp) = checkpoint.as_deref_mut()
+                        && let Some(retry) = error.downcast_ref::<super::llm::GenerationRetry>()
+                        && cp.record.model_retries < retry.limit
+                    {
+                        let delay = retry.retry_after.unwrap_or_else(|| {
+                            std::time::Duration::from_secs(1u64 << cp.record.model_retries.min(20))
+                        });
+                        cp.record.model_retries += 1;
+                        cp.record.next_retry_at =
+                            Some(chrono::Utc::now() + chrono::Duration::from_std(delay)?);
+                        cp.save(session, RunPhase::NeedModel, None).await?;
+                        if let Some(tx) = progress {
+                            let _ = tx.try_send(AgentEvent::Retrying(format!(
+                                "Request failed. Retry {}/{} in {} sec",
+                                cp.record.model_retries,
+                                retry.limit,
+                                delay.as_secs()
+                            )));
+                        }
+                        return Ok(Turn::Restart);
+                    }
+                    return Err(error);
+                }
+            };
+            for message in &mut messages {
+                if let Message::ToolCall(call) = message {
+                    if call.name == "read_skill"
+                        && named_skills
+                        && let Some(scope) = &environment
+                    {
+                        scope.route_skill_read(call);
+                    }
+                    if registry.audit_target(&call.name).is_some() {
+                        environment
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("Local scope missing"))?
+                            .normalize(call)?;
+                    } else if agent.command_auditor.is_some() {
+                        super::command_audit::normalize(call, agent.isolated())?;
+                    }
+                }
+            }
+            session.input_tokens = usage.input_tokens;
+            if let Some(tx) = progress {
+                let _ = tx.try_send(AgentEvent::ContextTokens(usage.input_tokens));
+            }
+            let has_tool_calls = messages
+                .iter()
+                .any(|message| matches!(message, Message::ToolCall(_)));
+
+            anyhow::ensure!(
+                messages
+                    .iter()
+                    .all(|m| matches!(m, Message::Assistant(_) | Message::ToolCall(_))),
+                "Unexpected message from LLM"
+            );
+            let calls: Vec<_> = messages
+                .iter()
+                .filter_map(|m| {
+                    if let Message::ToolCall(c) = m {
+                        Some(c.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut ids = std::collections::HashSet::new();
+            for call in &calls {
+                anyhow::ensure!(
                     !call.call_id.is_empty()
                         && ids.insert(&call.call_id)
                         && !session.messages().iter().any(
@@ -1172,493 +1221,533 @@ impl Agent {
                         ),
                     "Duplicate or empty tool call ID"
                 );
-                }
-                for message in &messages {
-                    // Final wakeup text is a delivery envelope, not a chat message.
-                    if !source_wakeup || has_tool_calls {
-                        session.push(message.clone());
-                    }
-                }
-                if has_tool_calls && let Some(cp) = checkpoint.as_deref_mut() {
-                    cp.record.pending_calls = calls.clone();
-                    cp.save(
-                        session,
-                        RunPhase::NeedTool {
-                            call_id: calls[0].call_id.clone(),
-                        },
-                        None,
-                    )
-                    .await?;
-                }
-                messages
-            };
-            let has_tool_calls = messages.iter().any(|m| matches!(m, Message::ToolCall(_)));
+            }
             for message in &messages {
-                if has_tool_calls
-                    && let Message::Assistant(message) = message
-                    && !message.content.trim().is_empty()
-                    && let Some(tx) = progress
-                {
-                    let _ = tx.try_send(AgentEvent::Message(message.clone()));
+                // Final wakeup text is a delivery envelope, not a chat message.
+                if !self.source_wakeup || has_tool_calls {
+                    session.push(message.clone());
                 }
             }
-
-            let verdicts = if let Some(auditor) = &self.command_auditor {
-                charge::scope(
-                    audit_charge.clone(),
-                    super::command_audit::prepare(
-                        auditor,
-                        session,
-                        &messages,
-                        checkpoint.as_deref(),
-                        self.isolated(),
-                        &tools,
-                    ),
+            if has_tool_calls && let Some(cp) = checkpoint.as_deref_mut() {
+                cp.record.pending_calls = calls.clone();
+                cp.save(
+                    session,
+                    RunPhase::NeedTool {
+                        call_id: calls[0].call_id.clone(),
+                    },
+                    None,
                 )
-                .await?
+                .await?;
+            }
+            messages
+        };
+        let has_tool_calls = messages.iter().any(|m| matches!(m, Message::ToolCall(_)));
+        for message in &messages {
+            if has_tool_calls
+                && let Message::Assistant(message) = message
+                && !message.content.trim().is_empty()
+                && let Some(tx) = progress
+            {
+                let _ = tx.try_send(AgentEvent::Message(message.clone()));
+            }
+        }
+
+        let verdicts = if let Some(auditor) = &agent.command_auditor {
+            charge::scope(
+                audit_charge.clone(),
+                super::command_audit::prepare(
+                    auditor,
+                    session,
+                    &messages,
+                    checkpoint.as_deref(),
+                    agent.isolated(),
+                    &tools,
+                ),
+            )
+            .await?
+        } else {
+            Default::default()
+        };
+        let mut answer = None;
+        let mut calls = Vec::new();
+        for message in messages {
+            match message {
+                Message::Assistant(text) => answer = Some(text),
+                Message::ToolCall(call) => calls.push(call),
+                Message::User(_) | Message::ToolResult(_) => {
+                    anyhow::bail!("Unexpected message from LLM")
+                }
+            }
+        }
+        let advertised = if calls.is_empty() {
+            Vec::new()
+        } else {
+            tools.iter().map(|tool| tool.name()).collect()
+        };
+        Ok(Turn::Reply {
+            answer,
+            calls,
+            context: ToolContext {
+                registry,
+                advertised,
+                environment,
+                verdicts,
+                fixed_model,
+                allow_model_selection,
+                audit_charge,
+                spawn_charge,
+            },
+        })
+    }
+
+    async fn execute(&mut self, context: &ToolContext, call: Self::Call) -> anyhow::Result<()> {
+        let agent = self.agent;
+        let session = &mut *self.session;
+        let progress = self.progress;
+        let checkpoint = &mut self.checkpoint;
+        let ToolContext {
+            registry,
+            advertised,
+            environment,
+            verdicts,
+            fixed_model,
+            allow_model_selection,
+            audit_charge,
+            spawn_charge,
+        } = context;
+        let allow_model_selection = *allow_model_selection;
+        let tools = advertised
+            .iter()
+            .map(|name| registry.advertised_tool(name))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        use super::command_audit::Permission;
+        if let Some(target) = registry.audit_target(&call.name)
+            && !tools
+                .iter()
+                .any(|tool| tool.name() == call.name && tool.available())
+        {
+            return Err(crate::remote::tools::EnvironmentUnavailable {
+                key: target.environment,
+                reason: "Lease revoked before execution".into(),
+            }
+            .into());
+        }
+        let replay = registry.replay_policy(&call.name);
+        let permission = loop {
+            let permission = if let Some(auditor) = &agent.command_auditor {
+                if let Some(cp) = checkpoint.as_deref_mut() {
+                    charge::scope(
+                        audit_charge.clone(),
+                        super::command_audit::wait_for_decision(
+                            auditor,
+                            cp,
+                            session,
+                            &call,
+                            agent.isolated(),
+                            &tools,
+                        ),
+                    )
+                    .await?
+                } else {
+                    if verdicts
+                        .get(&call.call_id)
+                        .is_some_and(|verdict| verdict == "safe")
+                    {
+                        Permission::Allowed
+                    } else {
+                        Permission::Unavailable
+                    }
+                }
             } else {
-                Default::default()
+                Permission::Allowed
             };
-            let mut answer = None;
+            let allowed = matches!(permission, Permission::Allowed);
+            if allowed && let Some(cp) = checkpoint.as_deref_mut() {
+                let saved = cp
+                    .save(
+                        session,
+                        RunPhase::ExecutingTool {
+                            call_id: call.call_id.clone(),
+                            replay,
+                        },
+                        Some(ToolExecution {
+                            call: call.clone(),
+                            replay,
+                            result: None,
+                        }),
+                    )
+                    .await;
+                if saved
+                    .as_ref()
+                    .is_err_and(|error| error.is::<super::command_audit::AuditChanged>())
+                {
+                    continue;
+                }
+                saved?;
+            }
+            break permission;
+        };
+        let name = if tools.iter().any(|tool| tool.name() == call.name) {
+            call.name.as_str()
+        } else {
+            "unknown_tool"
+        };
+        if name == "ask_user"
+            && matches!(permission, Permission::Allowed)
+            && let Ok(question) = super::tools::ask_user::Question::parse(call.arguments.clone())
+            && let Some(cp) = checkpoint.as_deref_mut()
+            && let Some(recipient) = cp.record.question_recipient.clone()
+        {
+            if !super::tools::ask_user::nonblocking_recipient(Some(&recipient)) {
+                cp.record.question_environment =
+                    environment.as_ref().map(|scope| scope.key().clone());
+                cp.save(
+                    session,
+                    RunPhase::AwaitingAnswer {
+                        question: Box::new(super::tools::ask_user::PendingQuestion {
+                            telegram_message_id: None,
+                            id: uuid::Uuid::new_v4(),
+                            call_id: call.call_id.clone(),
+                            generation: session.generation().to_owned(),
+                            recipient,
+                            question,
+                        }),
+                    },
+                    None,
+                )
+                .await?;
+                return Err(super::tools::ask_user::Waiting.into());
+            }
+        }
+        let span = crate::audit::Span::start(
+            agent.journal.as_ref(),
+            &self.audit_context,
+            "tool",
+            Some(&call.call_id),
+            name,
+            serde_json::json!({"arguments_bytes": serde_json::to_vec(&call.arguments)?.len()}),
+        )
+        .await?;
+        if let Some(tx) = progress {
+            let _ = tx.try_send(AgentEvent::ToolStarted {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+        }
 
-            for message in messages {
-                match message {
-                    Message::Assistant(message) => answer = Some(message),
-                    Message::ToolCall(call) => {
-                        use super::command_audit::Permission;
-                        if let Some(target) = registry.audit_target(&call.name)
-                            && !tools
-                                .iter()
-                                .any(|tool| tool.name() == call.name && tool.available())
+        let identity = checkpoint
+            .as_ref()
+            .map(|cp| (cp.record.id.clone(), call.call_id.clone()));
+        let delivery = checkpoint.as_ref().map(|cp| {
+            (
+                cp.store.clone(),
+                cp.record.id.clone(),
+                cp.record.conversation_id.clone(),
+            )
+        });
+        let fixed_for_child = if matches!(call.name.as_str(), "spawn_agent" | "send_message") {
+            if !allow_model_selection && agent.model_routing.is_some() {
+                Some(ModelTier::Fast.name().to_owned())
+            } else {
+                match checkpoint.as_ref() {
+                    Some(cp) => cp.store.session_model(session.id()).await?,
+                    None => fixed_model.clone(),
+                }
+            }
+        } else {
+            None
+        };
+        let result = match permission {
+            Permission::ReadOnlyBlocked => Err(anyhow::anyhow!(
+                "Tool call blocked by Read only mode: it was not verified as a safe read. Do not retry or work around this restriction. If a change is needed, ask the user to switch modes."
+            )),
+            Permission::Denied => Err(anyhow::anyhow!(
+                "Tool call was not approved. Do not retry or work around the user's decision using another tool."
+            )),
+            Permission::Unavailable => {
+                if let Some(target) = registry.audit_target(&call.name)
+                    && !tools
+                        .iter()
+                        .any(|tool| tool.name() == call.name && tool.available())
+                {
+                    Err(crate::remote::tools::EnvironmentUnavailable {
+                        key: target.environment,
+                        reason: "Lease revoked while awaiting approval".into(),
+                    }
+                    .into())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Tool call requires human confirmation, but this run has no approval controls. Ask the user to continue in a personal Web/Telegram chat or TUI. Do not execute, retry or work around this action."
+                    ))
+                }
+            }
+            Permission::Allowed if name == "ask_user" => {
+                match (
+                    super::tools::ask_user::Question::parse(call.arguments.clone()),
+                    checkpoint.as_deref(),
+                ) {
+                    (Ok(_), Some(cp))
+                        if super::tools::ask_user::nonblocking_recipient(
+                            cp.record.question_recipient.as_deref(),
+                        ) =>
+                    {
+                        let recipient = cp.record.question_recipient.as_deref().unwrap();
+                        if cp.store.async_questions(session, recipient).await?.len()
+                            >= super::session::MAX_ASYNC_QUESTIONS
                         {
-                            return Err(crate::remote::tools::EnvironmentUnavailable {
-                                key: target.environment,
-                                reason: "Lease revoked before execution".into(),
-                            }
-                            .into());
-                        }
-                        let replay = registry.replay_policy(&call.name);
-                        let permission = loop {
-                            let permission = if let Some(auditor) = &self.command_auditor {
-                                if let Some(cp) = checkpoint.as_deref_mut() {
-                                    charge::scope(
-                                        audit_charge.clone(),
-                                        super::command_audit::wait_for_decision(
-                                            auditor,
-                                            cp,
-                                            session,
-                                            &call,
-                                            self.isolated(),
-                                            &tools,
-                                        ),
-                                    )
-                                    .await?
-                                } else {
-                                    if verdicts
-                                        .get(&call.call_id)
-                                        .is_some_and(|verdict| verdict == "safe")
-                                    {
-                                        Permission::Allowed
-                                    } else {
-                                        Permission::Unavailable
-                                    }
-                                }
-                            } else {
-                                Permission::Allowed
-                            };
-                            let allowed = matches!(permission, Permission::Allowed);
-                            if allowed && let Some(cp) = checkpoint.as_deref_mut() {
-                                let saved = cp
-                                    .save(
-                                        session,
-                                        RunPhase::ExecutingTool {
-                                            call_id: call.call_id.clone(),
-                                            replay,
-                                        },
-                                        Some(ToolExecution {
-                                            call: call.clone(),
-                                            replay,
-                                            result: None,
-                                        }),
-                                    )
-                                    .await;
-                                if saved.as_ref().is_err_and(|error| {
-                                    error.is::<super::command_audit::AuditChanged>()
-                                }) {
-                                    continue;
-                                }
-                                saved?;
-                            }
-                            break permission;
-                        };
-                        let name = if tools.iter().any(|tool| tool.name() == call.name) {
-                            call.name.as_str()
+                            Err(anyhow::anyhow!("Too many pending questions"))
                         } else {
-                            "unknown_tool"
-                        };
-                        if name == "ask_user"
-                            && matches!(permission, Permission::Allowed)
-                            && let Ok(question) =
-                                super::tools::ask_user::Question::parse(call.arguments.clone())
-                            && let Some(cp) = checkpoint.as_deref_mut()
-                            && let Some(recipient) = cp.record.question_recipient.clone()
-                        {
-                            if !super::tools::ask_user::nonblocking_recipient(Some(&recipient)) {
-                                cp.record.question_environment =
-                                    environment.as_ref().map(|scope| scope.key().clone());
-                                cp.save(
-                                    session,
-                                    RunPhase::AwaitingAnswer {
-                                        question: Box::new(
-                                            super::tools::ask_user::PendingQuestion {
-                                                telegram_message_id: None,
-                                                id: uuid::Uuid::new_v4(),
-                                                call_id: call.call_id.clone(),
-                                                generation: session.generation().to_owned(),
-                                                recipient,
-                                                question,
-                                            },
-                                        ),
-                                    },
-                                    None,
-                                )
-                                .await?;
-                                return Err(super::tools::ask_user::Waiting.into());
+                            Ok(serde_json::json!({"status":"pending","question_id":uuid::Uuid::new_v4()}).into())
+                        }
+                    }
+                    (Err(error), _) => Err(error),
+                    _ => Err(anyhow::anyhow!("ask_user is not available in this context")),
+                }
+            }
+            Permission::Allowed
+                if call.name == "select_model"
+                    && registry.contains("select_model")
+                    && allow_model_selection =>
+            {
+                let current = match checkpoint.as_ref() {
+                    Some(cp) => cp.store.session_model(session.id()).await?,
+                    None => session.model_override().map(str::to_owned),
+                };
+                if current.as_deref().is_some_and(|model| model != "auto") {
+                    Err(anyhow::anyhow!(
+                        "The user has fixed the model for this session"
+                    ))
+                } else {
+                    serde_json::from_value::<Selection>(call.arguments.clone())
+                        .map_err(anyhow::Error::from)
+                        .and_then(|args| {
+                            agent.provider_for(Some(args.model.name()))?;
+                            self.turn_model = Some(args.model);
+                            if let Some(cp) = checkpoint.as_deref_mut() {
+                                cp.record.turn_model = self.turn_model;
                             }
+                            Ok(serde_json::json!({"model":args.model.name()}).into())
+                        })
+                }
+            }
+            Permission::Allowed
+                if call.name == "switch_session" && registry.contains("switch_session") =>
+            {
+                if agent.isolated() {
+                    Err(anyhow::anyhow!("Isolated agents cannot switch sessions"))
+                } else if let Some(cp) = checkpoint.as_deref_mut() {
+                    match super::tools::session_switch::validate(
+                        cp,
+                        session,
+                        call.arguments.clone(),
+                    )
+                    .await
+                    {
+                        Ok((request, output)) => {
+                            cp.record.pending_handoff = Some(request);
+                            Ok(output)
                         }
-                        let span = crate::audit::Span::start(
-                            self.journal.as_ref(), &audit_context, "tool", Some(&call.call_id), name,
-                            serde_json::json!({"arguments_bytes": serde_json::to_vec(&call.arguments)?.len()}),
-                        ).await?;
-                        if let Some(tx) = progress {
-                            let _ = tx.try_send(AgentEvent::ToolStarted {
-                                call_id: call.call_id.clone(),
-                                name: call.name.clone(),
-                                arguments: call.arguments.clone(),
-                            });
-                        }
-
-                        let identity = checkpoint
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Session switching requires durable execution"
+                    ))
+                }
+            }
+            Permission::Allowed => {
+                let work = charge::scope(spawn_charge.clone(), super::run_state::CURRENT_EXECUTION
+                    .scope(
+                        checkpoint
                             .as_ref()
-                            .map(|cp| (cp.record.id.clone(), call.call_id.clone()));
-                        let delivery = checkpoint.as_ref().map(|cp| {
-                            (
-                                cp.store.clone(),
-                                cp.record.id.clone(),
-                                cp.record.conversation_id.clone(),
-                            )
-                        });
-                        let fixed_for_child =
-                            if matches!(call.name.as_str(), "spawn_agent" | "send_message") {
-                                if !allow_model_selection && self.model_routing.is_some() {
-                                    Some(ModelTier::Fast.name().to_owned())
-                                } else {
-                                    match checkpoint.as_ref() {
-                                        Some(cp) => cp.store.session_model(session.id()).await?,
-                                        None => fixed_model.clone(),
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                        let result = match permission {
-                            Permission::ReadOnlyBlocked => Err(anyhow::anyhow!(
-                                "Tool call blocked by Read only mode: it was not verified as a safe read. Do not retry or work around this restriction. If a change is needed, ask the user to switch modes."
-                            )),
-                            Permission::Denied => Err(anyhow::anyhow!(
-                                "Tool call was not approved. Do not retry or work around the user's decision using another tool."
-                            )),
-                            Permission::Unavailable => {
-                                if let Some(target) = registry.audit_target(&call.name)
-                                    && !tools
-                                        .iter()
-                                        .any(|tool| tool.name() == call.name && tool.available())
-                                {
-                                    Err(crate::remote::tools::EnvironmentUnavailable {
-                                        key: target.environment,
-                                        reason: "Lease revoked while awaiting approval".into(),
-                                    }
-                                    .into())
-                                } else {
-                                    Err(anyhow::anyhow!(
-                                        "Tool call requires human confirmation, but this run has no approval controls. Ask the user to continue in a personal Web/Telegram chat or TUI. Do not execute, retry or work around this action."
-                                    ))
-                                }
-                            }
-                            Permission::Allowed if name == "ask_user" => {
-                                match (
-                                    super::tools::ask_user::Question::parse(call.arguments.clone()),
-                                    checkpoint.as_deref(),
-                                ) {
-                                    (Ok(_), Some(cp))
-                                        if super::tools::ask_user::nonblocking_recipient(
-                                            cp.record.question_recipient.as_deref(),
-                                        ) =>
-                                    {
-                                        let recipient =
-                                            cp.record.question_recipient.as_deref().unwrap();
-                                        if cp.store.async_questions(session, recipient).await?.len()
-                                            >= super::session::MAX_ASYNC_QUESTIONS
-                                        {
-                                            Err(anyhow::anyhow!("Too many pending questions"))
-                                        } else {
-                                            Ok(serde_json::json!({"status":"pending","question_id":uuid::Uuid::new_v4()}).into())
-                                        }
-                                    }
-                                    (Err(error), _) => Err(error),
-                                    _ => Err(anyhow::anyhow!(
-                                        "ask_user is not available in this context"
-                                    )),
-                                }
-                            }
-                            Permission::Allowed
-                                if call.name == "select_model"
-                                    && registry.contains("select_model")
-                                    && allow_model_selection =>
-                            {
-                                let current = match checkpoint.as_ref() {
-                                    Some(cp) => cp.store.session_model(session.id()).await?,
-                                    None => session.model_override().map(str::to_owned),
-                                };
-                                if current.as_deref().is_some_and(|model| model != "auto") {
-                                    Err(anyhow::anyhow!(
-                                        "The user has fixed the model for this session"
-                                    ))
-                                } else {
-                                    serde_json::from_value::<Selection>(call.arguments.clone())
-                                        .map_err(anyhow::Error::from)
-                                        .and_then(|args| {
-                                            self.provider_for(Some(args.model.name()))?;
-                                            turn_model = Some(args.model);
-                                            if let Some(cp) = checkpoint.as_deref_mut() {
-                                                cp.record.turn_model = turn_model;
-                                            }
-                                            Ok(serde_json::json!({"model":args.model.name()})
-                                                .into())
-                                        })
-                                }
-                            }
-                            Permission::Allowed
-                                if call.name == "switch_session"
-                                    && registry.contains("switch_session") =>
-                            {
-                                if self.isolated() {
-                                    Err(anyhow::anyhow!("Isolated agents cannot switch sessions"))
-                                } else if let Some(cp) = checkpoint.as_deref_mut() {
-                                    match super::tools::session_switch::validate(
-                                        cp,
-                                        session,
-                                        call.arguments.clone(),
+                            .and_then(|cp| cp.ownership.clone())
+                            .or_else(super::run_state::execution_ownership),
+                        super::delivery::CURRENT_DELIVERY.scope(
+                            delivery,
+                            super::run_state::CURRENT_TOOL.scope(
+                                identity,
+                                super::subagents::CURRENT_PARENT.scope(
+                                    matches!(
+                                        call.name.as_str(),
+                                        "spawn_agent"
+                                            | "agent_profiles"
+                                            | "send_message"
+                                            | "list_agents"
+                                            | "wait_agent"
+                                            | "stop_agent"
                                     )
-                                    .await
-                                    {
-                                        Ok((request, output)) => {
-                                            cp.record.pending_handoff = Some(request);
-                                            Ok(output)
-                                        }
-                                        Err(error) => Err(error),
-                                    }
-                                } else {
-                                    Err(anyhow::anyhow!(
-                                        "Session switching requires durable execution"
-                                    ))
-                                }
-                            }
-                            Permission::Allowed => {
-                                let work = charge::scope(spawn_charge.clone(), super::run_state::CURRENT_EXECUTION
-                                    .scope(
-                                        checkpoint
-                                            .as_ref()
-                                            .and_then(|cp| cp.ownership.clone())
-                                            .or_else(super::run_state::execution_ownership),
-                                        super::delivery::CURRENT_DELIVERY.scope(
-                                            delivery,
-                                            super::run_state::CURRENT_TOOL.scope(
-                                                identity,
-                                                super::subagents::CURRENT_PARENT.scope(
-                                                    matches!(
-                                                        call.name.as_str(),
-                                                        "spawn_agent"
-                                                            | "agent_profiles"
-                                                            | "send_message"
-                                                            | "list_agents"
-                                                            | "wait_agent"
-                                                            | "stop_agent"
-                                                    )
-                                                    .then(|| super::subagents::ParentContext {
-                                                        session: {
-                                                            let mut parent = session.clone();
-                                                            parent.set_model_override(fixed_for_child);
-                                                            parent
-                                                        },
-                                                        finished: child_lifetime.clone(),
-                                                    }),
-                                                    crate::remote::tools::CURRENT_SCOPE.scope(
-                                                        environment.clone(),
-                                                        super::reminders::WAKEUP_CONTEXT.scope(
-                                                            super::reminders::WAKEUP_CONTEXT
-                                                                .try_with(Clone::clone)
-                                                                .ok()
-                                                                .flatten()
-                                                                .map(|mut context| {
-                                                                    // Follow-ups retain the source, never the internal wakeup transcript.
-                                                                    if !session
-                                                                        .id()
-                                                                        .as_str()
-                                                                        .starts_with(
-                                                                            "companion:wakeup:",
-                                                                        )
-                                                                    {
-                                                                        context.session = session
-                                                                            .id()
-                                                                            .as_str()
-                                                                            .to_owned();
-                                                                    }
-                                                                    context
-                                                                }),
-                                                            super::tools::browser_context::CURRENT_SESSION.scope(
-                                                                session.id().as_str().to_owned(),
-                                                                super::tools::browser_context::CURRENT_BROWSER_CLIENT.scope(browser_client_id.clone(),
-                                                                    super::tools::exec_jobs::CURRENT_EXEC_SCOPE.scope(
-                                                                        (session.id().as_str().to_owned(), session.generation().to_owned()),
-                                                                        registry.execute(&call.name, call.arguments.clone()),
-                                                                    ),
-                                                                ),
-                                                            ),
-                                                        ),
+                                    .then(|| super::subagents::ParentContext {
+                                        session: {
+                                            let mut parent = session.clone();
+                                            parent.set_model_override(fixed_for_child);
+                                            parent
+                                        },
+                                        finished: self.child_lifetime.clone(),
+                                    }),
+                                    crate::remote::tools::CURRENT_SCOPE.scope(
+                                        environment.clone(),
+                                        super::reminders::WAKEUP_CONTEXT.scope(
+                                            super::reminders::WAKEUP_CONTEXT
+                                                .try_with(Clone::clone)
+                                                .ok()
+                                                .flatten()
+                                                .map(|mut context| {
+                                                    // Follow-ups retain the source, never the internal wakeup transcript.
+                                                    if !session
+                                                        .id()
+                                                        .as_str()
+                                                        .starts_with(
+                                                            "companion:wakeup:",
+                                                        )
+                                                    {
+                                                        context.session = session
+                                                            .id()
+                                                            .as_str()
+                                                            .to_owned();
+                                                    }
+                                                    context
+                                                }),
+                                            super::tools::browser_context::CURRENT_SESSION.scope(
+                                                session.id().as_str().to_owned(),
+                                                super::tools::browser_context::CURRENT_BROWSER_CLIENT.scope(self.browser_client_id.clone(),
+                                                    super::tools::exec_jobs::CURRENT_EXEC_SCOPE.scope(
+                                                        (session.id().as_str().to_owned(), session.generation().to_owned()),
+                                                        registry.execute(&call.name, call.arguments.clone()),
                                                     ),
                                                 ),
                                             ),
                                         ),
-                                    ));
-                                super::run_view::collect_tool_output(
-                                    checkpoint.as_deref(),
-                                    progress,
-                                    &call.call_id,
-                                    work,
-                                )
-                                .await
-                            }
-                        };
-                        if result.as_ref().is_err_and(|error| {
-                            error.is::<super::delivery::StorageFailure>()
-                                || error.is::<crate::remote::tools::EnvironmentUnavailable>()
-                        }) {
-                            return Err(result.unwrap_err());
-                        }
-                        let failed = result.is_err();
-                        let output = match result {
-                            Ok(output) => output,
-                            Err(error) => serde_json::json!({
-                                "error": format!("{error:#}")
-                            })
-                            .into(),
-                        };
-
-                        let shell_failed = call.name == "exec_command"
-                            && !failed
-                            && if output.output["job_id"].is_string() {
-                                output.output["status"] == "failed"
-                            } else {
-                                output.output["timed_out"] == true
-                                    || output.output["exit_code"].as_i64() != Some(0)
-                            };
-                        let details = if call.name == "exec_command" && !failed {
-                            serde_json::json!({
-                                "exit_code": output.output["exit_code"].as_i64(),
-                                "timed_out": output.output["timed_out"].as_bool(),
-                                "job_status": output.output["status"].as_str(),
-                                "stdout_bytes": output.output["stdout"].as_str().map(str::len),
-                                "stderr_bytes": output.output["stderr"].as_str().map(str::len),
-                            })
-                        } else {
-                            serde_json::json!({"error": failed})
-                        };
-                        // Preserve the actual tool result even if journaling fails afterwards.
-                        session.push(Message::ToolResult(ToolResult {
-                            call_id: call.call_id.clone(),
-                            content: output.clone(),
-                        }));
-                        if let Some(cp) = checkpoint.as_deref_mut() {
-                            cp.record.pending_calls.remove(0);
-                            let phase = cp.record.pending_calls.first().map_or(
-                                RunPhase::NeedModel,
-                                |next| RunPhase::NeedTool {
-                                    call_id: next.call_id.clone(),
-                                },
-                            );
-                            cp.save(
-                                session,
-                                phase,
-                                Some(ToolExecution {
-                                    call: call.clone(),
-                                    replay,
-                                    result: Some(output.clone()),
-                                }),
-                            )
-                            .await?;
-                        }
-                        span.finish(
-                            if failed || shell_failed {
-                                "failed"
-                            } else {
-                                "ok"
-                            },
-                            details,
-                        )
-                        .await?;
-
-                        if !failed
-                            && call.name == "update_plan"
-                            && let Some(tx) = progress
-                        {
-                            let plan = TaskPlan::parse(call.arguments.clone())?;
-                            let _ = tx.try_send(AgentEvent::PlanUpdated(plan));
-                        }
-                        if let Some(tx) = progress
-                            && let Ok(event) = tx.try_reserve()
-                        {
-                            if !output.images.is_empty() {
-                                let _ = LIVE_TOOL_IMAGES.try_with(|images| {
-                                    images
-                                        .lock()
-                                        .unwrap()
-                                        .insert(call.call_id.clone(), output.images);
-                                });
-                            }
-                            event.send(AgentEvent::ToolFinished {
-                                call_id: call.call_id.clone(),
-                                failed,
-                                output: output.output.clone(),
-                            });
-                        }
-                    }
-                    Message::User(_) | Message::ToolResult(_) => {
-                        anyhow::bail!("Unexpected message from LLM");
-                    }
-                }
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ));
+                super::run_view::collect_tool_output(
+                    checkpoint.as_deref(),
+                    progress,
+                    &call.call_id,
+                    work,
+                )
+                .await
             }
-
-            if !has_tool_calls {
-                let answer = answer.ok_or_else(|| anyhow::anyhow!("LLM returned no answer"))?;
-                let pending_input = incoming.as_ref().is_some_and(|rx| !rx.is_empty())
-                    || if let Some(cp) = checkpoint.as_ref() {
-                        !cp.store.steering(&cp.record).await?.is_empty()
-                    } else {
-                        false
-                    };
-                if pending_input {
-                    if let Some(tx) = progress {
-                        let _ = tx.send(AgentEvent::Message(answer)).await;
-                    }
-                    if let Some(cp) = checkpoint.as_deref_mut() {
-                        cp.save(session, RunPhase::NeedModel, None).await?;
-                    }
-                    continue;
-                }
-                return Ok(answer);
-            }
+        };
+        if result.as_ref().is_err_and(|error| {
+            error.is::<super::delivery::StorageFailure>()
+                || error.is::<crate::remote::tools::EnvironmentUnavailable>()
+        }) {
+            return Err(result.unwrap_err());
         }
+        let failed = result.is_err();
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => serde_json::json!({
+                "error": format!("{error:#}")
+            })
+            .into(),
+        };
+
+        let shell_failed = call.name == "exec_command"
+            && !failed
+            && if output.output["job_id"].is_string() {
+                output.output["status"] == "failed"
+            } else {
+                output.output["timed_out"] == true || output.output["exit_code"].as_i64() != Some(0)
+            };
+        let details = if call.name == "exec_command" && !failed {
+            serde_json::json!({
+                "exit_code": output.output["exit_code"].as_i64(),
+                "timed_out": output.output["timed_out"].as_bool(),
+                "job_status": output.output["status"].as_str(),
+                "stdout_bytes": output.output["stdout"].as_str().map(str::len),
+                "stderr_bytes": output.output["stderr"].as_str().map(str::len),
+            })
+        } else {
+            serde_json::json!({"error": failed})
+        };
+        // Preserve the actual tool result even if journaling fails afterwards.
+        session.push(Message::ToolResult(ToolResult {
+            call_id: call.call_id.clone(),
+            content: output.clone(),
+        }));
+        if let Some(cp) = checkpoint.as_deref_mut() {
+            cp.record.pending_calls.remove(0);
+            let phase = cp
+                .record
+                .pending_calls
+                .first()
+                .map_or(RunPhase::NeedModel, |next| RunPhase::NeedTool {
+                    call_id: next.call_id.clone(),
+                });
+            cp.save(
+                session,
+                phase,
+                Some(ToolExecution {
+                    call: call.clone(),
+                    replay,
+                    result: Some(output.clone()),
+                }),
+            )
+            .await?;
+        }
+        span.finish(
+            if failed || shell_failed {
+                "failed"
+            } else {
+                "ok"
+            },
+            details,
+        )
+        .await?;
+
+        if !failed
+            && call.name == "update_plan"
+            && let Some(tx) = progress
+        {
+            let plan = TaskPlan::parse(call.arguments.clone())?;
+            let _ = tx.try_send(AgentEvent::PlanUpdated(plan));
+        }
+        if let Some(tx) = progress
+            && let Ok(event) = tx.try_reserve()
+        {
+            if !output.images.is_empty() {
+                let _ = LIVE_TOOL_IMAGES.try_with(|images| {
+                    images
+                        .lock()
+                        .unwrap()
+                        .insert(call.call_id.clone(), output.images);
+                });
+            }
+            event.send(AgentEvent::ToolFinished {
+                call_id: call.call_id.clone(),
+                failed,
+                output: output.output.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self, answer: Self::Answer) -> anyhow::Result<Option<Self::Answer>> {
+        let session = &mut *self.session;
+        let progress = self.progress;
+        let incoming = &self.incoming;
+        let checkpoint = &mut self.checkpoint;
+        let pending_input = incoming.as_ref().is_some_and(|rx| !rx.is_empty())
+            || if let Some(cp) = checkpoint.as_ref() {
+                !cp.store.steering(&cp.record).await?.is_empty()
+            } else {
+                false
+            };
+        if pending_input {
+            if let Some(tx) = progress {
+                let _ = tx.send(AgentEvent::Message(answer)).await;
+            }
+            if let Some(cp) = checkpoint.as_deref_mut() {
+                cp.save(session, RunPhase::NeedModel, None).await?;
+            }
+            return Ok(None);
+        }
+        Ok(Some(answer))
     }
 }
 
@@ -1671,6 +1760,73 @@ mod tests {
         session::SessionId,
         tools::{Tool, UpdatePlanTool},
     };
+
+    #[tokio::test]
+    async fn mixed_reply_feeds_failed_and_successful_calls_back_in_order() {
+        struct Model;
+        #[async_trait::async_trait]
+        impl LlmProvider for Model {
+            async fn generate(
+                &self,
+                context: &LlmContext<'_>,
+                _: &[&dyn Tool],
+                _: Option<&mpsc::Sender<AgentEvent>>,
+            ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                let text = |s: &str| Message::Assistant(AssistantMessage { content: s.into() });
+                if context.messages.len() == 1 {
+                    let call = |id: &str, arguments| {
+                        Message::ToolCall(ToolCall {
+                            call_id: id.into(),
+                            name: "update_plan".into(),
+                            arguments,
+                        })
+                    };
+                    return Ok((
+                        vec![
+                            text("working"),
+                            call("a", serde_json::json!({})),
+                            call(
+                                "b",
+                                serde_json::json!({"plan":[{"step":"Test","status":"completed"}]}),
+                            ),
+                        ],
+                        None,
+                    ));
+                }
+                assert!(matches!(context.messages.as_ref(),
+                    [.., Message::ToolResult(a), Message::ToolResult(b)]
+                    if a.call_id == "a" && a.content.output["error"].is_string()
+                        && b.call_id == "b" && b.content.output == "Plan updated"
+                ));
+                Ok((vec![text("done")], None))
+            }
+        }
+        let agent = Agent::new(
+            Arc::new(Model),
+            ToolRegistry::default().register(Arc::new(UpdatePlanTool)),
+            ContextBuilder::new("test"),
+        );
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut session = Session::new(SessionId::new("mixed"));
+        let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
+        let answer = agent
+            .run(&mut session, input, Some(&tx), None)
+            .await
+            .unwrap();
+        assert_eq!(answer.content, "done");
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AgentEvent::Message(m) => events.push(m.content),
+                AgentEvent::ToolStarted { call_id, .. } => events.push(call_id),
+                AgentEvent::ToolFinished {
+                    call_id, failed, ..
+                } => events.push(format!("{call_id}:{failed}")),
+                _ => {}
+            }
+        }
+        assert_eq!(events, ["working", "a", "a:true", "b", "b:false"]);
+    }
 
     #[tokio::test]
     async fn browser_tools_follow_current_input_not_conversation_history() {

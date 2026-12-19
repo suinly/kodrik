@@ -674,6 +674,32 @@ async fn durable_multiple_calls_preserve_order_and_duplicate_results_are_rejecte
 }
 
 #[tokio::test]
+async fn recovery_dispatches_only_the_remaining_call() {
+    let (dir, runner, models, effects) = setup("multi").await;
+    let path = dir.path().join("state.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER stop_second BEFORE INSERT ON tool_executions WHEN NEW.call_id='call-2' BEGIN SELECT RAISE(FAIL,'crash boundary'); END;").unwrap();
+    assert!(run(&runner).await.is_err());
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    db.execute_batch("DROP TRIGGER stop_second").unwrap();
+    let report = runner
+        .recover(super::recovery::RecoveryTarget::Conversation(
+            SessionId::new("test:chat"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(report.completed.len(), 1, "{:?}", report.blocked);
+    assert_eq!(report.completed[0].1.content, "done");
+    assert_eq!(models.load(Ordering::SeqCst), 2);
+    assert_eq!(effects.load(Ordering::SeqCst), 2);
+    let sessions = read(&path, "sessions");
+    assert_eq!(
+        sessions[0]["messages"][4]["ToolResult"]["call_id"],
+        "call-2"
+    );
+}
+
+#[tokio::test]
 async fn durable_read_policy_is_saved_in_intent() {
     let (dir, r, _, _) = setup("safe").await;
     run(&r).await.unwrap();

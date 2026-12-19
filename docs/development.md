@@ -1,5 +1,28 @@
 # Development
 
+## Classic agent loop
+
+Run the loop with a scripted model and an in-memory tool from the repository root.
+
+```sh
+cargo run --locked -p agent-core --example minimal
+cargo test --locked -p agent-core
+```
+
+The [example](../crates/agent-core/examples/minimal.rs) doubles 21 and checks that
+the next model step sees 42. It needs no credentials, database or running server.
+
+[agent-core](../crates/agent-core/src/lib.rs) drives the sequence of model steps
+and ordered calls. Implement `Host` to try a different model or tool set.
+`generate` can also supply pending calls after a restart. In `execute`, save
+each tool result before returning, including failures the model can handle.
+Returning an error stops the run immediately. Override `finish` to handle
+input that arrived during generation.
+
+Kodrik's [ClassicRun](../src/agent/core.rs) implements this interface for
+ordinary conversations, wakeups and recovery. Keep product-specific tools,
+permissions, billing and checkpoints on that side of the interface.
+
 ## Build and test
 
 Use a current stable Rust toolchain and Node.js 22.22.3+ on 22.x, 24.15+ on 24.x,

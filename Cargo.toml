@@ -1,3 +1,7 @@
+[workspace]
+members = ["crates/agent-core"]
+default-members = [".", "crates/agent-core"]
+
 [package]
 name = "kodrik"
 version = "0.15.0"
@@ -6,6 +10,7 @@ license = "MIT"
 repository = "https://github.com/suinly/kodrik"
 
 [dependencies]
+agent-core = { path = "crates/agent-core" }
 anyhow = "1.0.104"
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["multipart", "ws"] }

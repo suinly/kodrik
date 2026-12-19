@@ -153,6 +153,13 @@ impl ToolRegistry {
         tools
     }
 
+    pub(crate) fn advertised_tool(&self, name: &str) -> anyhow::Result<&dyn Tool> {
+        self.tools
+            .get(name)
+            .map(Arc::as_ref)
+            .ok_or_else(|| anyhow::anyhow!("Advertised tool missing: {name}"))
+    }
+
     pub(crate) fn for_model(&self, messages: &[Message]) -> anyhow::Result<Vec<&dyn Tool>> {
         let mut tools = self
             .list()
