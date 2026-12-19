@@ -23,6 +23,20 @@ Kodrik's [ClassicRun](../src/agent/core.rs) implements this interface for
 ordinary conversations, wakeups and recovery. Keep product-specific tools,
 permissions, billing and checkpoints on that side of the interface.
 
+## Shared tools
+
+Implement [`agent_tools::Tool`](../crates/agent-tools/src/lib.rs) in a separate
+Rust crate to share a tool between hosts. The [Echo test](../crates/agent-tools/tests/shared.rs)
+uses one tool directly and through the classic loop. Run it with
+`cargo test --locked -p agent-tools`. Neither path needs a Kodrik server.
+
+Within Kodrik, `crate::agent::tools::Tool` re-exports the same trait.
+Register implementations in `ToolRegistry` in [bootstrap](../src/bootstrap.rs).
+The host must check availability, permissions and remote leases before
+dispatch. Calling `Tool::execute` directly bypasses those host checks.
+Keep the default `ReplayPolicy::Never` unless repeating an interrupted call
+is safe. Use `Image::from_bytes` to validate image output.
+
 ## Build and test
 
 Use a current stable Rust toolchain and Node.js 22.22.3+ on 22.x, 24.15+ on 24.x,

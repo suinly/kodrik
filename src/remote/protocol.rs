@@ -16,12 +16,7 @@ pub(super) const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::fr
 const MAX_PREVIEW_STREAM_BYTES: usize = 8 * 1024;
 const MAX_PREVIEW_ID_BYTES: usize = 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct EnvironmentKey {
-    pub connection_id: Uuid,
-    pub generation: Uuid,
-}
+pub(crate) use agent_tools::{EnvironmentKey, ToolKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,17 +38,6 @@ pub(crate) struct ToolDescriptor {
     pub description: String,
     pub parameters: Value,
     pub deferred: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ToolKind {
-    Exec,
-    Patch,
-    Image,
-    ReadFile,
-    SearchFiles,
-    Mcp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

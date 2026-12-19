@@ -1,5 +1,5 @@
 use crate::agent::message::Message;
-pub use crate::agent::message::ToolOutput;
+pub use agent_tools::{ReplayPolicy, Tool, ToolOutput};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
@@ -8,43 +8,6 @@ use std::{
 #[cfg(test)]
 #[path = "registry_tests.rs"]
 mod tests;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ReplayPolicy {
-    Never,
-    Safe,
-}
-
-#[async_trait::async_trait]
-pub trait Tool: Send + Sync {
-    fn name(&self) -> String;
-    fn description(&self) -> String;
-    fn parameters(&self) -> serde_json::Value;
-    fn strict_schema(&self) -> bool {
-        true
-    }
-    fn replay_policy(&self) -> ReplayPolicy {
-        ReplayPolicy::Never
-    }
-    fn available(&self) -> bool {
-        true
-    }
-    fn deferred(&self) -> bool {
-        false
-    }
-    /// Deferred identities used to keep provider tool declarations independent of search history.
-    fn discovery_names(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn discovery_definition(&self, _name: &str) -> Option<serde_json::Value> {
-        None
-    }
-    #[allow(private_interfaces)] // Internal provenance hook; public tools need not implement it.
-    fn audit_target(&self) -> Option<crate::remote::tools::AuditTarget> {
-        None
-    }
-    async fn execute(&self, properties: serde_json::Value) -> anyhow::Result<ToolOutput>;
-}
 
 #[derive(Clone, Default)]
 pub struct ToolRegistry {

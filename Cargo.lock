@@ -97,6 +97,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-tools"
+version = "0.1.0"
+dependencies = [
+ "agent-core",
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "image",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2605,6 +2620,7 @@ name = "kodrik"
 version = "0.15.0"
 dependencies = [
  "agent-core",
+ "agent-tools",
  "anyhow",
  "argon2",
  "async-openai",

@@ -1,4 +1,5 @@
 use super::Image;
+pub use agent_tools::{ToolCall, ToolOutput, ToolResult};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -60,36 +61,6 @@ impl UserMessage {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AssistantMessage {
     pub content: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ToolCall {
-    pub call_id: String,
-    pub name: String,
-    pub arguments: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ToolResult {
-    pub call_id: String,
-    #[serde(flatten)]
-    pub content: ToolOutput,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ToolOutput {
-    pub output: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<Image>,
-}
-
-impl From<serde_json::Value> for ToolOutput {
-    fn from(output: serde_json::Value) -> Self {
-        Self {
-            output,
-            images: Vec::new(),
-        }
-    }
 }
 
 pub(crate) fn truncate_tool_outputs(

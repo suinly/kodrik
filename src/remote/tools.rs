@@ -59,14 +59,7 @@ impl ScopeLease {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct AuditTarget {
-    #[serde(default)]
-    pub label: String,
-    pub tool_kind: ToolKind,
-    pub environment: EnvironmentKey,
-    pub project_root: String,
-}
+pub(crate) use agent_tools::AuditTarget;
 
 #[derive(Clone)]
 pub(crate) struct EnvironmentScope {

@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/agent-core"]
-default-members = [".", "crates/agent-core"]
+members = ["crates/agent-core", "crates/agent-tools"]
+default-members = [".", "crates/agent-core", "crates/agent-tools"]
 
 [package]
 name = "kodrik"
@@ -11,6 +11,7 @@ repository = "https://github.com/suinly/kodrik"
 
 [dependencies]
 agent-core = { path = "crates/agent-core" }
+agent-tools = { path = "crates/agent-tools" }
 anyhow = "1.0.104"
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["multipart", "ws"] }
