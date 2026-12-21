@@ -71,6 +71,12 @@ restarts, including that slot's selected session and interrupted requests.
 `kodrik --tui-slot N` opens a specific positive slot (1 is the default slot);
 it fails if another TUI already owns that slot.
 
+In [Herdr App](https://github.com/herdrdev/herdr-app), run `kodrik` directly in a
+pane (not inside a nested tmux). Both standalone and remote TUI report their
+state through [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status):
+idle, working, waiting for approval or an answer, done, or error. Kodrik clears
+its status on exit. The Herdr TUI restart integration described above is separate.
+
 An interrupted request resumes with history already visible and a “Recovering
 session” status. Scrolling, selection and draft editing remain available while
 recovery waits for the model. Enter leaves the draft unsent until recovery finishes;

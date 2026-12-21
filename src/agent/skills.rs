@@ -423,7 +423,11 @@ mod tests {
         installed.sort();
         // Empty source directories may still exist in a developer checkout.
         installed.retain(|name| system.join(name).join("SKILL.md").is_file());
-        assert_eq!(installed, ["self-update", "skill-creator", "web-pages"]);
+        assert_eq!(
+            installed,
+            ["herdr-app", "self-update", "skill-creator", "web-pages"]
+        );
+        assert!(system.join("herdr-app/scripts/herdr_app.py").is_file());
         for name in ["ponytail", "using-superpowers", "design-taste-frontend"] {
             assert!(!system.join(name).exists());
             let user = root

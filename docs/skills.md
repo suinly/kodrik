@@ -99,6 +99,7 @@ The bundle contains these core skills:
 | `skill-creator` | Create and validate user skills and their supporting files. |
 | `self-update` | Fetch upstream changes, build Kodrik and handle a verified service restart. See [Updating and running Kodrik](operations.md). |
 | `web-pages` | Create and update native pages and dashboards. |
+| `herdr-app` | List local Herdr App panes and agent status, read a selected screen, or send an explicitly authorized task to an idle agent. See [Herdr App from chat](herdr-app.md). |
 Ponytail, Superpowers, and Taste Skill are not bundled. You can install them
 separately in `~/.agents/skills` or the current space's skills directory.
 When Kodrik refreshes the built-in bundle, it removes old copies from `.system`

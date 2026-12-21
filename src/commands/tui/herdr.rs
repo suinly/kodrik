@@ -1,4 +1,9 @@
-use std::{ffi::OsString, process::Stdio, time::Duration};
+use std::{
+    ffi::OsString,
+    io::{self, IsTerminal, Write},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::{process::Command, sync::watch, task::JoinHandle};
 
@@ -40,10 +45,33 @@ impl Report {
     }
 }
 
+fn app_status(app: &App, directory_review: bool) -> &'static str {
+    if directory_review || app.approval.is_some() || app.remote_grant.is_some() {
+        return "blocked:app=kodrik:kind=permission";
+    }
+    if app.pending_question.is_some() {
+        return "blocked:app=kodrik:kind=question";
+    }
+    match app.status {
+        Status::Recovering | Status::Working | Status::Stopping => "working:app=kodrik",
+        Status::Done => "done:app=kodrik",
+        Status::Error => "error:app=kodrik",
+        Status::Ready | Status::Stopped => "idle:app=kodrik",
+    }
+}
+
+fn write_app_status(state: &str) {
+    // Same terminal stream as the TUI; do not interleave with a render task.
+    let mut output = io::stderr().lock();
+    let _ = write!(output, "\x1b]7501;state={state}\x1b\\").and_then(|_| output.flush());
+}
+
 #[derive(Default)]
 pub(super) struct Reporter {
     updates: Option<watch::Sender<Option<Report>>>,
     worker: Option<JoinHandle<()>>,
+    app_enabled: bool,
+    last_app_state: Option<&'static str>,
 }
 
 impl Reporter {
@@ -56,6 +84,17 @@ impl Reporter {
     }
 
     fn start_with(resume: Resume) -> Self {
+        if std::env::var_os("HC_TERMINAL_ID").is_some_and(|id| !id.is_empty())
+            && std::env::var_os("TMUX").is_none()
+            && io::stderr().is_terminal()
+        {
+            return Self {
+                app_enabled: true,
+                updates: None,
+                worker: None,
+                last_app_state: None,
+            };
+        }
         if std::env::var("HERDR_ENV").as_deref() != Ok("1") {
             return Self::default();
         }
@@ -106,10 +145,27 @@ impl Reporter {
         Self {
             updates: Some(updates),
             worker: Some(worker),
+            app_enabled: false,
+            last_app_state: None,
         }
     }
 
     pub fn update(&mut self, app: &App) {
+        self.update_with_directory_review(app, false);
+    }
+
+    pub fn update_app_status(&mut self, app: &App, directory_review: bool) {
+        if self.app_enabled {
+            let state = app_status(app, directory_review);
+            if self.last_app_state != Some(state) {
+                write_app_status(state);
+                self.last_app_state = Some(state);
+            }
+        }
+    }
+
+    pub fn update_with_directory_review(&mut self, app: &App, directory_review: bool) {
+        self.update_app_status(app, directory_review);
         if let Some(updates) = &self.updates {
             let report = Report::from_app(app);
             updates.send_if_modified(|current| {
@@ -123,10 +179,23 @@ impl Reporter {
     }
 
     pub async fn finish(&mut self) {
+        self.clear_app_status();
         self.updates.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.await;
         }
+    }
+
+    fn clear_app_status(&mut self) {
+        if self.last_app_state.take().is_some() {
+            write_app_status("clear");
+        }
+    }
+}
+
+impl Drop for Reporter {
+    fn drop(&mut self) {
+        self.clear_app_status();
     }
 }
 
@@ -349,6 +418,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn app_status_distinguishes_completion_errors_and_permission_prompts() {
+        let mut app = App {
+            status: Status::Done,
+            ..Default::default()
+        };
+        assert_eq!(app_status(&app, false), "done:app=kodrik");
+        assert_eq!(app_status(&app, true), "blocked:app=kodrik:kind=permission");
+        app.status = Status::Error;
+        assert_eq!(app_status(&app, false), "error:app=kodrik");
+        app.remote_grant = Some(super::super::app::RemoteGrant {
+            details: "do not report these details".into(),
+            choice: 1,
+        });
+        assert_eq!(app_status(&app, false), "blocked:app=kodrik:kind=permission");
+    }
+
     #[tokio::test]
     async fn coalesces_in_flight_changes_and_reports_session_switches_while_idle() {
         let dir = tempfile::tempdir().unwrap();
@@ -434,6 +520,7 @@ mod tests {
                     "--ignored",
                 ])
                 .env("HERDR_ENV", enabled)
+                .env_remove("HC_TERMINAL_ID")
                 .env("HERDR_BIN_PATH", env.binary)
                 .env("HERDR_PANE_ID", env.pane)
                 .env("HERDR_SOCKET_PATH", env.socket)

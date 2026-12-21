@@ -1447,7 +1447,6 @@ async fn event_loop(
                 .map(|(_, due)| due),
             chrono::Utc::now(),
         );
-        reporter.update(app);
         if let Some(binding) = remote.binding.as_mut()
             && binding.session != remote.session
         {
@@ -1473,6 +1472,7 @@ async fn event_loop(
         if app.should_quit {
             break;
         }
+        reporter.update_with_directory_review(app, prompt.is_some());
         let directory_review = if let Some(prompt) = prompt {
             Some(tui.draw_directory_prompt(prompt, app.language)?)
         } else {

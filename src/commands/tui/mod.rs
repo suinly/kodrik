@@ -728,6 +728,9 @@ async fn run_session_inner(
                         app.status = Status::Error;
                     }
                 }
+                if matches!(app.status, Status::Done | Status::Error) {
+                    reporter.update_app_status(&app, false);
+                }
                 redraw = true;
             }
             _ = history_tick.tick(), if !recovering && idle_inputs.is_some() && app.sessions.is_none()

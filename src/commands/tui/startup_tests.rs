@@ -147,7 +147,7 @@ async fn terminal_recovery_fixture() {
     }
     if matches!(
         case.as_str(),
-        "queued-only" | "queued-before-scan" | "edit-message" | "herdr"
+        "queued-only" | "queued-before-scan" | "edit-message" | "herdr" | "herdr-app"
     ) {
         store.save(&session).await.unwrap();
     } else {
@@ -223,7 +223,7 @@ async fn terminal_recovery_fixture() {
         );
     }
     let session = store.load(session.id()).await.unwrap().unwrap();
-    if case == "herdr" {
+    if matches!(case.as_str(), "herdr" | "herdr-app") {
         let active = store.active_id(&id).await.unwrap();
         assert_ne!(active, id);
         std::fs::write(directory.join("active-session"), active.as_str()).unwrap();
@@ -452,6 +452,7 @@ impl PrivateTerminal {
             .env_remove("HERDR_BIN_PATH")
             .env_remove("HERDR_PANE_ID")
             .env_remove("HERDR_SOCKET_PATH")
+            .env_remove("HC_TERMINAL_ID")
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .stdin(Stdio::from(slave.try_clone().unwrap()))
@@ -462,6 +463,9 @@ impl PrivateTerminal {
                 .env("HERDR_BIN_PATH", directory.join("herdr"))
                 .env("HERDR_PANE_ID", "private-pane")
                 .env("HERDR_SOCKET_PATH", directory.join("private.sock"));
+        }
+        if case == "herdr-app" {
+            command.env_remove("HERDR_ENV").env("HC_TERMINAL_ID", "t1");
         }
         // Give the child its own controlling terminal, isolated from the test runner.
         unsafe {
@@ -521,6 +525,26 @@ impl PrivateTerminal {
         self.master.as_mut().unwrap().write_all(bytes).unwrap();
     }
 }
+#[cfg(unix)]
+#[test]
+fn herdr_app_receives_tui_status_over_the_pty() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut terminal = PrivateTerminal::start_case(directory.path(), "herdr-app");
+    terminal.wait_for(b"\x1b]7501;state=idle:app=kodrik\x1b\\", 0);
+    terminal.send(b"/new\r");
+    terminal.wait_for(b"New session created.", 0);
+    let before_work = terminal.output.len();
+    terminal.send(b"hello\r");
+    terminal.wait_for(b"\x1b]7501;state=working:app=kodrik\x1b\\", before_work);
+    wait_for_model(directory.path());
+    let before_cancel = terminal.output.len();
+    terminal.send(b"\x1b[27u");
+    terminal.wait_for(b"\x1b]7501;state=idle:app=kodrik\x1b\\", before_cancel);
+    terminal.send(b"\x03");
+    terminal.wait_for(b"\x1b]7501;state=clear\x1b\\", before_work);
+    terminal.wait_for(b"test result: ok", 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn herdr_follows_real_tui_work_cancellation_and_exit() {
