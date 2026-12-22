@@ -157,7 +157,8 @@ current interface language. Enter runs the selection, Tab completes it and
 Esc closes the menu. Use `/new` for a fresh conversation and `/sessions`
 to reopen a saved one. The welcome screen lists up to three recent or pinned
 sessions for this project. In terminals at least 100 columns wide and 12 rows
-high, the session picker previews the selected conversation after a short pause.
+high, the local session picker previews the selection after a short pause.
+The remote picker lists sessions without fetching their message history.
 Use `/stats` for exact token counts and the cache percentage. Press Esc or
 start typing to dismiss the report.
 Multiple terminal UI instances keep independent session selections. Type `@` in
@@ -166,15 +167,13 @@ Use the arrow keys to select a result, Enter or Tab to insert its relative path
 without sending the message, or Esc to close the list. File contents aren't attached.
 Launch from the directory where you want shell and file tools to work.
 
-Consecutive successful reads and searches from the same tool and device can
-appear as one row. Use Ctrl+T to expand or collapse received commands and results inline
-in the conversation. The editor and normal chat scrolling remain available;
-there is no separate viewer. Output omitted by the tool itself cannot be
-restored; truncation markers and temporary-file paths remain visible.
-Tool headers separate the device and completion status from the command.
-Commands use a soft-blue `$` line; output stays neutral, with an amber stderr
-label. The compact view keeps the tail of both streams, and Ctrl+T reveals the
-full received arguments and result.
+The local and remote TUI summarize routine tool activity by default. Consecutive
+successful calls to the same tool on the same device can share a row with a
+count and up to two targets. Failures and warnings in the preview stay visible.
+Click a command or tool to toggle its details. In a grouped row, click either
+visible target to expand just that call. Ctrl+T expands or collapses all calls.
+You can keep editing and scrolling in either view.
+Output omitted by the tool itself cannot be restored.
 
 To keep the agent and memory on a server instead, pair your device with
 `kodrik connect`, then launch `kodrik --remote`. Local access starts detached and

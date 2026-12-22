@@ -1430,20 +1430,6 @@ async fn event_loop(
                 )
             }
         });
-        pages.preview(app, |id| {
-            let chat = remote.chat.clone();
-            async move {
-                let snapshot = chat.snapshot(&id).await.ok()?;
-                snapshot
-                    .messages
-                    .iter()
-                    .rev()
-                    .flat_map(|row| row_parts(row).iter().rev())
-                    .find(|part| part["type"] == "text")?["text"]
-                    .as_str()
-                    .map(str::to_owned)
-            }
-        });
         remote.connection_status(app);
         let device_jobs = remote
             .binding

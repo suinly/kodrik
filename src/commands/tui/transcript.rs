@@ -139,6 +139,7 @@ fn preview_lines<'a>(
 impl App {
     pub fn remove_full_tool(&mut self, index: usize) {
         remove_row(&mut self.full_tools, index);
+        remove_row(&mut self.view.tool_overrides, index);
         remove_row(&mut self.job_rows, index);
         remove_row(&mut self.live_tools, index);
         remove_row(&mut self.history_images, index);
@@ -168,39 +169,58 @@ impl App {
             && !key.modifiers.contains(KeyModifiers::ALT)
         {
             self.tools_expanded = !self.tools_expanded;
+            self.view.tool_overrides.clear();
             self.view.clear_selection();
             return true;
         }
         false
     }
 
-    pub(super) fn compact_tools(&self, messages: &mut [AppMessage]) {
+    fn tool_expanded(&self, index: usize) -> bool {
+        self.tools_expanded ^ self.view.tool_overrides.contains_key(&index)
+    }
+
+    pub(super) fn compact_tools(
+        &self,
+        messages: &mut [AppMessage],
+    ) -> HashMap<usize, std::ops::Range<usize>> {
         use super::app::{AppMessageRole, ToolState};
-        if self.tools_expanded {
-            return;
+        let mut second_targets = HashMap::new();
+        if self.tools_expanded && self.view.tool_overrides.is_empty() {
+            return second_targets;
         }
         let lang = self.language;
         let mut start = 0;
         while start < messages.len() {
-            if !matches!(messages[start].role, AppMessageRole::Tool(_)) {
+            if !matches!(messages[start].role, AppMessageRole::Tool(_)) || self.tool_expanded(start)
+            {
                 start += 1;
                 continue;
             }
             let header = messages[start].content.lines().next().unwrap_or_default();
             let tool = super::tool_call_name(header);
+            let running = messages[start].role == AppMessageRole::Tool(ToolState::Running);
             let label = match tool {
+                "read_file" if running => lang.pick("Reading", "Читаю"),
                 "read_file" => lang.pick("Read file", "Чтение файла"),
                 "context_read" => lang.pick("Read context", "Чтение контекста"),
-                "web_read" | "web_fetch" => lang.pick("Web page", "Веб-страница"),
-                "web_search" => lang.pick("Web search", "Поиск в интернете"),
-                "session_search" => lang.pick("Session search", "Поиск по сеансам"),
-                "memory_search" => lang.pick("Memory search", "Поиск в памяти"),
-                "exec_command" => lang.pick("Shell", "Команда"),
-                "apply_patch" => lang.pick("Files", "Файлы"),
-                _ => {
-                    start += 1;
-                    continue;
+                "search_files" => lang.pick("Search files", "Поиск по файлам"),
+                "web_read" | "web_fetch" => lang.pick("Read page", "Чтение страницы"),
+                "web_search" => lang.pick("Search the web", "Поиск в интернете"),
+                "session_search" => lang.pick("Search sessions", "Поиск по сеансам"),
+                "memory_search" => lang.pick("Search memory", "Поиск в памяти"),
+                "exec_command" if running => lang.pick("Running", "Выполняю"),
+                "exec_command" if header.ends_with(lang.pick(" — exit 0", " — код выхода 0")) => {
+                    lang.pick("Ran", "Выполнено")
                 }
+                "exec_command" => lang.pick("Command", "Команда"),
+                "list_agents" => lang.pick("List agents", "Список агентов"),
+                "spawn_agent" => lang.pick("Start agent", "Запуск агента"),
+                "wait_agent" => lang.pick("Wait for agent", "Ожидание агента"),
+                "send_message" => lang.pick("Send message", "Отправка сообщения"),
+                "stop_agent" => lang.pick("Stop agent", "Остановка агента"),
+                "apply_patch" => lang.pick("File changes", "Изменения файлов"),
+                _ => tool,
             };
             let shell = tool == "exec_command";
             let patch = tool == "apply_patch";
@@ -210,7 +230,9 @@ impl App {
                 .enumerate()
                 .take_while(|(offset, row)| {
                     let index = start + offset;
-                    if row.role != AppMessageRole::Tool(ToolState::Success)
+                    if self.tool_expanded(index)
+                        || (running && *offset != 0)
+                        || (!running && row.role != AppMessageRole::Tool(ToolState::Success))
                         || self.history_images.contains_key(&index)
                         || self.job_rows.contains_key(&index)
                         || !self
@@ -221,7 +243,7 @@ impl App {
                         return false;
                     }
                     let row_header = row.content.lines().next().unwrap_or_default();
-                    if patch {
+                    if patch && !running {
                         if !row_header
                             .rsplit_once(" — ")
                             .is_some_and(|(name, _)| name == source)
@@ -231,7 +253,12 @@ impl App {
                     } else if row_header != header {
                         return false;
                     }
-                    if shell
+                    if running {
+                        if !header.ends_with(lang.pick(" — running", " — выполняется"))
+                        {
+                            return false;
+                        }
+                    } else if shell
                         && (!header.ends_with(lang.pick(" — exit 0", " — код выхода 0"))
                             || !row
                                 .content
@@ -241,7 +268,17 @@ impl App {
                     {
                         return false;
                     }
-                    let text = row.content.to_lowercase();
+                    if !running
+                        && !shell
+                        && !patch
+                        && !header.ends_with(lang.pick(" — done", " — готово"))
+                    {
+                        return false;
+                    }
+                    let text = row
+                        .content
+                        .to_lowercase()
+                        .replace(r#""truncated": false"#, "");
                     ![
                         "warning",
                         "stderr",
@@ -255,42 +292,64 @@ impl App {
                     .any(|key| text.contains(key))
                 })
                 .count();
-            if count == 0 || (count == 1 && (shell || patch)) {
-                let len = tool.len();
-                messages[start].content.replace_range(..len, label);
+            if count == 0 {
+                if label != tool {
+                    let content = format!("{label}{}", &messages[start].content[tool.len()..]);
+                    messages[start].content = content;
+                }
                 start += 1;
                 continue;
             }
-            let mut summary = format!("{label}{}", &source[tool.len()..]);
+            let origin = &source[tool.len()..];
+            let mut summary = format!("{label}{origin}");
             if count > 1 {
                 summary.push_str(&format!("  ×{count}"));
             }
-            if shell || patch {
-                summary.push_str("  · Ctrl+T");
-                for row in &messages[start..start + count] {
+            let targets = messages[start..start + count]
+                .iter()
+                .take(2)
+                .filter_map(|row| {
                     let mut lines = row.content.lines();
-                    let header = lines.next().unwrap_or_default();
-                    if shell {
-                        for line in lines.take_while(|line| {
-                            !line.starts_with("│ ") && !is_hidden_line_hint(line)
-                        }) {
-                            super::append_tool_details(&mut summary, line);
-                        }
-                    } else if let Some(status) = header
-                        .strip_prefix(source)
-                        .and_then(|s| s.strip_prefix(" — "))
-                    {
-                        super::append_tool_details(&mut summary, &format!("│ {status}"));
+                    let header = lines.next()?;
+                    if patch && !running {
+                        return header.strip_prefix(source)?.strip_prefix(" — ");
                     }
+                    let detail = lines.next()?;
+                    if shell {
+                        return detail.strip_prefix("$ ");
+                    }
+                    let args = detail
+                        .strip_prefix(super::tool_argument_icon(tool))?
+                        .trim_start();
+                    [
+                        "query: ",
+                        "pattern: ",
+                        "url: ",
+                        "path: ",
+                        "file_path: ",
+                        "patch: ",
+                    ]
+                    .into_iter()
+                    .find_map(|key| args.split(" · ").find_map(|pair| pair.strip_prefix(key)))
+                })
+                .collect::<Vec<_>>();
+            if !targets.is_empty() {
+                let target = super::short(&targets.join(", "), 72);
+                if patch && !running && count == 1 {
+                    summary = format!("{target}{origin}");
+                } else {
+                    if let [first, _] = targets.as_slice() {
+                        let offset = summary.len() + 2;
+                        second_targets
+                            .insert(start, offset + first.len() + 2..offset + target.len());
+                    }
+                    summary.push_str(&format!("  {target}"));
                 }
-            } else {
-                if count == 1
-                    && let Some(detail) = messages[start].content.lines().nth(1)
-                {
-                    summary.push_str(&format!("  {detail}"));
+                if count > 2 {
+                    summary.push_str(" …");
                 }
-                summary.push_str("  · Ctrl+T");
             }
+            summary.push_str("  · Ctrl+T");
             messages[start].content = summary;
             // Keep transcript indices stable for images, navigation and expanded results.
             for row in &mut messages[start + 1..start + count] {
@@ -298,6 +357,7 @@ impl App {
             }
             start += count;
         }
+        second_targets
     }
 
     pub fn display_messages(&self) -> Vec<AppMessage> {
@@ -320,13 +380,14 @@ impl App {
             .take(end)
             .enumerate()
             .map(|(index, message)| {
+                let expanded = self.tool_expanded(index);
                 let mut message = message.clone();
                 if let Some(full) = self.full_tools.get(&index) {
                     let (header, compact) = message
                         .content
                         .split_once('\n')
                         .unwrap_or((&message.content, ""));
-                    if self.tools_expanded && !full.is_empty() {
+                    if expanded && !full.is_empty() {
                         message.content = format!("{header}\n{full}");
                     } else if !full.is_empty()
                         && super::tool_call_name(header) != "exec_command"
@@ -350,7 +411,7 @@ impl App {
                             .content
                             .replace_range(header.len()..end, &format!(" — {label}"));
                     }
-                    let details = if self.tools_expanded {
+                    let details = if expanded {
                         super::expanded_job_output(output, self.language)
                     } else {
                         super::preview_job_output(output, self.language)
@@ -371,7 +432,7 @@ impl App {
                             continue;
                         }
                         super::append_tool_details(&mut message.content, &format!("│ {stream}"));
-                        let shown = if self.tools_expanded {
+                        let shown = if expanded {
                             expanded_result(&text)
                         } else {
                             preview_lines(text.lines().rev(), self.language, true)

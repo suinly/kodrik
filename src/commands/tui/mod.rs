@@ -1598,6 +1598,19 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
         app.compacting = false;
         app.compaction_progress = None;
     }
+    app.view.tool_overrides.retain(|&index, _| {
+        !source_changed
+            && app
+                .messages
+                .get(index)
+                .zip(saved.messages.get(index))
+                .is_some_and(|(old, new)| {
+                    old.content == new.content
+                        || (old.role == AppMessageRole::Tool(ToolState::Running)
+                            && tool_call_name(&old.content) == tool_call_name(&new.content)
+                            && old.content.lines().nth(1) == new.content.lines().nth(1))
+                })
+    });
     app.messages = saved.messages;
     app.history_images = saved.history_images;
     app.full_tools = saved.full_tools;

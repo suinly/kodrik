@@ -857,7 +857,7 @@ fn recovery_remains_interactive() {
     let since = terminal.output.len();
     terminal.send(b"\x1b[<65;10;5M");
     terminal.wait_for(b"resume-me", since);
-    terminal.send(b"\x1b[<0;4;17M\x1b[<32;12;17M\x1b[<0;12;17m");
+    terminal.send(b"\x1b[<0;4;16M\x1b[<32;12;16M\x1b[<0;12;16m");
     terminal.wait_for(b"\x1b]52;c;cmVzdW1lLW1l\x07", 0);
     terminal.send(b"\x1b[27u\x1b[27u");
     terminal.wait_for(b"Stopped", 0);

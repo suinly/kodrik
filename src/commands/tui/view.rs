@@ -127,7 +127,7 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
         let (icon, color) = match message.role {
             AppMessageRole::Tool(super::app::ToolState::Running) => ("⠹", Color::Yellow),
             AppMessageRole::Tool(super::app::ToolState::Failed) => ("✗", Color::Red),
-            _ => ("✓", Color::Green),
+            _ => ("●", Color::Green),
         };
         let command_lines = ui::tool_command_lines(message);
         for (index, line) in message.content.split('\n').enumerate() {
@@ -329,6 +329,9 @@ pub struct InputRows<'a> {
 #[derive(Default)]
 pub struct View {
     pub plan_expanded: bool,
+    pub(super) tool_overrides: std::collections::HashMap<usize, ()>,
+    pub(super) second_targets: std::collections::HashMap<usize, Range<usize>>,
+    focus_tool: Option<usize>,
     pub plan_area: Rect,
     document: Document,
     selection: Option<Selection>,
@@ -483,6 +486,9 @@ impl View {
             }
         }
         self.position(scroll);
+        if let Some(index) = self.focus_tool.take() {
+            self.focus_message(index, scroll);
+        }
     }
 
     fn active_document(&self) -> &Document {
@@ -713,6 +719,31 @@ impl View {
         (!text.is_empty()).then_some(text)
     }
 
+    fn clicked_tool(&self) -> Option<usize> {
+        let selection = self.selection.as_ref()?;
+        if self.picker || !selection.dragging || selection.moved {
+            return None;
+        }
+        let point = selection.anchor;
+        let document = &selection.document;
+        let block = document.ends.partition_point(|end| *end <= point.row);
+        let entry = document.blocks.get(block)?;
+        let row = document.row(point.row)?;
+        if !matches!(entry.role, Some(AppMessageRole::Tool(_)))
+            || !row.semantic
+            || point.column >= row.display.width() as u16
+        {
+            return None;
+        }
+        // Block zero is reserved for the startup banner.
+        let index = block.checked_sub(1)?;
+        let second = self
+            .second_targets
+            .get(&index)
+            .is_some_and(|range| range.contains(&row.byte_at(point.column, false)));
+        Some(index + usize::from(second))
+    }
+
     pub fn mouse(&mut self, event: MouseEvent, scroll: &mut usize) -> Option<String> {
         let pointer = Position::new(event.column, event.row);
         if !self.picker
@@ -753,6 +784,12 @@ impl View {
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(pointer),
             MouseEventKind::Up(MouseButton::Left) => {
                 self.drag_to(pointer);
+                if let Some(index) = self.clicked_tool() {
+                    if self.tool_overrides.insert(index, ()).is_some() {
+                        self.tool_overrides.remove(&index);
+                    }
+                    self.focus_tool = Some(index);
+                }
                 let text = self.selected_text();
                 if let Some(selection) = &mut self.selection {
                     selection.dragging = false;
@@ -1136,6 +1173,52 @@ mod tests {
         mouse(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
         mouse(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
         mouse(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1)
+    }
+
+    #[test]
+    fn click_toggles_only_the_targeted_command_and_drag_still_copies() {
+        let mut app = App::default();
+        for (index, cmd) in ["echo привет", "pwd"].into_iter().enumerate() {
+            let full = format!("$ {cmd}\n│ result-{index}");
+            app.messages.push(AppMessage {
+                role: AppMessageRole::Tool(super::super::app::ToolState::Success),
+                content: format!("exec_command — exit 0\n{full}"),
+            });
+            app.full_tools.insert(index, full);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let click = |app: &mut App, (x, y)| {
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                assert_eq!(mouse(app, kind, x, y), None);
+            }
+        };
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        click(&mut app, find(&terminal, "pwd"));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(!app.view.document.blocks[1].content.contains("result-0"));
+        assert!(app.view.document.blocks[2].content.contains("result-1"));
+        let (x, y) = find(&terminal, "$ pwd");
+        assert_eq!(
+            select(&mut app, (x, y), (x + 4, y)).as_deref(),
+            Some("$ pwd")
+        );
+        assert!(app.view.tool_overrides.contains_key(&1));
+        click(&mut app, (x, y));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        find(&terminal, "×2");
+        assert!(app.view.tool_overrides.is_empty());
+        click(&mut app, find(&terminal, "привет"));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(app.view.document.blocks[1].content.contains("result-0"));
+        assert!(!app.view.document.blocks[2].content.contains("result-1"));
+        app.update(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+        ));
+        assert!(app.tools_expanded && app.view.tool_overrides.is_empty());
     }
 
     #[test]

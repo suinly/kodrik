@@ -26,6 +26,18 @@ pub fn selection() -> Color {
 pub fn accent() -> Color {
     pair(0x89b4fa, 0x1e66f5)
 }
+pub fn working_star(frame: usize) -> (&'static str, Color) {
+    match (frame % 12).abs_diff(6) {
+        0 => ("·", pair(0x6076a0, 0x879bd0)),
+        1 => ("·", pair(0x6a85b6, 0x708dd8)),
+        2 => ("✧", pair(0x7495cd, 0x547fe2)),
+        3 => ("✧", pair(0x7fa5e4, 0x3972ec)),
+        4 => ("✦", accent()),
+        5 => ("✦", pair(0xa6c8fc, 0x1856dc)),
+        _ => ("✦", pair(0xc2dcff, 0x1246c4)),
+    }
+}
+
 pub fn muted() -> Color {
     pair(0xa6adc8, 0x5c5f77)
 }

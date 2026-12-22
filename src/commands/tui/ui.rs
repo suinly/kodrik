@@ -188,7 +188,11 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 ));
             }
             lines.push(line);
-            if index == app.session_index && area.width >= 100 && area.height >= 12 {
+            if app.remote_server.is_none()
+                && index == app.session_index
+                && area.width >= 100
+                && area.height >= 12
+            {
                 if let Some(preview) = entry.preview.as_deref().filter(|s| !s.is_empty()) {
                     lines.push(Line::styled(
                         literal_text(preview).replace('\n', " "),
@@ -360,12 +364,16 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             .saturating_add(1)
             .min(available_plan_height)
     } else {
-        0
+        // The plan already includes the blank row above the editor.
+        u16::from(!has_picker && !question_visible)
     };
     let history_height = area.height.saturating_sub(footer_height + plan_height);
     // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
     let mut messages = app.display_messages();
-    app.compact_tools(&mut messages);
+    let second_targets = app.compact_tools(&mut messages);
+    if app.view.selection_id().is_none() {
+        app.view.second_targets = second_targets;
+    }
     app.view
         .tool_started
         .retain(|id, _| app.pending_tools.contains_key(id));
@@ -576,6 +584,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         }
     }
 
+    let mut icon_color = Color::Gray;
     let (animation_frame, state, mut versions) =
         if question_visible && app.pending_question.is_some() {
             (
@@ -668,12 +677,12 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                     String::new(),
                 ),
                 Status::Stopped => ("■", language.pick("Stopped", "Остановлено"), String::new()),
-                Status::Working => (
-                    FRAMES[app.animation_frame % FRAMES.len()],
-                    working_state.as_str(),
-                    String::new(),
-                ),
-                Status::Done => ("✓", language.pick("Done", "Готово"), String::new()),
+                Status::Working => {
+                    let (star, color) = theme::working_star(app.animation_frame);
+                    icon_color = color;
+                    (star, working_state.as_str(), String::new())
+                }
+                Status::Done => ("●", language.pick("Done", "Готово"), String::new()),
                 Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
             }
         };
@@ -731,7 +740,8 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else if command_height > 0 {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::raw(format!(" {animation_frame} {state}")),
+                Span::styled(format!(" {animation_frame} "), icon_color),
+                Span::raw(state),
                 Span::styled(
                     format!(
                         "{versions}{elapsed}{background}{questions}{}{}{}{}",
@@ -1468,6 +1478,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_command_keeps_live_diagnostics_and_failed_output() {
+        let mut app = App {
+            language: crate::i18n::Language::Ru,
+            ..Default::default()
+        };
+        app.push_tool_message("exec_command — выполняется\n$ cargo test".into());
+        app.full_tools.insert(0, "$ cargo test".into());
+        let compact = |app: &App| {
+            let mut rows = app.display_messages();
+            app.compact_tools(&mut rows);
+            rows.remove(0).content
+        };
+        app.live_tools.insert(
+            0,
+            crate::agent::tools::exec_command::LiveOutput {
+                stdout: "building".into(),
+                stderr: String::new(),
+            },
+        );
+        assert_eq!(compact(&app), "Выполняю  cargo test  · Ctrl+T");
+        app.tools_expanded = true;
+        assert!(compact(&app).contains("building"));
+        app.tools_expanded = false;
+        app.live_tools.get_mut(&0).unwrap().stderr = "diagnostic".into();
+        assert!(compact(&app).contains("diagnostic"));
+        app.live_tools.clear();
+        app.messages[0].role = AppMessageRole::Tool(ToolState::Success);
+        app.messages[0].content = "exec_command — код выхода 0\n$ cargo test\n│ ok".into();
+        assert_eq!(compact(&app), "Выполнено  cargo test  · Ctrl+T");
+        app.messages[0].role = AppMessageRole::Tool(ToolState::Failed);
+        app.messages[0].content = "exec_command — код выхода 1\n$ cargo test\n│ panic".into();
+        assert!(compact(&app).contains("panic"));
+    }
+
+    #[test]
     fn grouped_commands_and_edits_keep_warnings_and_expand_losslessly() {
         let mut app = App::default();
         for (i, content) in [
@@ -1489,13 +1534,11 @@ mod tests {
         }
         let mut rows = app.display_messages();
         app.compact_tools(&mut rows);
-        assert!(
-            rows[0].content.contains("Shell · mac  ×2") && rows[0].content.contains("$ one\n$ two")
-        );
+        assert_eq!(rows[0].content, "Ran · mac  ×2  one, two  · Ctrl+T");
         assert!(rows[1].content.is_empty());
         assert!(rows[2].content.contains("warning: review"));
         assert!(
-            rows[3].content.contains("Files  ×2")
+            rows[3].content.contains("File changes  ×2")
                 && rows[3].content.contains("a.rs (+1 -2)")
                 && rows[3].content.contains("b.rs (+2 -0)")
         );
@@ -1506,6 +1549,33 @@ mod tests {
         for (actual, original) in expanded.iter().zip(&app.messages) {
             assert_eq!(actual.content, original.content);
         }
+    }
+
+    #[test]
+    fn compact_search_shows_query_instead_of_result_metadata() {
+        let mut app = App::default();
+        for truncated in [false, true] {
+            super::super::show_progress(
+                &mut app,
+                crate::agent::AgentEvent::ToolStarted {
+                    call_id: "search".into(),
+                    name: "search_files · laptop".into(),
+                    arguments: serde_json::json!({"path":"src", "query":"привет"}),
+                },
+            );
+            super::super::show_progress(
+                &mut app,
+                crate::agent::AgentEvent::ToolFinished {
+                    call_id: "search".into(),
+                    failed: false,
+                    output: serde_json::json!({"matches":[], "truncated":truncated}),
+                },
+            );
+        }
+        let mut rows = app.display_messages();
+        app.compact_tools(&mut rows);
+        assert_eq!(rows[0].content, "Search files · laptop  привет  · Ctrl+T");
+        assert!(rows[1].content.contains(r#""truncated": true"#));
     }
 
     #[test]
@@ -1607,6 +1677,17 @@ mod tests {
         let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
         assert!(
             text.contains("Today") && text.contains("Last answer") && text.contains("id-one"),
+            "{text}"
+        );
+        app.remote_server = Some("server".into());
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        assert!(
+            text.contains("Today") && text.contains("Recent title"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Last answer") && !text.contains("id-one"),
             "{text}"
         );
     }
@@ -1875,17 +1956,18 @@ mod tests {
                         .starts_with(text)
                 })
             };
-            let y = find("│ first line").unwrap();
-            assert_eq!(buffer[(1, y - 1)].fg, theme::color(Color::Green));
-            assert_eq!(buffer[(3, y)].fg, theme::muted());
-            assert!(buffer[(3, y)].modifier.contains(Modifier::DIM));
-            assert_eq!(buffer[(5, y)].fg, theme::muted());
-            assert!(!buffer[(5, y)].modifier.contains(Modifier::DIM));
+            let y = find("example_tool").unwrap();
+            assert_eq!(buffer[(1, y)].symbol(), "●");
+            assert_eq!(buffer[(1, y)].fg, theme::color(Color::Green));
+            assert_eq!(find("│ first line").is_some(), expanded);
             assert_eq!(find("│ last line").is_some(), expanded);
-            let hidden = find("+ 1 line (Ctrl+T to expand)");
-            assert_eq!(hidden.is_none(), expanded);
-            if let Some(y) = hidden {
-                assert!(buffer[(3, y)].modifier.contains(Modifier::DIM));
+            if expanded {
+                assert_eq!(buffer[(3, y + 1)].fg, theme::muted());
+                assert!(buffer[(3, y + 1)].modifier.contains(Modifier::DIM));
+                assert_eq!(buffer[(5, y + 1)].fg, theme::muted());
+                assert!(!buffer[(5, y + 1)].modifier.contains(Modifier::DIM));
+            } else {
+                assert!(find("example_tool  · Ctrl+T").is_some());
             }
             app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
         }
@@ -1947,7 +2029,10 @@ mod tests {
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let buffer = terminal.backend().buffer();
             assert_eq!(buffer[(0, 0)].bg, Color::Reset);
-            assert_eq!(buffer[(79, 21)].bg, Color::Reset);
+            assert!(screen_lines(&terminal).nth(19).unwrap().trim().is_empty());
+            let editor = &buffer.content[20 * 80..23 * 80];
+            assert!(editor.iter().all(|cell| cell.bg == theme::surface()));
+            assert_eq!(buffer[(79, 23)].bg, Color::Reset);
             let answer = screen_lines(&terminal)
                 .position(|row| row.contains("Answer"))
                 .unwrap() as u16;
@@ -1962,17 +2047,26 @@ mod tests {
     }
 
     #[test]
-    fn status_has_one_blank_row_after_the_reply() {
+    fn status_has_one_blank_row_on_each_side() {
         let mut app = App::default();
         app.push_kodrik_message("Last reply".into());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for (status, label) in [(Status::Working, "Working"), (Status::Done, "Done")] {
+        for (status, label) in [(Status::Working, "Working"), (Status::Done, "● Done")] {
             app.status = status;
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let rows = screen_lines(&terminal).collect::<Vec<_>>();
             let y = rows.iter().position(|row| row.contains(label)).unwrap();
             assert!(rows[y - 2].contains("Last reply"));
             assert!(rows[y - 1].trim().is_empty());
+            assert!(rows[y + 1].trim().is_empty());
+            assert_eq!(
+                terminal.backend().buffer()[(0, y as u16 + 1)].bg,
+                Color::Reset
+            );
+            assert_eq!(
+                terminal.backend().buffer()[(0, y as u16 + 2)].bg,
+                theme::surface()
+            );
             assert_eq!(terminal.get_cursor_position().unwrap().y, 21);
         }
     }
@@ -2631,10 +2725,8 @@ mod tests {
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let after = lines(&terminal);
             let status = &after[status_row];
-            assert!(
-                status.contains(language.pick("Compacting context", "Сжимаю контекст")),
-                "{status}"
-            );
+            let label = language.pick("Compacting context", "Сжимаю контекст");
+            assert!(status.contains(label), "{status}");
             assert!(status.contains("40%"), "{status}");
             assert!(status.contains("1:15"), "{status}");
             assert!(!status.contains("10:00"), "only one timer: {status}");
@@ -2643,7 +2735,7 @@ mod tests {
                 status.contains(language.pick("Esc to stop", "Esc для остановки")),
                 "{status}"
             );
-            assert!(status.contains(FRAMES[0]));
+            assert!(status.starts_with(" ✦ "));
             assert!(!after.join("\n").contains(working));
             assert!(
                 !after
@@ -2654,9 +2746,16 @@ mod tests {
                 after.iter().position(|line| line.contains(" ❯ ")),
                 Some(input_row)
             );
-            app.animation_frame = 1;
-            terminal.draw(|frame| render(&mut app, frame)).unwrap();
-            assert!(lines(&terminal)[status_row].contains(FRAMES[1]));
+            for (frame_index, icon) in [(3, "✧"), (6, "·"), (9, "✧"), (12, "✦")] {
+                app.animation_frame = frame_index;
+                terminal.draw(|frame| render(&mut app, frame)).unwrap();
+                let row = &lines(&terminal)[status_row];
+                assert!(row.starts_with(&format!(" {icon} {label}")));
+                assert_eq!(
+                    terminal.backend().buffer()[(1, status_row as u16)].fg,
+                    theme::working_star(frame_index).1
+                );
+            }
             app.compacting = false;
             app.compaction_progress.as_mut().unwrap().finished_at = Some(chrono::Utc::now());
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -2988,7 +3087,8 @@ mod tests {
         assert!(!rows[plan - 1].contains("Fix"));
         let last_step = rows.iter().position(|row| row.contains("Verify")).unwrap();
         assert!(rows[last_step + 1].trim().is_empty());
-        assert!(rows[last_step + 2].contains("──"));
+        assert!(rows[last_step + 2].trim().is_empty());
+        assert!(rows[last_step + 4].trim().is_empty());
     }
 
     #[test]
@@ -3290,11 +3390,12 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert!(row(10).trim().is_empty());
-        assert!(row(12).contains("question"));
+        assert!(row(9).trim().is_empty());
+        assert!(row(11).contains("question"));
+        assert!(row(12).trim().is_empty());
+        assert_eq!(buffer[(0, 12)].bg, theme::surface());
         assert!(row(13).trim().is_empty());
-        assert_eq!(buffer[(0, 13)].bg, theme::surface());
-        assert!(row(14).trim().is_empty());
-        assert!(row(15).contains("reply"));
+        assert!(row(14).contains("reply"));
+        assert!(row(15).trim().is_empty());
     }
 }

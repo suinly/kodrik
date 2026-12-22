@@ -4,16 +4,11 @@ use ratatui::{
     layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Paragraph},
 };
 
 pub fn editor(frame: &mut Frame, area: Rect) {
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::TOP | Borders::BOTTOM)
-            .border_style(Style::default().fg(theme::muted()).dim()),
-        area,
-    );
+    frame.render_widget(Block::new().style(theme::panel()), area);
     if area.height > 2 {
         frame.render_widget(
             Paragraph::new(" ❯").style(Style::default().fg(theme::accent()).bold()),
