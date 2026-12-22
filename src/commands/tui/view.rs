@@ -17,7 +17,7 @@ use ratatui::{
 
 use super::{
     app::{AppMessage, AppMessageRole},
-    ui,
+    theme, ui,
 };
 
 #[derive(Clone)]
@@ -120,14 +120,14 @@ struct Block {
 // Tool output may exceed u16::MAX rows. Build semantic rows directly, never a full buffer.
 fn tool_block(message: &AppMessage, width: u16) -> Block {
     let mut rows = Vec::new();
-    if width > 0 {
+    if width > 0 && !message.content.is_empty() {
         rows.push(Row::blank(width, Color::Reset));
         let x = 3.min(width.saturating_sub(1));
         let available = (width - x) as usize;
         let (icon, color) = match message.role {
-            AppMessageRole::Tool(super::app::ToolState::Running) => ("○", Color::Yellow),
-            AppMessageRole::Tool(super::app::ToolState::Failed) => ("●", Color::Red),
-            _ => ("●", Color::Green),
+            AppMessageRole::Tool(super::app::ToolState::Running) => ("⠹", Color::Yellow),
+            AppMessageRole::Tool(super::app::ToolState::Failed) => ("✗", Color::Red),
+            _ => ("✓", Color::Green),
         };
         let command_lines = ui::tool_command_lines(message);
         for (index, line) in message.content.split('\n').enumerate() {
@@ -162,7 +162,7 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                             " ".repeat(x as usize),
                             if margin == 2 { "│ " } else { "│" }
                         ),
-                        Style::default().fg(ui::COMMAND_COLOR),
+                        Style::default().fg(theme::accent()),
                     )
                 } else if rows.len() == 1 && x >= 2 {
                     Span::styled(
@@ -339,6 +339,7 @@ pub struct View {
     last_scroll: usize,
     cached_width: u16,
     pub(super) startup_detail: String,
+    pub(super) tool_started: std::collections::HashMap<String, std::time::Instant>,
     pub(super) image_cell: Option<(u32, u32)>,
     pub(super) preview_sizes: std::collections::HashMap<usize, Vec<(usize, u16, u16)>>,
     picker: bool,
@@ -387,28 +388,49 @@ impl View {
             }
             self.cached_width = area.width;
             if !picker && area.width > 0 {
-                let detail = &self.startup_detail;
+                let compact = height < 8;
+                let detail = if messages.is_empty() {
+                    self.startup_detail.as_str()
+                } else {
+                    ""
+                };
+                let key = format!("{}:{compact}:{detail}", messages.is_empty());
                 if self
                     .document
                     .blocks
                     .first()
-                    .is_none_or(|block| block.content != *detail)
+                    .is_none_or(|block| block.content != key)
                 {
-                    let logo_height = ui::logo_height(area.width);
-                    let version_row = logo_height + 1;
-                    let height = version_row + 1;
-                    let mut logo = Buffer::empty(Rect::new(0, 0, area.width, height));
-                    ui::render_logo(&mut logo);
-                    let line = if detail.is_empty() {
-                        ui::VERSION.to_owned()
+                    let version_row = if compact {
+                        1
                     } else {
-                        format!("{} · {detail}", ui::VERSION)
+                        ui::logo_height(area.width) + 1
                     };
-                    ui::render_startup_line(&mut logo, version_row, &line);
+                    let rows = if messages.is_empty() {
+                        version_row + detail.lines().count().max(1) as u16
+                    } else {
+                        0
+                    };
+                    let mut logo = Buffer::empty(Rect::new(0, 0, area.width, rows));
+                    if messages.is_empty() {
+                        if compact {
+                            ui::render_startup_line(&mut logo, 0, "kodrik");
+                        } else {
+                            ui::render_logo(&mut logo);
+                        }
+                        let line = if detail.is_empty() {
+                            ui::VERSION.to_owned()
+                        } else {
+                            format!("{} · {detail}", ui::VERSION)
+                        };
+                        for (i, line) in line.lines().enumerate() {
+                            ui::render_startup_line(&mut logo, version_row + i as u16, line);
+                        }
+                    }
                     let block = Arc::new(Block {
-                        content: detail.clone(),
+                        content: key,
                         role: None,
-                        rows: (0..height).map(|y| Row::capture(&logo, y)).collect(),
+                        rows: (0..rows).map(|y| Row::capture(&logo, y)).collect(),
                         previews: Vec::new(),
                     });
                     if let Some(first) = self.document.blocks.first_mut() {
@@ -519,7 +541,7 @@ impl View {
         let start = start.saturating_add(1);
         let height = usize::from(self.history_height);
         let len = self.document.history_len();
-        if end - start > height || start < self.top {
+        if end.saturating_sub(start) > height || start < self.top {
             *scroll = len.saturating_sub(start + height);
         } else if end > self.top + height {
             *scroll = len.saturating_sub(end);
@@ -550,7 +572,7 @@ impl View {
                 }) {
                     buffer.set_style(
                         Rect::new(self.area.x, self.area.y + y, self.area.width, 1),
-                        Style::default().bg(Color::Rgb(69, 71, 90)),
+                        Style::default().bg(theme::focus()),
                     );
                 }
             }
@@ -615,7 +637,7 @@ impl View {
                 };
                 for x in from..to {
                     buffer[(x, y)]
-                        .set_bg(Color::Rgb(69, 87, 125))
+                        .set_bg(theme::selection())
                         .set_fg(Color::White);
                 }
             }
@@ -903,10 +925,7 @@ mod tests {
             for index in [3, 4] {
                 let row = &block.rows[index];
                 assert!(row.display.spans[0].content.ends_with("│ "));
-                assert_eq!(
-                    row.display.spans[0].style.fg,
-                    Some(Color::Rgb(140, 180, 220))
-                );
+                assert_eq!(row.display.spans[0].style.fg, Some(theme::accent()));
                 assert!(!row.source.contains('│'));
             }
             assert_eq!(block.rows[5].display.spans[1].style.fg, Some(Color::Gray));
@@ -1022,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_logo_shows_connection_and_updates_without_rebuilding_history() {
+    fn active_history_hides_the_logo_and_reuses_message_blocks_on_reconnect() {
         let mut view = View::default();
         let area = Rect::new(0, 0, 80, 24);
         let mut scroll = 0;
@@ -1037,13 +1056,7 @@ mod tests {
             view.startup_detail = line.clone();
             view.prepare(&messages, area, 17, &mut scroll, false);
             let logo = &view.document.blocks[0];
-            assert_eq!(logo.rows.len(), 6);
-            assert!(logo.rows[4].source.trim().is_empty());
-            assert_eq!(
-                logo.rows[5].source.trim(),
-                format!("{} · {line}", ui::VERSION)
-            );
-            assert!(logo.rows[0].source.trim().is_empty());
+            assert!(logo.rows.is_empty());
             assert!(Arc::ptr_eq(&message, &view.document.blocks[1]));
         }
     }
@@ -1067,7 +1080,7 @@ mod tests {
         assert!(app.view.selection_id().is_none());
         find(&terminal, "Plan · 1/1");
         find(&terminal, "Inspect");
-        find(&terminal, "Ready");
+        find(&terminal, "What shall");
     }
 
     #[test]
@@ -1211,7 +1224,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert_eq!(
             terminal.backend().buffer()[(x + 1, y)].bg,
-            Color::Rgb(69, 87, 125)
+            theme::selection()
         );
     }
 
@@ -1345,7 +1358,7 @@ mod tests {
         );
         app.sessions = Some(vec![(
             crate::agent::session::SessionId::new("session-id"),
-            "session title".into(),
+            crate::commands::tui::session_picker::Entry::new("session title".into(), None, false),
         )]);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let (x, y) = find(&terminal, "session title");
@@ -1516,7 +1529,7 @@ mod tests {
         assert_eq!(app.view.selected_text().as_deref(), Some("test-model"));
         app.view.clear_selection();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert_eq!(row(&terminal).trim(), "◇ AI review · new-model");
+        assert!(row(&terminal).trim().starts_with("◇ AI review · new-model"));
     }
 
     #[test]

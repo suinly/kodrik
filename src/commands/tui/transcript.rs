@@ -174,6 +174,132 @@ impl App {
         false
     }
 
+    pub(super) fn compact_tools(&self, messages: &mut [AppMessage]) {
+        use super::app::{AppMessageRole, ToolState};
+        if self.tools_expanded {
+            return;
+        }
+        let lang = self.language;
+        let mut start = 0;
+        while start < messages.len() {
+            if !matches!(messages[start].role, AppMessageRole::Tool(_)) {
+                start += 1;
+                continue;
+            }
+            let header = messages[start].content.lines().next().unwrap_or_default();
+            let tool = super::tool_call_name(header);
+            let label = match tool {
+                "read_file" => lang.pick("Read file", "Чтение файла"),
+                "context_read" => lang.pick("Read context", "Чтение контекста"),
+                "web_read" | "web_fetch" => lang.pick("Web page", "Веб-страница"),
+                "web_search" => lang.pick("Web search", "Поиск в интернете"),
+                "session_search" => lang.pick("Session search", "Поиск по сеансам"),
+                "memory_search" => lang.pick("Memory search", "Поиск в памяти"),
+                "exec_command" => lang.pick("Shell", "Команда"),
+                "apply_patch" => lang.pick("Files", "Файлы"),
+                _ => {
+                    start += 1;
+                    continue;
+                }
+            };
+            let shell = tool == "exec_command";
+            let patch = tool == "apply_patch";
+            let source = header.rsplit_once(" — ").map_or(header, |(name, _)| name);
+            let count = messages[start..]
+                .iter()
+                .enumerate()
+                .take_while(|(offset, row)| {
+                    let index = start + offset;
+                    if row.role != AppMessageRole::Tool(ToolState::Success)
+                        || self.history_images.contains_key(&index)
+                        || self.job_rows.contains_key(&index)
+                        || !self
+                            .full_tools
+                            .get(&index)
+                            .is_some_and(|full| !full.is_empty())
+                    {
+                        return false;
+                    }
+                    let row_header = row.content.lines().next().unwrap_or_default();
+                    if patch {
+                        if !row_header
+                            .rsplit_once(" — ")
+                            .is_some_and(|(name, _)| name == source)
+                        {
+                            return false;
+                        }
+                    } else if row_header != header {
+                        return false;
+                    }
+                    if shell
+                        && (!header.ends_with(lang.pick(" — exit 0", " — код выхода 0"))
+                            || !row
+                                .content
+                                .lines()
+                                .nth(1)
+                                .is_some_and(|cmd| cmd.starts_with("$ ")))
+                    {
+                        return false;
+                    }
+                    let text = row.content.to_lowercase();
+                    ![
+                        "warning",
+                        "stderr",
+                        "error",
+                        "truncat",
+                        "предупреж",
+                        "ошибк",
+                        "сокращён",
+                    ]
+                    .iter()
+                    .any(|key| text.contains(key))
+                })
+                .count();
+            if count == 0 || (count == 1 && (shell || patch)) {
+                let len = tool.len();
+                messages[start].content.replace_range(..len, label);
+                start += 1;
+                continue;
+            }
+            let mut summary = format!("{label}{}", &source[tool.len()..]);
+            if count > 1 {
+                summary.push_str(&format!("  ×{count}"));
+            }
+            if shell || patch {
+                summary.push_str("  · Ctrl+T");
+                for row in &messages[start..start + count] {
+                    let mut lines = row.content.lines();
+                    let header = lines.next().unwrap_or_default();
+                    if shell {
+                        for line in lines.take_while(|line| {
+                            !line.starts_with("│ ") && !is_hidden_line_hint(line)
+                        }) {
+                            super::append_tool_details(&mut summary, line);
+                        }
+                    } else if let Some(status) = header
+                        .strip_prefix(source)
+                        .and_then(|s| s.strip_prefix(" — "))
+                    {
+                        super::append_tool_details(&mut summary, &format!("│ {status}"));
+                    }
+                }
+            } else {
+                if count == 1
+                    && let Some(detail) = messages[start].content.lines().nth(1)
+                {
+                    summary.push_str(&format!("  {detail}"));
+                }
+                summary.push_str("  · Ctrl+T");
+            }
+            messages[start].content = summary;
+            // Keep transcript indices stable for images, navigation and expanded results.
+            for row in &mut messages[start + 1..start + count] {
+                row.content.clear();
+            }
+            start += count;
+        }
+    }
+
     pub fn display_messages(&self) -> Vec<AppMessage> {
         let end = self
             .navigation

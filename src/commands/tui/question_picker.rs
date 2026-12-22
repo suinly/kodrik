@@ -8,8 +8,8 @@ use ratatui::{
     Frame,
     layout::{Position, Rect},
     style::{Color, Style},
-    text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    text::Line,
+    widgets::{Block, ListItem, ListState, Paragraph, Wrap},
 };
 use uuid::Uuid;
 
@@ -285,10 +285,7 @@ impl Picker {
         if area.width < 3 || area.height < 2 {
             return;
         }
-        frame.render_widget(
-            Block::new().style(Style::default().bg(super::ui::PICKER_BACKGROUND)),
-            area,
-        );
+        frame.render_widget(Block::new().style(super::theme::panel()), area);
         let inner = Rect::new(
             area.x + 1,
             area.y + u16::from(area.height >= 4),
@@ -296,7 +293,7 @@ impl Picker {
             area.height - u16::from(area.height >= 4),
         );
         let prompt = Paragraph::new(literal_text(&question.prompt))
-            .style(Style::default().fg(Color::White).bold())
+            .style(super::theme::panel().bold())
             .wrap(Wrap { trim: false });
         let notice = u16::from(!self.error.is_empty() && inner.height >= 4);
         let prompt_rows = (prompt.line_count(inner.width).clamp(1, 5) as u16)
@@ -368,15 +365,8 @@ impl Picker {
                     .style(Style::default().fg(Color::Gray)),
             );
             let count = items.len();
-            let selection = Style::default().fg(Color::Yellow).bold();
             let mut state = ListState::default().with_selected(Some(self.selected));
-            frame.render_stateful_widget(
-                List::new(items)
-                    .highlight_symbol(Span::styled("> ", selection))
-                    .highlight_style(selection),
-                body,
-                &mut state,
-            );
+            frame.render_stateful_widget(super::ui::picker(items), body, &mut state);
             self.rows.extend(
                 (state.offset()..count)
                     .take(body.height as usize)

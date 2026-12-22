@@ -571,7 +571,7 @@ fn herdr_follows_real_tui_work_cancellation_and_exit() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    terminal.wait_for(b"Ready", 0);
+    terminal.wait_for(b"What shall", 0);
     wait_report("--state\nidle\n", 0);
     terminal.send(b"/new\r");
     terminal.wait_for(b"New session created.", 0);
@@ -619,7 +619,7 @@ fn herdr_follows_real_tui_work_cancellation_and_exit() {
 fn double_escape_edit_runs_a_durable_branch_and_treats_slash_text_as_a_message() {
     let directory = tempfile::tempdir().unwrap();
     let mut terminal = PrivateTerminal::start_case(directory.path(), "edit-message");
-    terminal.wait_for(b"Ready", 0);
+    terminal.wait_for(b"What shall", 0);
     terminal.send(b"draft\x1b[27u\x1b[27u\r");
     terminal.wait_for(b"Editing message", 0);
     let since = terminal.output.len();
@@ -848,6 +848,7 @@ fn recovery_remains_interactive() {
     let directory = tempfile::tempdir().unwrap();
     let mut terminal = PrivateTerminal::start(directory.path());
     terminal.wait_for(b"Recovering session", 0);
+    wait_for_model(directory.path());
     terminal.send(b"draft\r");
     terminal.wait_for(b"draft", 0);
     let since = terminal.output.len();
@@ -856,7 +857,7 @@ fn recovery_remains_interactive() {
     let since = terminal.output.len();
     terminal.send(b"\x1b[<65;10;5M");
     terminal.wait_for(b"resume-me", since);
-    terminal.send(b"\x1b[<0;4;16M\x1b[<32;12;16M\x1b[<0;12;16m");
+    terminal.send(b"\x1b[<0;4;17M\x1b[<32;12;17M\x1b[<0;12;17m");
     terminal.wait_for(b"\x1b]52;c;cmVzdW1lLW1l\x07", 0);
     terminal.send(b"\x1b[27u\x1b[27u");
     terminal.wait_for(b"Stopped", 0);
@@ -953,7 +954,7 @@ fn startup_and_new_remain_drafts_until_the_first_message() {
     use crate::agent::session::SqliteSessionStore;
     let directory = tempfile::tempdir().unwrap();
     let mut terminal = PrivateTerminal::start_case(directory.path(), "draft-startup");
-    terminal.wait_for(b"Ready", 0);
+    terminal.wait_for(b"What shall", 0);
     assert!(!screen_text(&terminal.output).contains("previous conversation"));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let store = SqliteSessionStore::open(directory.path().join("sessions")).unwrap();

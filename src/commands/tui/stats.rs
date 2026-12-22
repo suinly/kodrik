@@ -41,6 +41,14 @@ pub(super) fn report(
     ] {
         report.push(format!("- {}: {}", language.pick(en, ru), number(value)));
     }
+    if let Some(percent) =
+        usage.and_then(|usage| cached_input_percent(usage.input_tokens, usage.cached_tokens))
+    {
+        report.push(format!(
+            "- {}: {percent:.0}%",
+            language.pick("Cache", "Кэш")
+        ));
+    }
     let mut context_display = number(context);
     if let Some(limit) = limit.filter(|limit| *limit != 0) {
         context_display.push_str(&format!(" / {limit}"));

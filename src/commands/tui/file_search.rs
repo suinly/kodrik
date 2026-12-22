@@ -14,6 +14,7 @@ pub(super) const RESULT_LIMIT: usize = 6;
 #[derive(Default)]
 pub(super) struct FileSearch {
     root: Option<PathBuf>,
+    pub project: String,
     scan: Option<Scan>,
     files: Option<Vec<String>>,
 }
@@ -31,7 +32,23 @@ impl Drop for Scan {
 
 impl FileSearch {
     pub fn new(root: PathBuf) -> Self {
+        let mut project = std::env::home_dir()
+            .and_then(|home| root.strip_prefix(home).ok())
+            .map_or_else(
+                || root.display().to_string(),
+                |path| format!("~/{}", path.display()),
+            );
+        if let Ok(output) = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .output()
+            && output.status.success()
+        {
+            project.push_str(" · ");
+            project.push_str(String::from_utf8_lossy(&output.stdout).trim());
+        }
         Self {
+            project,
             root: Some(root),
             ..Self::default()
         }

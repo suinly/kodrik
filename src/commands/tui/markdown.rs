@@ -15,7 +15,7 @@ impl tui_markdown::StyleSheet for MessageStyles {
 const CODE_THEME: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>name</key><string>Kodrik</string><key>settings</key><array>
 <dict><key>settings</key><dict><key>foreground</key><string>#CDD6F4</string></dict></dict>
-<dict><key>scope</key><string>comment</string><key>settings</key><dict><key>foreground</key><string>#9BA8BD</string></dict></dict>
+<dict><key>scope</key><string>comment</string><key>settings</key><dict><key>foreground</key><string>#A6ADC8</string></dict></dict>
 <dict><key>scope</key><string>keyword, storage</string><key>settings</key><dict><key>foreground</key><string>#CBA6F7</string></dict></dict>
 <dict><key>scope</key><string>string</string><key>settings</key><dict><key>foreground</key><string>#A6E3A1</string></dict></dict>
 <dict><key>scope</key><string>constant</string><key>settings</key><dict><key>foreground</key><string>#FAB387</string></dict></dict>
@@ -24,8 +24,22 @@ const CODE_THEME: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 </array></dict></plist>"##;
 
 static OPTIONS: LazyLock<tui_markdown::Options<MessageStyles>> = LazyLock::new(|| {
+    let mut theme = CODE_THEME.to_owned();
+    if *super::theme::LIGHT {
+        for (mocha, latte) in [
+            ("#CDD6F4", "#4C4F69"),
+            ("#A6ADC8", "#5C5F77"),
+            ("#CBA6F7", "#8839EF"),
+            ("#A6E3A1", "#D20F39"),
+            ("#FAB387", "#8839EF"),
+            ("#89DCEB", "#4C4F69"),
+            ("#F9E2AF", "#D20F39"),
+        ] {
+            theme = theme.replace(mocha, latte);
+        }
+    }
     tui_markdown::Options::new(MessageStyles).code_theme(
-        tui_markdown::CodeTheme::from_textmate(CODE_THEME).expect("valid built-in code theme"),
+        tui_markdown::CodeTheme::from_textmate(&theme).expect("valid built-in code theme"),
     )
 });
 
@@ -87,7 +101,13 @@ pub(super) fn render(source: &str, preserve_text: bool) -> Text<'static> {
                 + 1,
         );
         let newline = if code.ends_with('\n') { "" } else { "\n" };
-        lines.extend(highlighted(&format!("{fence}{language}\n{code}{newline}{fence}")).lines);
+        let mut block = highlighted(&format!("{fence}{language}\n{code}{newline}{fence}"));
+        if *super::theme::LIGHT {
+            for line in &mut block.lines {
+                line.style = line.style.bg(ratatui::style::Color::Reset);
+            }
+        }
+        lines.extend(block.lines);
         offset = range.end;
         if source[offset..].starts_with("\r\n") {
             offset += 2;

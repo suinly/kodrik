@@ -113,6 +113,17 @@ pub(super) fn show(app: &mut App, session: &SessionId, approval: &CommandApprova
     if let Some(target) = approval.target_text() {
         invocation.push_str(&format!("\n  {}", literal_line(&target)));
     }
+    if approval.target.is_none() {
+        let environment = if app.remote_server.is_some() {
+            language.pick("Server", "Сервер")
+        } else {
+            language.pick("Local", "Локально")
+        };
+        invocation.push_str(&format!(
+            "\n{}: {environment}",
+            language.pick("Environment", "Окружение")
+        ));
+    }
     let summary = literal_line(&approval.summary_text(language));
     app.messages.push(AppMessage {
         role: AppMessageRole::Approval,
@@ -607,7 +618,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("> AI review"));
+        assert!(text.contains("❯ AI review"));
         assert!(text.contains("Read only"));
         let buffer = terminal.backend().buffer();
         let rows: Vec<String> = (0..24)
@@ -624,9 +635,11 @@ mod tests {
             .enumerate()
             .find(|(_, row)| row.contains("Safe task reads/edits"))
             .unwrap();
-        let description_x = row.find("Safe task reads/edits").unwrap();
+        let description_x = row[..row.find("Safe task reads/edits").unwrap()]
+            .chars()
+            .count();
         let description = &buffer[(description_x as u16, description_y as u16)];
-        assert_eq!(description.fg, ratatui::style::Color::Gray);
+        assert_eq!(description.fg, crate::commands::tui::theme::muted());
         assert!(description.modifier.contains(ratatui::style::Modifier::DIM));
         assert!(
             !description
@@ -669,7 +682,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("> Спрашивать всегда"));
+        assert!(text.contains("❯ Спрашивать всегда"));
         app.update(key(KeyCode::Char('k')));
         app.update(key(KeyCode::Up));
         app.update(key(KeyCode::Down));
@@ -739,7 +752,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("> Только чтение"));
+        assert!(text.contains("❯ Только чтение"));
     }
 
     #[test]
@@ -1265,7 +1278,7 @@ mod tests {
             .map(|point| terminal.backend().buffer()[point].symbol())
             .collect();
         assert!(
-            footer.contains("> Allow once")
+            footer.contains("❯ Allow once")
                 && footer.contains("Reject")
                 && footer.contains("Allow all for this session")
         );
@@ -1282,7 +1295,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(
-            text.contains("> Разрешить один раз")
+            text.contains("❯ Разрешить один раз")
                 && text.contains("Отклонить")
                 && text.contains("Разрешить всё для этого сеанса")
         );

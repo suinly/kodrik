@@ -151,8 +151,8 @@ fn remote_footer_shows_context_percentage_and_session_total_and_clears_them_with
     };
     let row = footer(&terminal);
     assert!(row.contains("≥$0.03"), "{row}");
-    assert!(row.contains("Cache 25%"), "{row}");
-    assert!(row.contains("12K · 5%"), "{row}");
+    assert!(!row.contains("Cache"), "{row}");
+    assert!(row.contains("5%"), "{row}");
 
     view.run.as_mut().unwrap()["session_cost"] = serde_json::Value::Null;
     view.run.as_mut().unwrap()["context_limit"] = serde_json::Value::Null;
@@ -1319,7 +1319,7 @@ fn remote_sessions_paginates_near_end_and_selects_later_page() {
     for _ in 0..19 {
         terminal.send(b"\x1b[B");
     }
-    terminal.wait_for(b"> Paged conversation 19", 0);
+    terminal.wait_for("❯ Paged conversation 19".as_bytes(), 0);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !dir.path().join("sessions-page-20").exists() {
         assert!(

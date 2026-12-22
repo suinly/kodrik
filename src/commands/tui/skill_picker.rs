@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::{
@@ -295,10 +295,7 @@ impl SkillPicker {
                 ]))
             });
             frame.render_stateful_widget(
-                List::new(items)
-                    .block(block)
-                    .highlight_symbol("> ")
-                    .highlight_style(accent.add_modifier(Modifier::BOLD | Modifier::REVERSED)),
+                super::ui::picker(items).block(block),
                 areas[1],
                 &mut ListState::default().with_selected(Some(self.cursor)),
             );
@@ -561,7 +558,7 @@ mod tests {
         assert!(
             cells
                 .iter()
-                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+                .any(|cell| cell.bg == crate::commands::tui::theme::surface())
         );
         assert!(
             matches!(picker.key(key(KeyCode::Enter)), Decision::Save(names) if names == ["review"])

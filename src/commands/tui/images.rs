@@ -27,7 +27,7 @@ pub(super) fn message(app: &App, session: &str, text: String) -> IncomingMessage
     message
 }
 
-fn attach(app: &mut App, image: Image) -> anyhow::Result<()> {
+fn attach(app: &mut App, image: Image, name: Option<String>) -> anyhow::Result<()> {
     ensure!(
         app.input_images.len() < 4,
         app.language.pick(
@@ -44,7 +44,7 @@ fn attach(app: &mut App, image: Image) -> anyhow::Result<()> {
         .image_markers
         .partition_point(|(range, _)| range.start < start);
     app.image_markers
-        .insert(index, (start..app.input_cursor, id));
+        .insert(index, (start..app.input_cursor, name));
     app.input_images.insert(index, image);
     Ok(())
 }
@@ -84,7 +84,12 @@ pub(super) async fn paste(app: &mut App, text: &str) {
             .read_to_end(&mut bytes)
             .await?;
         let image = tokio::task::spawn_blocking(move || Image::from_bytes(&bytes)).await??;
-        attach(app, image)
+        attach(
+            app,
+            image,
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+        )
     }
     .await;
     if let Err(error) = result {
@@ -102,7 +107,7 @@ pub(super) async fn clipboard(app: &mut App) {
     let result = async {
         let bytes = super::clipboard::image_bytes().await?;
         let image = tokio::task::spawn_blocking(move || Image::from_bytes(&bytes)).await??;
-        attach(app, image)
+        attach(app, image, None)
     }
     .await;
     if let Err(error) = result {
@@ -176,10 +181,10 @@ mod tests {
                 Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
                     .unwrap();
             for _ in 0..4 {
-                attach(&mut app, image.clone()).unwrap();
+                attach(&mut app, image.clone(), None).unwrap();
             }
             assert!(app.input.contains("[Image 1]"));
-            let error = attach(&mut app, image).unwrap_err().to_string();
+            let error = attach(&mut app, image, None).unwrap_err().to_string();
             assert!(error.contains(limit), "{error}");
         }
     }
@@ -211,7 +216,7 @@ mod tests {
             app.next_image_id = 2;
             app.insert_input(prefix);
             for _ in 0..count {
-                attach(&mut app, image.clone()).unwrap();
+                attach(&mut app, image.clone(), None).unwrap();
             }
             assert_eq!(
                 app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -256,15 +261,15 @@ mod tests {
         let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
             .unwrap();
         app.insert_input("[Image 1]я");
-        attach(&mut app, image.clone()).unwrap();
-        attach(&mut app, image.clone()).unwrap();
+        attach(&mut app, image.clone(), None).unwrap();
+        attach(&mut app, image.clone(), None).unwrap();
         app.update(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert_eq!(app.input_cursor, "[Image 1]я[Image 1]".len());
         app.update(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
         assert_eq!(app.input, "[Image 1]я[Image 2]");
         assert_eq!(app.input_images.len(), 1);
         app.input_cursor = app.input.len();
-        attach(&mut app, image).unwrap();
+        attach(&mut app, image, None).unwrap();
         assert_eq!(app.input, "[Image 1]я[Image 2][Image 3]");
         app.input_cursor = "[Image 1]я".len();
         app.update(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
@@ -281,9 +286,9 @@ mod tests {
             image::ImageFormat::Jpeg,
         ))
         .unwrap();
-        attach(&mut app, first.clone()).unwrap();
+        attach(&mut app, first.clone(), None).unwrap();
         app.input_cursor = 0;
-        attach(&mut app, second.clone()).unwrap();
+        attach(&mut app, second.clone(), None).unwrap();
         assert_eq!(app.input, "[Image 2][Image 1]");
         assert_eq!(app.input_images[0].data_url, second.data_url);
         app.input_cursor = 0;
@@ -307,7 +312,7 @@ mod tests {
                 .is_empty()
         );
         app.clear_input_images();
-        attach(&mut app, first).unwrap();
+        attach(&mut app, first, None).unwrap();
         assert_eq!(app.input, "я[Image 1]");
     }
 
@@ -318,6 +323,7 @@ mod tests {
             &mut app,
             Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
                 .unwrap(),
+            None,
         )
         .unwrap();
         app.input_width = 4;
@@ -344,6 +350,7 @@ mod tests {
             &mut app,
             Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
                 .unwrap(),
+            None,
         )
         .unwrap();
         assert!(!app.recall_input(true));
@@ -376,6 +383,9 @@ mod tests {
         let message = message(&app, "cli:main", "".into());
         assert_eq!(message.images.len(), 1);
         assert!(message.text.is_empty());
+        app.remember_queued_draft(uuid::Uuid::new_v4(), "[Image 1]".into());
+        app.finish_queue_recall(true);
+        assert_eq!(app.image_markers[0].1.as_deref(), Some("screen shot.png"));
     }
 
     #[tokio::test]
@@ -402,7 +412,7 @@ mod tests {
         app.insert_input("@foo");
         let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
             .unwrap();
-        attach(&mut app, image).unwrap();
+        attach(&mut app, image, None).unwrap();
         app.input_cursor = "@foo".len();
         assert!(
             app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -410,7 +420,7 @@ mod tests {
         );
         assert_eq!(app.input, "src/foo.rs [Image 1]");
         assert_eq!(app.input_images.len(), 1);
-        assert_eq!(app.image_markers, [(11..20, 1)]);
+        assert_eq!(app.image_markers, [(11..20, None)]);
     }
 
     #[test]
@@ -420,8 +430,8 @@ mod tests {
             .unwrap();
         app.insert_input("before after");
         app.input_cursor = "before ".len();
-        attach(&mut app, image.clone()).unwrap();
-        attach(&mut app, image).unwrap();
+        attach(&mut app, image.clone(), None).unwrap();
+        attach(&mut app, image, None).unwrap();
         assert_eq!(app.input, "before [Image 1][Image 2]after");
         assert_eq!(app.input_cursor, "before [Image 1][Image 2]".len());
         assert_eq!(app.input_images.len(), 2);
@@ -433,16 +443,16 @@ mod tests {
         let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
             .unwrap();
         for _ in 0..4 {
-            attach(&mut app, image.clone()).unwrap();
+            attach(&mut app, image.clone(), None).unwrap();
         }
         let draft = app.input.clone();
-        assert!(attach(&mut app, image.clone()).is_err());
+        assert!(attach(&mut app, image.clone(), None).is_err());
         assert_eq!(app.input, draft);
         app.update(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(!app.should_quit);
         assert!(app.input_images.is_empty());
         assert!(app.input.is_empty());
-        attach(&mut app, image).unwrap();
+        attach(&mut app, image, None).unwrap();
         assert_eq!(app.input, "[Image 1]");
     }
 

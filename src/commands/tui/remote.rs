@@ -352,10 +352,7 @@ impl Drop for Observer {
     }
 }
 
-fn session_rows(
-    value: serde_json::Value,
-    limit: usize,
-) -> anyhow::Result<Vec<(SessionId, String)>> {
+fn session_rows(value: serde_json::Value, limit: usize) -> anyhow::Result<session_picker::Rows> {
     let rows = value.as_array().context("Invalid session list")?;
     ensure!(rows.len() <= limit, "Session page exceeds limit");
     rows.iter()
@@ -368,7 +365,11 @@ fn session_rows(
             let title = row["title"].as_str().context("Missing session title")?;
             Ok((
                 SessionId::new(id),
-                title.chars().flat_map(char::escape_debug).collect(),
+                session_picker::Entry::new(
+                    title.chars().flat_map(char::escape_debug).collect(),
+                    row["updated_at"].as_str(),
+                    row["pinned"] == true,
+                ),
             ))
         })
         .collect()
@@ -559,6 +560,7 @@ impl Remote {
             self.detach().await?;
             self.worktrees
                 .select(self.session.clone(), root, &self.root);
+            app.recent = None;
             app.file_search = super::file_search::FileSearch::new(self.project_root().to_owned());
             app.remote_connection = Some("detached");
         }
@@ -810,6 +812,7 @@ impl Remote {
         self.observer.take();
         self.epoch += 1;
         self.session = id;
+        app.recent = None;
         app.file_search = super::file_search::FileSearch::new(self.project_root().to_owned());
         self.detached_jobs = Default::default();
         self.projection = Projection::default();
@@ -1425,6 +1428,20 @@ async fn event_loop(
                         .await?,
                     limit,
                 )
+            }
+        });
+        pages.preview(app, |id| {
+            let chat = remote.chat.clone();
+            async move {
+                let snapshot = chat.snapshot(&id).await.ok()?;
+                snapshot
+                    .messages
+                    .iter()
+                    .rev()
+                    .flat_map(|row| row_parts(row).iter().rev())
+                    .find(|part| part["type"] == "text")?["text"]
+                    .as_str()
+                    .map(str::to_owned)
             }
         });
         remote.connection_status(app);
@@ -2248,7 +2265,7 @@ mod binding_tests {
                 assert!(screen.contains("exec_command"), "{screen}");
             }
             assert!(
-                screen.contains(language.pick("> Reject", "> Отклонить")),
+                screen.contains(language.pick("❯ Reject", "❯ Отклонить")),
                 "{screen}"
             );
             remote.decide_grant(&mut app, false).await.unwrap();
@@ -2554,7 +2571,7 @@ mod binding_tests {
         let page =
             session_rows(json!([{"id":"one","title":"hello\n\u{1b}[31mworld"}]), 30).unwrap();
         assert_eq!(page[0].0.as_str(), "one");
-        assert!(!page[0].1.chars().any(char::is_control));
+        assert!(!page[0].1.title.chars().any(char::is_control));
         for value in [
             json!({"sessions":[]}),
             json!([{"title":"missing ID"}]),
@@ -3114,10 +3131,6 @@ fn project_snapshot(
     app.context_compaction_threshold = run["context_compaction_threshold"].as_u64();
     let cost = &run["session_cost"];
     app.session_cost = cost["total_usd"].as_f64().zip(cost["partial"].as_bool());
-    let usage = &run["token_usage"];
-    app.cached_input_percent = usage["input_tokens"].as_u64().and_then(|input| {
-        super::stats::cached_input_percent(input, usage["cached_tokens"].as_u64())
-    });
     if app.remote_environment.is_none() {
         app.remote_environment = Some(String::new());
         app.remote_connection = Some("detached");

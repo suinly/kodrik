@@ -6,8 +6,7 @@ use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
-    style::{Color, Style},
-    widgets::{Block, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, ListItem, ListState, Paragraph, Wrap},
 };
 use tokio::sync::mpsc;
 
@@ -89,6 +88,11 @@ impl DirectoryPrompt {
     }
 
     pub(super) fn render(&self, frame: &mut Frame, language: Language) -> bool {
+        let area = frame.area();
+        frame.buffer_mut().set_style(
+            area,
+            ratatui::style::Style::default().fg(super::theme::text()),
+        );
         let block = Block::bordered()
             .title(language.pick(" Local directory access ", " Доступ к локальному каталогу "));
         let inner = block.inner(frame.area());
@@ -131,9 +135,7 @@ impl DirectoryPrompt {
         frame.render_widget(path, rows[0]);
         frame.render_widget(help, rows[1]);
         frame.render_stateful_widget(
-            List::new(labels.map(ListItem::new))
-                .highlight_symbol("> ")
-                .highlight_style(Style::default().fg(Color::Yellow).bold()),
+            super::ui::picker(labels.map(ListItem::new)),
             rows[2],
             &mut ListState::default().with_selected(Some(self.selected)),
         );

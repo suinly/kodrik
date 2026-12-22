@@ -21,7 +21,6 @@ pub struct App {
     pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
     pub session_cost: Option<(f64, bool)>,
-    pub(super) cached_input_percent: Option<f64>,
     pub(super) wakeup_countdown: Option<String>,
     pub(super) background_jobs: usize,
     pub(super) job_updates: HashMap<uuid::Uuid, serde_json::Value>,
@@ -32,7 +31,7 @@ pub struct App {
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
     pub input: String,
     pub input_images: Vec<crate::agent::Image>,
-    pub(super) image_markers: Vec<(Range<usize>, usize)>,
+    pub(super) image_markers: Vec<(Range<usize>, Option<String>)>,
     pub(super) next_image_id: usize,
     pub input_cursor: usize,
     pub input_width: usize,
@@ -40,7 +39,8 @@ pub struct App {
     pub command_index: usize,
     pub(super) file_search: super::file_search::FileSearch,
     pub language_choice: Option<usize>,
-    pub sessions: Option<Vec<(crate::agent::session::SessionId, String)>>,
+    pub(super) sessions: Option<super::session_picker::Rows>,
+    pub(super) recent: Option<super::session_picker::Rows>,
     pub sessions_loading: bool,
     pub sessions_error: Option<String>,
     pub sessions_more: bool,
@@ -107,7 +107,7 @@ pub(super) struct QueuedDraft {
     request_id: uuid::Uuid,
     text: String,
     images: Vec<crate::agent::Image>,
-    markers: Vec<(Range<usize>, usize)>,
+    markers: Vec<(Range<usize>, Option<String>)>,
     next_image_id: usize,
 }
 
@@ -468,14 +468,31 @@ impl App {
                 ),
             ]);
         }
+        let Some(query) = self
+            .input
+            .strip_prefix('/')
+            .filter(|_| !self.commands_dismissed)
+        else {
+            return Vec::new();
+        };
+        let query = query.to_lowercase();
+        let by_name = |name: &str| name[1..].starts_with(&query);
+        let prefix = commands.iter().any(|(name, _)| by_name(name));
+        commands.retain(|(name, description)| {
+            if prefix {
+                by_name(name)
+            } else {
+                query.chars().count() >= 2
+                    && !query.contains(char::is_whitespace)
+                    && description
+                        .split(':')
+                        .next()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&query)
+            }
+        });
         commands
-            .into_iter()
-            .filter(|(name, _)| {
-                !self.commands_dismissed
-                    && self.input.starts_with('/')
-                    && name.starts_with(&self.input)
-            })
-            .collect()
     }
 
     pub fn command_suggestion(&self) -> Option<(&'static str, &'static str)> {
@@ -521,6 +538,7 @@ impl App {
                 marker.end = marker.end - removed + text.len();
             }
         }
+        self.stats_report = None;
         self.input.replace_range(range.clone(), text);
         self.input_cursor = range.start + text.len();
     }
@@ -1048,6 +1066,7 @@ impl App {
                     self.input_cursor = 0;
                     return Some(std::mem::take(&mut self.input));
                 }
+                self.stats_report = None;
                 self.navigation.clear_history();
                 let input = std::mem::take(&mut self.input);
                 self.input_cursor = 0;
@@ -1569,8 +1588,14 @@ mod tests {
         app.update(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
         assert_eq!(app.input, "jk\n");
         app.sessions = Some(vec![
-            (crate::agent::session::SessionId::new("one"), "one".into()),
-            (crate::agent::session::SessionId::new("two"), "two".into()),
+            (
+                crate::agent::session::SessionId::new("one"),
+                crate::commands::tui::session_picker::Entry::new("one".into(), None, false),
+            ),
+            (
+                crate::agent::session::SessionId::new("two"),
+                crate::commands::tui::session_picker::Entry::new("two".into(), None, false),
+            ),
         ]);
         key(&mut app, KeyCode::Down);
         assert_eq!(app.session_index, 1);
@@ -1796,10 +1821,13 @@ mod tests {
         assert_eq!(app.input, "/sessions");
         app.status = Status::Ready;
         app.sessions = Some(vec![
-            (crate::agent::session::SessionId::new("one"), "First".into()),
+            (
+                crate::agent::session::SessionId::new("one"),
+                crate::commands::tui::session_picker::Entry::new("First".into(), None, false),
+            ),
             (
                 crate::agent::session::SessionId::new("two"),
-                "Second".into(),
+                crate::commands::tui::session_picker::Entry::new("Second".into(), None, false),
             ),
         ]);
         key(&mut app, KeyCode::Up);

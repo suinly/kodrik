@@ -1,0 +1,81 @@
+use ratatui::{
+    Frame,
+    style::{Color, Style},
+};
+use std::sync::LazyLock;
+
+// Catppuccin Mocha and Latte, https://catppuccin.com/palette/
+pub(super) static LIGHT: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("COLORFGBG")
+        .is_ok_and(|value| matches!(value.rsplit(';').next(), Some("7" | "15")))
+});
+
+fn pair(mocha: u32, latte: u32) -> Color {
+    Color::from_u32(if *LIGHT { latte } else { mocha })
+}
+
+pub fn surface() -> Color {
+    pair(0x313244, 0xe6e9ef)
+}
+pub fn focus() -> Color {
+    pair(0x45475a, 0xccd0da)
+}
+pub fn selection() -> Color {
+    pair(0x585b70, 0xbcc0cc)
+}
+pub fn accent() -> Color {
+    pair(0x89b4fa, 0x1e66f5)
+}
+pub fn muted() -> Color {
+    pair(0xa6adc8, 0x5c5f77)
+}
+pub fn text() -> Color {
+    pair(0xcdd6f4, 0x4c4f69)
+}
+pub fn logo() -> [Color; 3] {
+    // Sample the top, middle and bottom of the six-row SVG brand gradient.
+    [
+        pair(0xc2d1eb, 0x9ba7bc),
+        pair(0x7c9ed4, 0x637eaa),
+        pair(0x4e7cc5, 0x3e639e),
+    ]
+}
+
+pub fn panel() -> Style {
+    Style::default().bg(surface()).fg(text())
+}
+pub fn selected() -> Style {
+    panel().fg(accent()).bold()
+}
+
+pub fn color(color: Color) -> Color {
+    match color {
+        Color::Reset | Color::White => text(),
+        Color::Gray | Color::DarkGray => muted(),
+        Color::Black => surface(),
+        Color::Blue | Color::LightBlue => accent(),
+        Color::Green | Color::LightGreen => pair(0xa6e3a1, 0x40a02b),
+        Color::Yellow | Color::LightYellow => pair(0xf9e2af, 0xdf8e1d),
+        Color::Cyan | Color::LightCyan => pair(0x94e2d5, 0x179299),
+        Color::Red | Color::LightRed => pair(0xf38ba8, 0xd20f39),
+        Color::Magenta | Color::LightMagenta => pair(0xcba6f7, 0x8839ef),
+        other => other,
+    }
+}
+
+// History, Markdown and empty cells can reset styles during rendering.
+pub fn apply(frame: &mut Frame) {
+    let foreground = text();
+    for cell in &mut frame.buffer_mut().content {
+        cell.bg = match cell.bg {
+            Color::Reset => Color::Reset,
+            Color::Cyan => focus(),
+            other => color(other),
+        };
+        cell.fg = if cell.fg == Color::Reset {
+            foreground
+        } else {
+            color(cell.fg)
+        };
+    }
+}

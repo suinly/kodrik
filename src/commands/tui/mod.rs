@@ -1,8 +1,10 @@
 mod app;
 mod approvals;
 mod clipboard;
+mod composer;
 mod directory_prompt;
 mod file_search;
+mod footer;
 mod herdr;
 mod images;
 mod instance;
@@ -19,6 +21,7 @@ mod skill_picker;
 mod startup_tests;
 mod stats;
 mod terminal;
+mod theme;
 mod transcript;
 mod ui;
 mod update;
@@ -267,8 +270,35 @@ async fn run_session_inner(
                     .picker_page(scope, query, limit, offset)
                     .await?
                     .into_iter()
-                    .map(|row| (row.id, row.title.unwrap_or_else(|| empty.into())))
+                    .map(|row| {
+                        (
+                            row.id,
+                            session_picker::Entry::new(
+                                row.title.unwrap_or_else(|| empty.into()),
+                                row.updated_at.as_deref(),
+                                row.pinned,
+                            ),
+                        )
+                    })
                     .collect())
+            }
+        });
+        pages.preview(&app, |id| {
+            let store = runner.sqlite_store();
+            async move {
+                use crate::agent::session::SessionStore;
+                let session = store?.load(&id).await.ok()??;
+                session
+                    .messages()
+                    .iter()
+                    .rev()
+                    .find_map(|message| match message {
+                        Message::User(user) if !user.is_wakeup_event() => {
+                            Some(user.content.clone())
+                        }
+                        Message::Assistant(reply) => Some(reply.content.clone()),
+                        _ => None,
+                    })
             }
         });
         reporter.update(&app);
@@ -837,7 +867,7 @@ fn selection_command(app: &mut App, key: KeyEvent) -> Option<SelectionCommand> {
     if key.code == KeyCode::Esc
         && key.kind == KeyEventKind::Press
         && key.modifiers.is_empty()
-        && app.scroll > 0
+        && (app.scroll > 0 || app.stats_report.is_some())
         && app.remote_grant.is_none()
         && app.sessions.is_none()
         && app.model_picker.is_none()
@@ -848,6 +878,9 @@ fn selection_command(app: &mut App, key: KeyEvent) -> Option<SelectionCommand> {
         && app.navigation.editing.is_none()
         && !app.has_composer_suggestions()
     {
+        if app.scroll == 0 && app.view.selection_id().is_none() {
+            app.stats_report = None;
+        }
         app.view.clear_selection();
         app.scroll = 0;
         app.navigation.escape = None;
@@ -1494,24 +1527,19 @@ async fn refresh_session_cost(
     runner: &crate::agent::AgentRunner,
     session: &Session,
 ) -> bool {
-    let (usage, cost) = if let Some(store) = runner.sqlite_store() {
+    let cost = if let Some(store) = runner.sqlite_store() {
         match crate::billing::dialogue_usage_and_cost(&store, session).await {
-            Ok((usage, cost)) => (Some(usage), Some((cost.total_usd, cost.partial))),
+            Ok((_, cost)) => Some((cost.total_usd, cost.partial)),
             Err(error) => {
                 log::warn!("Could not refresh TUI session usage and cost: {error:#}");
-                (None, None)
+                None
             }
         }
     } else {
-        (Some(session.token_usage()), None)
+        None
     };
-    let cached_input_percent = usage
-        .and_then(|usage| stats::cached_input_percent(usage.input_tokens, usage.cached_tokens));
-    let changed = app.session_cost != cost
-        || app.context_tokens != session.input_tokens
-        || app.cached_input_percent != cached_input_percent;
+    let changed = app.session_cost != cost || app.context_tokens != session.input_tokens;
     app.session_cost = cost;
-    app.cached_input_percent = cached_input_percent;
     app.context_tokens = session.input_tokens;
     changed
 }
@@ -1822,7 +1850,6 @@ fn project_progress(
             app.tools_expanded = false;
             app.context_tokens = None;
             app.session_cost = None;
-            app.cached_input_percent = None;
             app.streaming_message = None;
             app.pending_tools.clear();
             app.live_tools.clear();
@@ -2793,6 +2820,27 @@ mod tests {
             );
         }
         app
+    }
+
+    #[test]
+    fn stats_close_before_stop_or_when_composing_the_next_request() {
+        let mut app = App {
+            status: Status::Working,
+            ..Default::default()
+        };
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        app.stats_report = Some("report".into());
+        assert_eq!(
+            selection_command(&mut app, esc),
+            Some(SelectionCommand::Clear)
+        );
+        assert!(app.stats_report.is_none());
+        assert!(matches!(app.status, Status::Working));
+        assert_eq!(selection_command(&mut app, esc), None);
+        app.stats_report = Some("report".into());
+        app.insert_input("next");
+        assert!(app.stats_report.is_none());
+        assert_eq!(app.input, "next");
     }
 
     #[test]
@@ -3777,24 +3825,15 @@ mod tests {
         );
         let rendered = ui::message_text(&app.messages[0]);
         use ratatui::style::Color;
-        for (row, color) in [
-            (6, Color::Rgb(180, 110, 110)),
-            (7, Color::Rgb(105, 160, 115)),
-        ] {
+        for (row, color) in [(6, Color::Red), (7, Color::Green)] {
             assert_eq!(
                 rendered.lines[row].spans.last().unwrap().style.fg,
                 Some(color)
             );
         }
         assert_eq!(rendered.lines[3].spans[0].content, "│ ");
-        assert_eq!(
-            rendered.lines[3].spans[2].style.fg,
-            Some(Color::Rgb(105, 160, 115))
-        );
-        assert_eq!(
-            rendered.lines[3].spans[3].style.fg,
-            Some(Color::Rgb(180, 110, 110))
-        );
+        assert_eq!(rendered.lines[3].spans[2].style.fg, Some(Color::Green));
+        assert_eq!(rendered.lines[3].spans[3].style.fg, Some(Color::Red));
         let compact = app.display_messages()[0].content.clone();
         assert_eq!(compact, app.messages[0].content);
         app.tools_expanded = true;

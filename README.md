@@ -147,14 +147,27 @@ there and run `kodrik --data-dir /path/to/kodrik` (or
 `kodrik --data-dir /path/to/kodrik gateway` for the gateway). Without the flag,
 Kodrik still uses `~/.kodrik`.
 
-Use `/new` for a fresh conversation and `/sessions` to reopen a saved one.
+Kodrik uses [Catppuccin](https://catppuccin.com/palette/) colors for text and
+highlights while preserving the terminal background.
+It defaults to Mocha and uses Latte when the last value in `COLORFGBG` is
+`7` or `15`.
+
+Type `/` to browse commands. Filter by command prefix or a word in the
+current interface language. Enter runs the selection, Tab completes it and
+Esc closes the menu. Use `/new` for a fresh conversation and `/sessions`
+to reopen a saved one. The welcome screen lists up to three recent or pinned
+sessions for this project. In terminals at least 100 columns wide and 12 rows
+high, the session picker previews the selected conversation after a short pause.
+Use `/stats` for exact token counts and the cache percentage. Press Esc or
+start typing to dismiss the report.
 Multiple terminal UI instances keep independent session selections. Type `@` in
 the message composer to find files in the local launch directory by name or path.
 Use the arrow keys to select a result, Enter or Tab to insert its relative path
 without sending the message, or Esc to close the list. File contents aren't attached.
 Launch from the directory where you want shell and file tools to work.
 
-Use Ctrl+T to expand or collapse full received commands and tool results inline
+Consecutive successful reads and searches from the same tool and device can
+appear as one row. Use Ctrl+T to expand or collapse received commands and results inline
 in the conversation. The editor and normal chat scrolling remain available;
 there is no separate viewer. Output omitted by the tool itself cannot be
 restored; truncation markers and temporary-file paths remain visible.

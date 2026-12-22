@@ -4,29 +4,22 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Widget, Wrap},
+    widgets::{Block, List, ListItem, ListState, Paragraph, Widget, Wrap},
 };
 
 use super::app::{App, AppMessage, AppMessageRole, Status, ToolState};
+use super::theme;
 use crate::agent::command_audit::CommandAuditMode;
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-pub(super) const PICKER_BACKGROUND: Color = Color::Rgb(54, 58, 79);
+
 const USER_TEXT_COLOR: Color = Color::Reset;
-pub const VIEWPORT_HEIGHT: u16 = 7;
 pub(super) const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const LOGO: [&str; 3] = [
     "█  ▄ ▄▄▄▄ ▄▄▄█ ▄▄▄▄ ▀ █  ▄",
     "█▄▀  █  █ █  █ █  ▀ █ █▄▀",
     "█ ▀▄ █▄▄█ █▄▄█ █    █ █ ▀▄",
 ];
-// Pastel steps derived from Catppuccin Mocha Blue (#89b4fa).
-const LOGO_COLORS: [Color; 3] = [
-    Color::Rgb(194, 209, 235),
-    Color::Rgb(124, 158, 212),
-    Color::Rgb(78, 124, 197),
-];
-
 pub fn logo_height(width: u16) -> u16 {
     // Reserve one column on the left and one blank row above the logo.
     if width.saturating_sub(1) >= LOGO[0].chars().count() as u16 {
@@ -49,13 +42,13 @@ pub fn render_logo(buf: &mut Buffer) {
     if area.width >= LOGO[0].chars().count() as u16 {
         let lines = LOGO
             .iter()
-            .zip(LOGO_COLORS)
+            .zip(theme::logo())
             .map(|(line, color)| Line::styled(*line, Style::default().fg(color).bold()))
             .collect::<Vec<_>>();
         Paragraph::new(lines).render(area, buf);
     } else {
         Paragraph::new("kodrik")
-            .style(Style::default().fg(LOGO_COLORS[0]).bold())
+            .style(Style::default().fg(theme::logo()[0]).bold())
             .render(Rect::new(area.x, area.y, area.width, 1), buf);
     }
 }
@@ -86,19 +79,23 @@ pub fn message_height(message: &AppMessage, paragraph: &Paragraph<'_>, width: u1
 
 pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut Buffer) {
     let area = buf.area;
-    let (icon, color, bg) = match message.role {
-        AppMessageRole::User => (">", USER_TEXT_COLOR, Color::Rgb(54, 58, 79)),
-        AppMessageRole::QuestionReply => ("?", USER_TEXT_COLOR, Color::Rgb(54, 58, 79)),
-        AppMessageRole::PendingUser => ("◷", USER_TEXT_COLOR, Color::Rgb(54, 58, 79)),
-        AppMessageRole::Approval => ("!", Color::Yellow, Color::default()),
-        AppMessageRole::Kodrik => ("●", Color::White, Color::default()),
-        AppMessageRole::Tool(ToolState::Running) => ("○", Color::Yellow, Color::default()),
-        AppMessageRole::Tool(ToolState::Success) => ("●", Color::Green, Color::default()),
-        AppMessageRole::Tool(ToolState::Failed) => ("●", Color::Red, Color::default()),
+    let (icon, color) = match message.role {
+        AppMessageRole::User => ("❯", theme::accent()),
+        AppMessageRole::QuestionReply => ("?", USER_TEXT_COLOR),
+        AppMessageRole::PendingUser => ("◷", theme::accent()),
+        AppMessageRole::Approval => ("!", Color::Yellow),
+        AppMessageRole::Kodrik => ("●", theme::accent()),
+        AppMessageRole::Tool(ToolState::Running) => ("○", Color::Yellow),
+        AppMessageRole::Tool(ToolState::Success) => ("●", Color::Green),
+        AppMessageRole::Tool(ToolState::Failed) => ("●", Color::Red),
     };
 
     Block::new()
-        .style(Style::default().bg(bg))
+        .style(if uses_user_background(message.role) {
+            theme::panel()
+        } else {
+            Style::default()
+        })
         .render(area, buf);
     Paragraph::new(format!(" {icon}"))
         .style(Style::default().fg(color).bold())
@@ -117,7 +114,19 @@ pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut
     );
 }
 
+pub(super) fn picker<'a>(items: impl IntoIterator<Item = ListItem<'a>>) -> List<'a> {
+    let selected = theme::selected();
+    List::new(items)
+        .highlight_symbol(Span::styled("❯ ", selected))
+        .highlight_style(selected)
+}
+
 pub fn render(app: &mut App, frame: &mut Frame) {
+    render_content(app, frame);
+    theme::apply(frame);
+}
+
+fn render_content(app: &mut App, frame: &mut Frame) {
     app.view.plan_area = Rect::default();
     if app.plan.is_none() {
         app.view.plan_expanded = false;
@@ -140,20 +149,70 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     if let Some(sessions) = &app.sessions {
         app.view
             .prepare(&app.messages, area, 0, &mut app.scroll, true);
-        let items = sessions
-            .iter()
-            .map(|(id, title)| {
-                ListItem::new(format!(
-                    "{}  · {}",
-                    literal_text(title).replace('\n', " "),
-                    literal_text(id.as_str()).replace('\n', " ")
-                ))
-            })
-            .collect::<Vec<_>>();
-        let mut block = Block::bordered().title(language.pick(
-            " Sessions · ↑/↓ select · Enter open · Esc close ",
-            " Сеансы · ↑/↓ выбор · Enter открыть · Esc закрыть ",
-        ));
+        let today = chrono::Local::now().date_naive();
+        let mut previous = String::new();
+        let mut items = Vec::new();
+        let mut selected = None;
+        for (index, (id, entry)) in sessions.iter().enumerate() {
+            let date = entry.date(language, today);
+            if previous != date && !date.is_empty() && area.height > 8 {
+                let mut header = Line::styled(format!("{date} "), theme::muted());
+                let rule = usize::from(area.width.saturating_sub(5)).saturating_sub(header.width());
+                header.push_span(Span::styled("─".repeat(rule), Style::default().dim()));
+                items.push(ListItem::new(header));
+            }
+            previous = date;
+            if index == app.session_index {
+                selected = Some(items.len());
+            }
+            let mut lines = Vec::new();
+            let current = if app.session.as_ref() == Some(id) {
+                "● "
+            } else {
+                ""
+            };
+            let title = literal_text(&entry.title).replace('\n', " ");
+            let stamp = entry
+                .updated
+                .map(|time| {
+                    time.format(if entry.pinned { "%d.%m %H:%M" } else { "%H:%M" })
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let width = usize::from(area.width.saturating_sub(5));
+            let mut line = Line::raw(format!("{current}{title}"));
+            if line.width() + stamp.len() < width {
+                line.push_span(Span::styled(
+                    format!("{stamp:>space$}", space = width - line.width()),
+                    theme::muted(),
+                ));
+            }
+            lines.push(line);
+            if index == app.session_index && area.width >= 100 && area.height >= 12 {
+                if let Some(preview) = entry.preview.as_deref().filter(|s| !s.is_empty()) {
+                    lines.push(Line::styled(
+                        literal_text(preview).replace('\n', " "),
+                        theme::muted(),
+                    ));
+                }
+                lines.push(Line::styled(
+                    format!("ID  {}", literal_text(id.as_str())),
+                    theme::muted(),
+                ));
+            }
+            items.push(ListItem::new(lines));
+        }
+        let title = if area.width < 54 {
+            language.pick(" Sessions · ↑↓  Enter  Esc ", " Сеансы · ↑↓  Enter  Esc ")
+        } else {
+            language.pick(
+                " Sessions · ↑/↓ select · Enter open · Esc close ",
+                " Сеансы · ↑/↓ выбор · Enter открыть · Esc закрыть ",
+            )
+        };
+        let mut block = Block::bordered()
+            .border_style(Style::default().fg(theme::muted()))
+            .title(title);
         let mut notices = Vec::new();
         if app.sessions_loading {
             notices.push(format!(
@@ -213,13 +272,9 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             );
         } else {
             frame.render_stateful_widget(
-                List::new(items).highlight_symbol("> ").highlight_style(
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .bg(Color::Rgb(54, 58, 79)),
-                ),
+                picker(items).scroll_padding(1),
                 inner,
-                &mut ListState::default().with_selected(Some(app.session_index)),
+                &mut ListState::default().with_selected(selected),
             );
         }
         app.view.restore_footer(frame.buffer_mut());
@@ -244,78 +299,31 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     } else {
         input_rows.len().min(6) as u16
     };
-    let files = app.file_suggestions();
-    let commands = app.command_suggestions();
-    let suggestions = if question_visible {
-        None
-    } else if let Some((paths, selected)) = files {
-        let lines = match paths {
-            None => vec![Line::styled(
-                language.pick("   Searching project files…", "   Поиск файлов проекта…"),
-                Style::default().fg(Color::Gray),
-            )],
-            Some(paths) if paths.is_empty() => vec![Line::styled(
-                language.pick("   No matching files", "   Файлы не найдены"),
-                Style::default().fg(Color::Gray),
-            )],
-            Some(paths) => paths
-                .into_iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    Line::styled(
-                        format!(
-                            " {} {}",
-                            if index == selected { ">" } else { " " },
-                            literal_text(path)
-                        ),
-                        Style::default().fg(if index == selected {
-                            Color::Yellow
-                        } else {
-                            Color::White
-                        }),
-                    )
-                })
-                .collect(),
-        };
-        Some((
-            lines,
-            language.pick(
-                "   ↑/↓ · Enter/Tab — insert path · Esc — close",
-                "   ↑/↓ · Enter/Tab — вставить путь · Esc — закрыть",
-            ),
-        ))
-    } else if !commands.is_empty() {
-        let selected = commands[app.command_index.min(commands.len() - 1)].0;
-        let lines = commands
-            .iter()
-            .map(|(command, description)| {
-                Line::styled(
-                    format!(
-                        " {} {command}  {description}",
-                        if *command == selected { ">" } else { " " }
-                    ),
-                    Style::default().fg(if *command == selected {
-                        Color::Yellow
-                    } else {
-                        Color::White
-                    }),
-                )
-            })
-            .collect::<Vec<_>>();
-        Some((
-            lines,
-            language.pick(
-                "   ↑/↓ · Enter — run · Tab — complete · Esc — close",
-                "   ↑/↓ · Enter — запуск · Tab — дополнить · Esc — закрыть",
-            ),
-        ))
+    let suggestions = if question_visible || has_picker {
+        Vec::new()
     } else {
-        None
+        super::composer::suggestions(app, area)
     };
-    let command_height = suggestions
-        .as_ref()
-        .map_or(3, |(lines, _)| lines.len() as u16 + 3);
-    let footer_height = VIEWPORT_HEIGHT + input_lines - 1 + command_height - 3;
+    let idle = matches!(app.status, Status::Ready)
+        && !has_picker
+        && !question_visible
+        && app.navigation.selected.is_none()
+        && app.navigation.editing.is_none()
+        && app.scroll == 0
+        && app.background_jobs == 0
+        && app.async_questions.is_empty()
+        && app.input_images.is_empty()
+        && !app.can_show_recall_hint()
+        && app.stats_report.is_none()
+        && !app.near_compaction();
+    let command_height = if !suggestions.is_empty() {
+        suggestions.len() as u16
+    } else if idle {
+        0
+    } else {
+        1 + u16::from(area.height > input_lines + 5)
+    };
+    let footer_height = 3 + input_lines + command_height;
     let available_plan_height = area.height.saturating_sub(footer_height + 2);
     let summary = app.plan.as_deref().unwrap_or_default();
     let summary = if app.view.plan_expanded {
@@ -323,13 +331,22 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     } else {
         summary.to_owned()
     };
-    let plan = Paragraph::new(summary)
-        .style(Style::default().fg(Color::Cyan))
-        .wrap(Wrap { trim: false });
-    let summary_height = plan
-        .line_count(area.width.saturating_sub(3).max(1))
-        .min(u16::MAX as usize) as u16;
-    let details = Paragraph::new(app.plan_details.as_str()).wrap(Wrap { trim: false });
+    let plan = Paragraph::new(summary).style(Style::default().fg(theme::accent()));
+    let summary_height = u16::from(app.plan.is_some());
+    let details = Paragraph::new(
+        app.plan_details
+            .lines()
+            .map(|line| {
+                let color = match line.chars().next() {
+                    Some('✓') => Color::Green,
+                    Some('→') => theme::accent(),
+                    _ => theme::muted(),
+                };
+                Line::styled(line, color)
+            })
+            .collect::<Vec<_>>(),
+    )
+    .wrap(Wrap { trim: false });
     let details_height = if app.view.plan_expanded {
         details
             .line_count(area.width.saturating_sub(3).max(1))
@@ -348,6 +365,26 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let history_height = area.height.saturating_sub(footer_height + plan_height);
     // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
     let mut messages = app.display_messages();
+    app.compact_tools(&mut messages);
+    app.view
+        .tool_started
+        .retain(|id, _| app.pending_tools.contains_key(id));
+    for (id, index) in &app.pending_tools {
+        let start = app
+            .view
+            .tool_started
+            .entry(id.clone())
+            .or_insert_with(std::time::Instant::now);
+        let seconds = start.elapsed().as_secs();
+        if seconds > 0
+            && let Some(message) = messages.get_mut(*index)
+        {
+            let end = message.content.find('\n').unwrap_or(message.content.len());
+            message
+                .content
+                .insert_str(end, &format!(" · {seconds}{}", language.pick("s", "с")));
+        }
+    }
     let history_messages = messages.len();
     messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
         role: AppMessageRole::PendingUser,
@@ -388,6 +425,32 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     } else {
         language.pick("Local", "Локально").into()
     };
+    if history.is_empty() && history_height >= 8 {
+        if !app.file_search.project.is_empty() {
+            app.view.startup_detail.push_str(&format!(
+                "\n{}",
+                literal_text(&app.file_search.project).replace('\n', " ")
+            ));
+        }
+        if let Some(recent) = app.recent.as_ref().filter(|rows| !rows.is_empty())
+            && history_height >= 12
+        {
+            app.view.startup_detail.push_str(language.pick(
+                "\n\nRecent sessions   /sessions",
+                "\n\nНедавние сеансы   /sessions",
+            ));
+            for (_, entry) in recent.iter().take(3) {
+                let title = literal_text(&entry.title).replace('\n', " ");
+                let date = entry
+                    .updated
+                    .map(|time| time.format("%d.%m %H:%M  ").to_string())
+                    .unwrap_or_default();
+                app.view
+                    .startup_detail
+                    .push_str(&format!("\n  {date}{title}"));
+            }
+        }
+    }
     app.view
         .prepare(history, area, history_height, &mut app.scroll, false);
     if let Some(index) = app.navigation.focus.take() {
@@ -459,15 +522,21 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                 "Press Enter to edit the selected message",
                 "Нажмите Enter для редактирования сообщения",
             ))],
-            Color::DarkGray,
+            theme::muted(),
+        )
+    } else if app.input.is_empty() && matches!(app.status, Status::Recovering) {
+        (
+            vec![Line::raw(
+                language.pick("Enter a draft…", "Введите черновик…"),
+            )],
+            theme::muted(),
         )
     } else if app.input.is_empty() {
         (
-            vec![Line::raw(language.pick(
-                "Ask Kodrik to do anything",
-                "Попросите Kodrik о чём угодно",
-            ))],
-            Color::DarkGray,
+            vec![Line::raw(
+                language.pick("What shall we work on?", "Что будем делать?"),
+            )],
+            theme::muted(),
         )
     } else {
         (
@@ -498,7 +567,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             ));
         }
     }
-    if app.scroll == 0 {
+    if app.scroll == 0 && app.stats_report.is_none() {
         working_state.push_str(language.pick(" · Esc to stop", " · Esc для остановки"));
         if app.navigation.editing.is_none()
             && (!app.input.trim().is_empty() || !app.input_images.is_empty())
@@ -507,107 +576,120 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         }
     }
 
-    let (animation_frame, state, versions) = if question_visible && app.pending_question.is_some() {
-        (
-            "?",
-            language.pick("Waiting for an answer", "Жду ответа"),
-            String::new(),
-        )
-    } else if app.model_picker.is_some() {
-        (
-            "◇",
-            language.pick(
-                "Model · type to search · ↑/↓ select · Enter apply · Esc close",
-                "Модель · ввод для поиска · ↑/↓ выбор · Enter применить · Esc закрыть",
-            ),
-            String::new(),
-        )
-    } else if app.audit_picker.is_some() {
-        (
-            "◇",
-            language.pick(
-                "Tool mode · ↑/↓ or j/k select · Enter apply · Esc close",
-                "Режим проверок · ↑/↓ или j/k выбор · Enter применить · Esc закрыть",
-            ),
-            String::new(),
-        )
-    } else if app.language_choice.is_some() {
-        (
-            "◇",
-            language.pick(
-                "Interface language · ↑/↓ select · Enter apply · Esc close",
-                "Язык интерфейса · ↑/↓ выбор · Enter применить · Esc закрыть",
-            ),
-            String::new(),
-        )
-    } else if app.approval.is_some() {
-        (
-            "!",
-            language.pick(
-                "Approve command · ↑/↓ or j/k select · Enter confirm · Esc reject",
-                "Подтверждение · ↑/↓ или j/k выбор · Enter подтвердить · Esc отклонить",
-            ),
-            String::new(),
-        )
-    } else if app.navigation.selected.is_some() {
-        (
-            "↶",
-            if app.selected_versions().is_some() {
+    let (animation_frame, state, mut versions) =
+        if question_visible && app.pending_question.is_some() {
+            (
+                "?",
+                language.pick("Waiting for an answer", "Жду ответа"),
+                String::new(),
+            )
+        } else if app.model_picker.is_some() {
+            (
+                "◇",
                 language.pick(
-                    "Message · ↑/↓ j/k · ←/→ h/l versions · Enter edit · Esc close",
-                    "Сообщение · ↑/↓ j/k · ←/→ h/l версии · Enter изменить · Esc закрыть",
-                )
-            } else {
+                    "Model · type to search · ↑/↓ select · Enter apply · Esc close",
+                    "Модель · ввод для поиска · ↑/↓ выбор · Enter применить · Esc закрыть",
+                ),
+                String::new(),
+            )
+        } else if app.audit_picker.is_some() {
+            (
+                "◇",
                 language.pick(
-                    "Message · ↑/↓ or j/k select · Enter edit · Esc close",
-                    "Сообщение · ↑/↓ или j/k выбор · Enter изменить · Esc закрыть",
-                )
-            },
-            app.selected_versions()
-                .map_or_else(String::new, |versions| {
-                    format!(" · {}/{}", versions.current + 1, versions.ids.len())
-                }),
-        )
-    } else if app.navigation.editing.is_some() {
-        (
-            "✎",
-            language.pick(
-                "Editing message · Enter create branch · Esc cancel",
-                "Редактирование · Enter создать ветвь · Esc отменить",
-            ),
-            String::new(),
-        )
-    } else {
-        match &app.status {
-            Status::Ready => ("○", language.pick("Ready", "Готов"), String::new()),
-            Status::Recovering => (
-                FRAMES[app.animation_frame % FRAMES.len()],
-                if app.scroll > 0 {
-                    language.pick("Recovering session", "Восстанавливаю сеанс")
+                    "Tool mode · ↑/↓ or j/k select · Enter apply · Esc close",
+                    "Режим проверок · ↑/↓ или j/k выбор · Enter применить · Esc закрыть",
+                ),
+                String::new(),
+            )
+        } else if app.language_choice.is_some() {
+            (
+                "◇",
+                language.pick(
+                    "Interface language · ↑/↓ select · Enter apply · Esc close",
+                    "Язык интерфейса · ↑/↓ выбор · Enter применить · Esc закрыть",
+                ),
+                String::new(),
+            )
+        } else if app.approval.is_some() {
+            (
+                "!",
+                language.pick(
+                    "Approve command · ↑/↓ or j/k select · Enter confirm · Esc reject",
+                    "Подтверждение · ↑/↓ или j/k выбор · Enter подтвердить · Esc отклонить",
+                ),
+                String::new(),
+            )
+        } else if app.navigation.selected.is_some() {
+            (
+                "↶",
+                if app.selected_versions().is_some() {
+                    language.pick(
+                        "Message · ↑/↓ j/k · ←/→ h/l versions · Enter edit · Esc close",
+                        "Сообщение · ↑/↓ j/k · ←/→ h/l версии · Enter изменить · Esc закрыть",
+                    )
                 } else {
                     language.pick(
-                        "Recovering session · Esc to stop",
-                        "Восстанавливаю сеанс · Esc для остановки",
+                        "Message · ↑/↓ or j/k select · Enter edit · Esc close",
+                        "Сообщение · ↑/↓ или j/k выбор · Enter изменить · Esc закрыть",
                     )
                 },
+                app.selected_versions()
+                    .map_or_else(String::new, |versions| {
+                        format!(" · {}/{}", versions.current + 1, versions.ids.len())
+                    }),
+            )
+        } else if app.navigation.editing.is_some() {
+            (
+                "✎",
+                language.pick(
+                    "Editing message · Enter create branch · Esc cancel",
+                    "Редактирование · Enter создать ветвь · Esc отменить",
+                ),
                 String::new(),
-            ),
-            Status::Stopping => (
-                FRAMES[app.animation_frame % FRAMES.len()],
-                language.pick("Stopping", "Остановка"),
-                String::new(),
-            ),
-            Status::Stopped => ("■", language.pick("Stopped", "Остановлено"), String::new()),
-            Status::Working => (
-                FRAMES[app.animation_frame % FRAMES.len()],
-                working_state.as_str(),
-                String::new(),
-            ),
-            Status::Done => ("✓", language.pick("Done", "Готово"), String::new()),
-            Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
-        }
-    };
+            )
+        } else {
+            match &app.status {
+                Status::Ready => ("", "", String::new()),
+                Status::Recovering => (
+                    FRAMES[app.animation_frame % FRAMES.len()],
+                    if app.scroll > 0 {
+                        language.pick("Recovering session", "Восстанавливаю сеанс")
+                    } else {
+                        language.pick(
+                            "Recovering session · Esc to stop",
+                            "Восстанавливаю сеанс · Esc для остановки",
+                        )
+                    },
+                    String::new(),
+                ),
+                Status::Stopping => (
+                    FRAMES[app.animation_frame % FRAMES.len()],
+                    language.pick("Stopping", "Остановка"),
+                    String::new(),
+                ),
+                Status::Stopped => ("■", language.pick("Stopped", "Остановлено"), String::new()),
+                Status::Working => (
+                    FRAMES[app.animation_frame % FRAMES.len()],
+                    working_state.as_str(),
+                    String::new(),
+                ),
+                Status::Done => ("✓", language.pick("Done", "Готово"), String::new()),
+                Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
+            }
+        };
 
+    if app.stats_report.is_some()
+        && app.scroll == 0
+        && !has_picker
+        && !question_visible
+        && app.navigation.selected.is_none()
+        && app.navigation.editing.is_none()
+    {
+        if !state.is_empty() {
+            versions.push_str(" · ");
+        }
+        versions.push_str(language.pick("Esc close stats", "Esc закрыть статистику"));
+    }
     let elapsed = app
         .task_started_at
         .filter(|_| {
@@ -625,13 +707,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                 .max(0);
             format!(" · {}:{:02}", seconds / 60, seconds % 60)
         });
-    let context_warning = !app.compacting
-        && app
-            .context_tokens
-            .zip(app.context_compaction_threshold)
-            .is_some_and(|(tokens, threshold)| {
-                threshold > 0 && tokens >= threshold - threshold / 10
-            });
+    let context_warning = app.near_compaction();
     let questions = if app.async_questions.is_empty() {
         String::new()
     } else {
@@ -650,74 +726,71 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             app.background_jobs
         )
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::raw(format!(" {animation_frame} {state}")),
-            Span::styled(
-                format!(
-                    "{versions}{elapsed}{background}{questions}{}{}{}{}",
-                    if !question_visible && app.can_show_recall_hint() {
-                        language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
-                    } else {
-                        ""
-                    },
-                    if question_visible || app.input_images.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · Images: {} · Ctrl+C clear", app.input_images.len())
-                    },
-                    if app.scroll > 0
-                        && !has_picker
-                        && !question_visible
-                        && app.navigation.selected.is_none()
-                        && app.navigation.editing.is_none()
-                    {
-                        language.pick(" · Esc to latest", " · Esc в конец")
-                    } else {
-                        ""
-                    },
-                    if context_warning {
-                        language.pick(" · Context nearing compaction", " · Скоро сжатие контекста")
-                    } else {
-                        ""
-                    },
-                ),
-                Style::default().fg(if app.selected_versions().is_some() {
-                    Color::Cyan
-                } else {
-                    Color::Gray
-                }),
-            ),
-        ]))
-        .style(Style::default().fg(Color::Gray)),
-        Rect::new(layout[0].x, layout[0].y + 1, layout[0].width, 1),
-    );
-
-    if let Some((mut lines, hint)) = suggestions {
-        lines.insert(0, Line::default());
-        lines.push(Line::styled(hint, Style::default().fg(Color::Gray)));
-        let height = (lines.len() as u16).min(layout[0].height.saturating_sub(1));
-        frame.render_widget(Clear, layout[0]);
+    if !suggestions.is_empty() {
+        frame.render_widget(Paragraph::new(suggestions), layout[0]);
+    } else if command_height > 0 {
         frame.render_widget(
-            Paragraph::new(lines).style(Style::default().bg(Color::Rgb(54, 58, 79))),
-            Rect::new(
-                layout[0].x,
-                layout[0].bottom().saturating_sub(height),
-                layout[0].width,
-                height,
-            ),
+            Paragraph::new(Line::from(vec![
+                Span::raw(format!(" {animation_frame} {state}")),
+                Span::styled(
+                    format!(
+                        "{versions}{elapsed}{background}{questions}{}{}{}{}",
+                        if !question_visible && app.can_show_recall_hint() {
+                            language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
+                        } else {
+                            ""
+                        },
+                        if question_visible || app.input_images.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " · ▧ {} · Ctrl+C {}",
+                                app.input_images
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, img)| app
+                                        .image_markers
+                                        .get(index)
+                                        .and_then(|(_, name)| name.as_deref())
+                                        .map_or_else(
+                                            || format!("{}×{}", img.width, img.height),
+                                            |name| literal_text(name).replace('\n', " ")
+                                        ))
+                                    .collect::<Vec<_>>()
+                                    .join("  ▧ "),
+                                language.pick("clear", "очистить")
+                            )
+                        },
+                        if app.scroll > 0
+                            && !has_picker
+                            && !question_visible
+                            && app.navigation.selected.is_none()
+                            && app.navigation.editing.is_none()
+                        {
+                            language.pick(" · Esc to latest", " · Esc в конец")
+                        } else {
+                            ""
+                        },
+                        if context_warning {
+                            language
+                                .pick(" · Context nearing compaction", " · Скоро сжатие контекста")
+                        } else {
+                            ""
+                        },
+                    ),
+                    Style::default().fg(if app.selected_versions().is_some() {
+                        Color::Cyan
+                    } else {
+                        Color::Gray
+                    }),
+                ),
+            ]))
+            .style(Style::default().fg(Color::Gray)),
+            layout[0].rows().next_back().unwrap_or_default(),
         );
     }
-
     if !has_picker && !question_visible {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::default(),
-                Line::styled(" > ", Style::default().fg(Color::White).bold()),
-            ])
-            .style(Style::default().bg(Color::Rgb(54, 58, 79))),
-            layout[1],
-        );
+        super::composer::editor(frame, layout[1]);
     }
 
     let input_area = Rect::new(
@@ -741,10 +814,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             layout[1],
         );
     } else if has_picker {
-        frame.render_widget(
-            Block::new().style(Style::default().bg(PICKER_BACKGROUND)),
-            layout[1],
-        );
+        frame.render_widget(Block::new().style(theme::panel()), layout[1]);
         if let Some(picker) = &app.model_picker {
             frame.render_widget(
                 Paragraph::new(format!(
@@ -752,7 +822,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                     language.pick("Model search", "Поиск модели"),
                     picker.query
                 ))
-                .style(Style::default().fg(Color::White).bold()),
+                .style(theme::panel().bold()),
                 Rect::new(
                     layout[1].x.saturating_add(1),
                     layout[1].y.saturating_add(1),
@@ -764,7 +834,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         if app.audit_picker.is_some() {
             frame.render_widget(
                 Paragraph::new(language.pick("Command review mode", "Режим проверки команд"))
-                    .style(Style::default().fg(Color::White).bold()),
+                    .style(theme::panel().bold()),
                 Rect::new(
                     layout[1].x.saturating_add(1),
                     layout[1].y.saturating_add(1),
@@ -773,7 +843,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                 ),
             );
         }
-        let selection_style = Style::default().fg(Color::Yellow).bold();
+        let selection_style = theme::selected();
         let (items, selected, highlight_style) = if let Some(picker) = &app.model_picker {
             (
                 picker
@@ -817,14 +887,18 @@ pub fn render(app: &mut App, frame: &mut Frame) {
                             if index == picker.choice {
                                 selection_style
                             } else {
-                                Style::default().fg(Color::White)
+                                theme::panel()
                             },
                         ),
                         Span::styled(description, Style::default().fg(Color::Gray).dim()),
                     ]))
                 })
                 .collect::<Vec<_>>();
-            (items, Some(picker.choice), Style::default())
+            (
+                items,
+                Some(picker.choice),
+                Style::default().bg(theme::surface()),
+            )
         } else if let Some(choice) = app.language_choice {
             (
                 ["English", "Русский"]
@@ -852,9 +926,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
             )
         };
         frame.render_stateful_widget(
-            List::new(items)
-                .highlight_symbol(Span::styled("> ", selection_style))
-                .highlight_style(highlight_style),
+            picker(items).highlight_style(highlight_style),
             Rect::new(
                 layout[1].x.saturating_add(1),
                 layout[1].y.saturating_add(
@@ -890,7 +962,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         layout[2].width.saturating_sub(1),
         layout[2].height,
     );
-    render_footer(app, frame, footer);
+    super::footer::render(app, frame, footer);
 
     app.view.restore_footer(frame.buffer_mut());
     app.view.finish_frame(
@@ -975,18 +1047,12 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
         .style(Style::default().fg(Color::DarkGray)),
         layout[2],
     );
-    let selection_style = Style::default().fg(Color::Yellow).bold();
-    frame.render_widget(
-        Block::new().style(Style::default().bg(Color::Rgb(54, 58, 79))),
-        layout[3],
-    );
+    frame.render_widget(Block::new().style(theme::panel()), layout[3]);
     frame.render_stateful_widget(
-        List::new([
+        picker([
             ListItem::new(app.language.pick("Allow", "Разрешить")),
             ListItem::new(app.language.pick("Reject", "Отклонить")),
-        ])
-        .highlight_symbol(Span::styled("> ", selection_style))
-        .highlight_style(selection_style),
+        ]),
         Rect::new(
             layout[3].x.saturating_add(1),
             layout[3].y.saturating_add(1),
@@ -995,7 +1061,7 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
         ),
         &mut ListState::default().with_selected(Some(grant.choice.min(1))),
     );
-    render_footer(
+    super::footer::render(
         app,
         frame,
         Rect::new(
@@ -1006,93 +1072,6 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
         ),
     );
     app.view.finish_frame(frame.buffer_mut(), None);
-}
-
-fn format_session_cost((usd, partial): (f64, bool)) -> String {
-    let bound = if partial { "≥" } else { "" };
-    format!("{bound}${usd:.2}")
-}
-
-fn render_footer(app: &App, frame: &mut Frame, footer: Rect) {
-    let language = app.language;
-    let (mode_icon, mode_color) = match app.audit_mode {
-        CommandAuditMode::Trusted => ("◈", Color::Yellow),
-        CommandAuditMode::Review => ("◇", Color::Cyan),
-        CommandAuditMode::Ask => ("◆", Color::Green),
-        CommandAuditMode::ReadOnly => ("▪", Color::Blue),
-    };
-    let mut audit = format!("{mode_icon} {}", app.audit_mode.label(language));
-    let connection = match app.remote_connection {
-        None | Some("connected") => "",
-        Some("disconnected") => language.pick("disconnected", "нет связи"),
-        Some("detached") => language.pick("detached", "отключено"),
-        Some(other) => other,
-    };
-    let mut parts = Vec::new();
-    if !connection.is_empty() {
-        parts.push(Span::styled(format!(" · {connection}"), Color::Yellow));
-    }
-    let width = usize::from(footer.width);
-    let mut left_width =
-        Span::raw(audit.as_str()).width() + parts.iter().map(Span::width).sum::<usize>();
-    if left_width > width {
-        audit = mode_icon.into();
-        left_width = 1 + parts.iter().map(Span::width).sum::<usize>();
-    }
-    let notice = app
-        .copy_notice
-        .as_ref()
-        .map(|(text, _)| text.as_str())
-        .filter(|text| left_width + 1 + Span::raw(*text).width() <= width);
-    let left_limit = width - notice.map_or(0, |text| 1 + Span::raw(text).width());
-    let model = app.model.strip_prefix("openai:").unwrap_or(&app.model);
-    let context = app
-        .context_tokens
-        .zip(app.context_limit.filter(|limit| *limit > 0))
-        .map(|(tokens, limit)| {
-            let percent = (tokens as f64 / limit as f64 * 100.0).round();
-            let count = if tokens < 1_000 {
-                tokens.to_string()
-            } else {
-                format!("{:.0}K", tokens as f64 / 1_000.0)
-            };
-            format!("{count} · {percent:.0}%")
-        });
-    for text in [
-        app.wakeup_countdown.clone(),
-        (!model.is_empty()).then(|| literal_text(model)),
-        context,
-        app.remote_environment
-            .as_deref()
-            .filter(|name| !name.is_empty())
-            .map(literal_text),
-        app.session_cost.map(format_session_cost),
-        app.cached_input_percent
-            .map(|percent| format!("{} {percent:.0}%", language.pick("Cache", "Кэш"))),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let part = Span::styled(format!(" · {text}"), Color::Yellow);
-        if left_width + part.width() <= left_limit {
-            left_width += part.width();
-            parts.push(part);
-        }
-    }
-    parts.insert(0, Span::styled(audit, mode_color));
-    frame.render_widget(Paragraph::new(Line::from(parts)), footer);
-    if let Some(notice) = notice {
-        let notice_width = Span::raw(notice).width() as u16;
-        frame.render_widget(
-            Paragraph::new(notice).style(Style::default().fg(Color::Gray)),
-            Rect::new(
-                footer.right() - notice_width,
-                footer.y,
-                notice_width,
-                footer.height,
-            ),
-        );
-    }
 }
 
 pub(super) fn tool_command_lines(message: &AppMessage) -> std::ops::Range<usize> {
@@ -1111,8 +1090,6 @@ pub(super) fn tool_command_lines(message: &AppMessage) -> std::ops::Range<usize>
         .count()
 }
 
-pub(super) const COMMAND_COLOR: Color = Color::Rgb(140, 180, 220);
-
 // Shared by buffered short messages and unbounded semantic transcript rows.
 pub(super) fn tool_line(
     message: &AppMessage,
@@ -1126,7 +1103,10 @@ pub(super) fn tool_line(
         let (header, status) = line.rsplit_once(" — ").unwrap_or((line, ""));
         let (tool, metadata) = header.split_once(" — ").unwrap_or((header, ""));
         let (name, device) = tool.split_once(" · ").unwrap_or((tool, ""));
-        let mut spans = vec![Span::styled(name.to_owned(), Style::default().bold())];
+        let mut spans = vec![Span::styled(
+            name.to_owned(),
+            Style::default().fg(theme::muted()).bold(),
+        )];
         if !device.is_empty() {
             spans.push(Span::styled(format!(" · {device}"), dim));
         }
@@ -1149,7 +1129,7 @@ pub(super) fn tool_line(
     if command_line {
         return Line::from(Span::styled(
             line.to_owned(),
-            Style::default().fg(COMMAND_COLOR),
+            Style::default().fg(theme::accent()),
         ));
     }
     if super::transcript::is_hidden_line_hint(line) {
@@ -1166,18 +1146,21 @@ pub(super) fn tool_line(
         ));
     }
     let mut message_lines = message.content.lines();
-    let is_patch = message_lines
-        .next()
-        .is_some_and(|header| super::tool_call_name(header) == "apply_patch");
+    let is_patch = message_lines.next().is_some_and(|header| {
+        matches!(
+            super::tool_call_name(header),
+            "apply_patch" | "Files" | "Файлы"
+        )
+    });
     if is_patch {
         let (prefix, body) = line
             .strip_prefix("│ ")
             .map_or(("", line), |body| ("│ ", body));
         let style = match body.as_bytes().first() {
             Some(b'+') if !prefix.is_empty() || message_lines.next() == Some("*** Begin Patch") => {
-                Some(Style::default().fg(Color::Rgb(105, 160, 115)))
+                Some(Style::default().fg(Color::Green))
             }
-            Some(b'-') => Some(Style::default().fg(Color::Rgb(180, 110, 110))),
+            Some(b'-') => Some(Style::default().fg(Color::Red)),
             Some(b'@') => Some(dim),
             Some(b'*') => Some(neutral.bold()),
             _ => None,
@@ -1198,14 +1181,8 @@ pub(super) fn tool_line(
             return Line::from(vec![
                 Span::styled(prefix, dim),
                 Span::styled(format!("{path}  "), neutral),
-                Span::styled(
-                    format!("+{added}"),
-                    Style::default().fg(Color::Rgb(105, 160, 115)),
-                ),
-                Span::styled(
-                    format!(" -{removed}"),
-                    Style::default().fg(Color::Rgb(180, 110, 110)),
-                ),
+                Span::styled(format!("+{added}"), Style::default().fg(Color::Green)),
+                Span::styled(format!(" -{removed}"), Style::default().fg(Color::Red)),
             ]);
         }
     }
@@ -1296,9 +1273,9 @@ pub fn message_text(message: &AppMessage) -> Text<'static> {
                         Style::default().fg(Color::Gray).dim()
                     } else if index == 2 || matches!(line, "Exact invocation:" | "Точный вызов:")
                     {
-                        Style::default().fg(Color::White).bold()
+                        Style::default().fg(Color::Reset).bold()
                     } else if line.starts_with("  ") {
-                        Style::default().fg(Color::White)
+                        Style::default().fg(theme::accent()).bold()
                     } else {
                         Style::default().fg(Color::Gray)
                     };
@@ -1360,7 +1337,7 @@ mod tests {
         assert!(lines[quote + 1].trim().is_empty());
         assert_eq!(lines[quote + 2].trim_end(), "   South");
         let buffer = terminal.backend().buffer();
-        let user_background = Color::Rgb(54, 58, 79);
+        let user_background = theme::surface();
         assert_eq!(buffer[(0, quote as u16)].bg, user_background);
         assert_eq!(buffer[(0, quote as u16 + 1)].bg, user_background);
         assert_eq!(buffer[(0, quote as u16 + 2)].bg, user_background);
@@ -1411,7 +1388,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let lines = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
         assert!(lines.contains("part of this test."), "{lines}");
-        assert!(lines.contains("> Your own answer…"), "{lines}");
+        assert!(lines.contains("❯ Your own answer…"), "{lines}");
     }
 
     #[test]
@@ -1456,6 +1433,185 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_palette_keeps_last_choice_and_input_visible() {
+        use crate::i18n::Language::{En, Ru};
+        for language in [En, Ru] {
+            for (width, height) in [(38, 18), (60, 16), (80, 24), (120, 36), (160, 48)] {
+                let mut app = App {
+                    language,
+                    remote_environment: Some("laptop".into()),
+                    ..Default::default()
+                };
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                app.insert_input("/");
+                for i in 0..app.command_suggestions().len() {
+                    app.command_index = i;
+                    let area = Rect::new(0, 0, width, height);
+                    for line in crate::commands::tui::composer::suggestions(&app, area) {
+                        assert!(line.width() <= width as usize, "{line:?}");
+                    }
+                }
+                terminal.draw(|frame| render(&mut app, frame)).unwrap();
+                let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+                assert!(
+                    text.contains("❯ /retry") && text.contains("❯ /") && !text.contains("/new"),
+                    "{text}"
+                );
+                assert_eq!(
+                    terminal.get_cursor_position().unwrap(),
+                    (4, height - 3).into()
+                );
+                app.input = language.pick("/model", "/модел").into();
+                assert_eq!(app.command_suggestion().unwrap().0, "/models");
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_commands_and_edits_keep_warnings_and_expand_losslessly() {
+        let mut app = App::default();
+        for (i, content) in [
+            "exec_command · mac — exit 0\n$ one\n│ first",
+            "exec_command · mac — exit 0\n$ two\n│ second",
+            "exec_command · mac — exit 0\n$ three\n│ warning: review",
+            "apply_patch — Edited a.rs (+1 -2)\nΔ patch: a.rs",
+            "apply_patch — Added b.rs (+2 -0)\nΔ patch: b.rs",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.messages.push(AppMessage {
+                role: AppMessageRole::Tool(ToolState::Success),
+                content: content.into(),
+            });
+            app.full_tools
+                .insert(i, content.split_once('\n').unwrap().1.into());
+        }
+        let mut rows = app.display_messages();
+        app.compact_tools(&mut rows);
+        assert!(
+            rows[0].content.contains("Shell · mac  ×2") && rows[0].content.contains("$ one\n$ two")
+        );
+        assert!(rows[1].content.is_empty());
+        assert!(rows[2].content.contains("warning: review"));
+        assert!(
+            rows[3].content.contains("Files  ×2")
+                && rows[3].content.contains("a.rs (+1 -2)")
+                && rows[3].content.contains("b.rs (+2 -0)")
+        );
+        assert!(rows[4].content.is_empty());
+        app.tools_expanded = true;
+        let mut expanded = app.display_messages();
+        app.compact_tools(&mut expanded);
+        for (actual, original) in expanded.iter().zip(&app.messages) {
+            assert_eq!(actual.content, original.content);
+        }
+    }
+
+    #[test]
+    fn compact_reads_preserve_devices_warnings_and_message_indices() {
+        let mut app = App::default();
+        for (index, (device, result)) in [
+            ("local", "alpha"),
+            ("local", "beta"),
+            ("server", "gamma"),
+            ("server", "warning: truncated"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.messages.push(AppMessage {
+                role: AppMessageRole::Tool(ToolState::Success),
+                content: format!("read_file · {device} — done\n≡ path: file{index}\n│ {result}"),
+            });
+            app.full_tools.insert(index, result.into());
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for expanded in [false, true] {
+            app.tools_expanded = expanded;
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+            assert_eq!(text.contains("×2"), !expanded, "{text}");
+            assert!(
+                text.contains("local")
+                    && text.contains("server")
+                    && text.contains("warning: truncated")
+            );
+            assert_eq!(text.contains("beta"), expanded);
+            assert_eq!(app.messages.len(), 4);
+        }
+    }
+
+    #[test]
+    fn date_headers_are_never_selected_or_counted_as_sessions() {
+        use crate::commands::tui::session_picker::Entry;
+        let mut app = App::default();
+        let now = chrono::Local::now();
+        app.sessions = Some(
+            ["First", "Second", "Third"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let time = if i < 2 {
+                        now
+                    } else {
+                        now - chrono::Days::new(1)
+                    };
+                    (
+                        crate::agent::session::SessionId::new(name),
+                        Entry::new(name.into(), Some(&time.to_rfc3339()), false),
+                    )
+                })
+                .collect(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        for title in ["First", "Second", "Third"] {
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let rows = screen_lines(&terminal).collect::<Vec<_>>();
+            for date in ["Today", "Yesterday"] {
+                let y = rows.iter().position(|row| row.contains(date)).unwrap();
+                assert!(rows[y].contains("──") && !rows[y].contains('❯'));
+                assert_eq!(terminal.backend().buffer()[(4, y as u16)].bg, Color::Reset);
+                assert_eq!(rows.iter().filter(|row| row.contains(date)).count(), 1);
+            }
+            assert!(rows.iter().any(|row| row.contains(&format!("❯ {title}"))));
+            app.update(crossterm::event::KeyCode::Down.into());
+        }
+    }
+
+    #[test]
+    fn session_dates_preview_and_startup_are_scoped_to_the_current_screen() {
+        use crate::commands::tui::session_picker::Entry;
+        let mut app = App::default();
+        let mut entry = Entry::new(
+            "Recent title".into(),
+            Some(&chrono::Local::now().to_rfc3339()),
+            false,
+        );
+        entry.preview = Some("Last answer".into());
+        app.recent = Some(vec![(
+            crate::agent::session::SessionId::new("id-one"),
+            entry,
+        )]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(screen_lines(&terminal).any(|line| line.contains("Recent title")));
+        app.push_user_message("hello".into());
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(
+            !screen_lines(&terminal)
+                .any(|line| line.contains("Recent title") || line.contains(VERSION))
+        );
+        app.sessions = app.recent.take();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        assert!(
+            text.contains("Today") && text.contains("Last answer") && text.contains("id-one"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn file_search_renders_matches_next_to_the_draft() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -1467,7 +1623,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let screen = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
         assert!(screen.contains("docs/remote-tui.md"), "{screen}");
-        assert!(screen.contains("> src/remote.rs"), "{screen}");
+        assert!(screen.contains("❯ src/remote.rs"), "{screen}");
         assert!(screen.contains("See @remote"), "{screen}");
 
         app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -1582,7 +1738,7 @@ mod tests {
                 .iter()
                 .position(|cell| cell.symbol() == "◷")
                 .expect("pending message has a waiting icon");
-            before.content[marker].set_symbol(">");
+            before.content[marker].set_symbol("❯");
             let cursor = terminal.get_cursor_position().unwrap();
             assert!(app.consume_pending_inputs());
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -1615,33 +1771,23 @@ mod tests {
     }
 
     #[test]
-    fn long_plan_renders_every_word_without_clipping() {
+    fn collapsed_plan_uses_one_row_and_expands_to_show_the_full_step() {
         let mut app = App::default();
         app.update_plan(crate::agent::tools::TaskPlan::parse(serde_json::json!({
             "plan": [{"step": "Inspect the implementation carefully before changing behavior", "status": "in_progress"}]
         })).unwrap());
         let mut terminal = Terminal::new(TestBackend::new(26, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let rows = (0..24)
-            .map(|y| (3..26).map(|x| buffer[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>();
-        for word in [
-            "Inspect",
-            "the",
-            "implementation",
-            "carefully",
-            "before",
-            "changing",
-            "behavior",
-        ] {
-            assert!(
-                rows.iter()
-                    .any(|row| row.split_whitespace().any(|part| part == word)),
-                "missing or split word {word}: {rows:?}"
-            );
+        assert_eq!(app.view.plan_area.height, 1);
+        assert!(screen_lines(&terminal).any(|line| line.contains("Inspect")));
+        app.view.plan_expanded = true;
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let text = screen_lines(&terminal).collect::<Vec<_>>().join(" ");
+        for word in
+            "Inspect the implementation carefully before changing behavior".split_whitespace()
+        {
+            assert!(text.contains(word), "{text}");
         }
-        assert!(rows.iter().any(|row| row.contains("Ready")));
     }
 
     #[test]
@@ -1730,10 +1876,10 @@ mod tests {
                 })
             };
             let y = find("│ first line").unwrap();
-            assert_eq!(buffer[(1, y - 1)].fg, Color::Green);
-            assert_eq!(buffer[(3, y)].fg, Color::Gray);
+            assert_eq!(buffer[(1, y - 1)].fg, theme::color(Color::Green));
+            assert_eq!(buffer[(3, y)].fg, theme::muted());
             assert!(buffer[(3, y)].modifier.contains(Modifier::DIM));
-            assert_eq!(buffer[(5, y)].fg, Color::Gray);
+            assert_eq!(buffer[(5, y)].fg, theme::muted());
             assert!(!buffer[(5, y)].modifier.contains(Modifier::DIM));
             assert_eq!(find("│ last line").is_some(), expanded);
             let hidden = find("+ 1 line (Ctrl+T to expand)");
@@ -1751,8 +1897,10 @@ mod tests {
         app.push_tool_message("exec_command: pwd\n  stdout │ /work".into());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        app.status = Status::Working;
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let buffer = terminal.backend().buffer();
-        for needle in ["Ready", "stdout"] {
+        for needle in ["Working", "stdout"] {
             let y = (0..24)
                 .find(|&y| {
                     (0..80)
@@ -1763,7 +1911,7 @@ mod tests {
                 .unwrap();
             let row = (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
             let x = row[..row.find(needle).unwrap()].chars().count() as u16;
-            assert_eq!(buffer[(x, y)].fg, Color::Gray, "{needle}");
+            assert_eq!(buffer[(x, y)].fg, theme::muted(), "{needle}");
         }
     }
 
@@ -1780,8 +1928,53 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains(" · cx/gpt-6.2-sol · kodrik"), "{row}");
+        assert!(
+            row.contains(" · cx/gpt-6.2-sol") && row.contains("↗ kodrik"),
+            "{row}"
+        );
         assert!(!row.contains("connected"), "{row}");
+    }
+
+    #[test]
+    fn theme_keeps_terminal_background_around_history_and_menus() {
+        let mut app = App::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        app.push_kodrik_message("# Heading\n**Answer** and `code`".into());
+        for menu in [false, true] {
+            if menu {
+                app.insert_input("/");
+            }
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(0, 0)].bg, Color::Reset);
+            assert_eq!(buffer[(79, 21)].bg, Color::Reset);
+            let answer = screen_lines(&terminal)
+                .position(|row| row.contains("Answer"))
+                .unwrap() as u16;
+            assert_eq!(buffer[(3, answer)].bg, Color::Reset);
+            assert!(
+                buffer
+                    .content
+                    .iter()
+                    .all(|cell| matches!(cell.fg, Color::Rgb(..)))
+            );
+        }
+    }
+
+    #[test]
+    fn status_has_one_blank_row_after_the_reply() {
+        let mut app = App::default();
+        app.push_kodrik_message("Last reply".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for (status, label) in [(Status::Working, "Working"), (Status::Done, "Done")] {
+            app.status = status;
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let rows = screen_lines(&terminal).collect::<Vec<_>>();
+            let y = rows.iter().position(|row| row.contains(label)).unwrap();
+            assert!(rows[y - 2].contains("Last reply"));
+            assert!(rows[y - 1].trim().is_empty());
+            assert_eq!(terminal.get_cursor_position().unwrap().y, 21);
+        }
     }
 
     #[test]
@@ -1885,7 +2078,7 @@ mod tests {
             assert_eq!(rows[logo_end + 2].trim(), format!("{version} · {detail}"));
             assert_eq!(
                 terminal.backend().buffer()[(1, (logo_end + 2) as u16)].fg,
-                Color::Gray
+                theme::muted()
             );
             assert!(!rows.last().unwrap().contains(version));
             for index in 0..20 {
@@ -1909,7 +2102,10 @@ mod tests {
         let row = (0..80)
             .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
             .collect::<String>();
-        assert!(row.contains("provider/model · $0.00"), "{row}");
+        assert!(
+            row.contains("provider/model") && row.contains("$0.00"),
+            "{row}"
+        );
         assert!(!row.contains("12K"), "{row}");
     }
 
@@ -1922,9 +2118,9 @@ mod tests {
             ..Default::default()
         };
         for (tokens, limit, label) in [
-            (Some(0), Some(250_000), Some("0 · 0%")),
-            (Some(999), Some(10_000), Some("999 · 10%")),
-            (Some(25_000), Some(500_000), Some("25K · 5%")),
+            (Some(0), Some(250_000), Some("0%")),
+            (Some(999), Some(10_000), Some("10%")),
+            (Some(25_000), Some(500_000), Some("5%")),
             (Some(12_000), Some(0), None),
             (None, Some(250_000), None),
         ] {
@@ -2006,7 +2202,7 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("**literal**"));
         assert!(text.contains("unsafe\\u{1b}[31m\\u{202e}"), "{text}");
-        assert!(text.contains("> Reject"));
+        assert!(text.contains("❯ Reject"));
         assert!(!text.contains("do not show this draft"));
         assert!(!text.contains("Allow all for this session"));
         assert!(!terminal.backend().cursor_visible());
@@ -2044,7 +2240,16 @@ mod tests {
                 .map(|x| buffer[(x, row)].symbol())
                 .collect::<String>();
             assert_eq!(actual.trim_end(), format!(" {line}"));
-            assert_eq!(buffer[(1, row)].fg, LOGO_COLORS[y]);
+            let svg = if *theme::LIGHT {
+                include_str!("../../../web/public/chat/logo.svg")
+            } else {
+                include_str!("../../../web/public/chat/logo-dark.svg")
+            };
+            let hex = svg.split("fill=\"#").nth([1, 4, 6][y]).unwrap();
+            assert_eq!(
+                buffer[(1, row)].fg,
+                Color::from_u32(u32::from_str_radix(&hex[..6], 16).unwrap())
+            );
         }
     }
 
@@ -2084,10 +2289,7 @@ mod tests {
                 .add_modifier
                 .contains(ratatui::style::Modifier::BOLD)
         );
-        assert_eq!(
-            text.lines[1].spans[0].style.fg,
-            Some(Color::Rgb(140, 180, 220))
-        );
+        assert_eq!(text.lines[1].spans[0].style.fg, Some(theme::accent()));
         let stderr = &text.lines[3];
         assert!(
             stderr
@@ -2167,9 +2369,23 @@ mod tests {
                 })
                 .collect::<std::collections::HashSet<_>>();
             assert!(colors.len() >= 3, "code should have distinct syntax colors");
+            // Use reference terminal backgrounds for the contrast check.
+            let bg = if *theme::LIGHT {
+                Color::from_u32(0xeff1f5)
+            } else if role == AppMessageRole::User {
+                theme::surface()
+            } else {
+                Color::from_u32(0x1e1e2e)
+            };
+            let Color::Rgb(r, g, b) = bg else {
+                unreachable!()
+            };
             for color in colors {
+                let foreground = luminance(color);
+                let background = luminance((r, g, b));
                 assert!(
-                    (luminance(color) + 0.05) / (luminance((54, 58, 79)) + 0.05) >= 4.5,
+                    (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05)
+                        >= 4.5,
                     "low-contrast syntax color: {color:?}"
                 );
             }
@@ -2218,8 +2434,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(buffer[(0, y - 2)].bg, Color::Reset);
-        assert_eq!(buffer[(0, y - 1)].bg, Color::Rgb(69, 71, 90));
-        assert_eq!(buffer[(3, y)].bg, Color::Rgb(69, 71, 90));
+        assert_eq!(buffer[(0, y - 1)].bg, theme::focus());
+        assert_eq!(buffer[(3, y)].bg, theme::focus());
     }
 
     #[test]
@@ -2247,7 +2463,7 @@ mod tests {
             .iter()
             .position(|row| row.contains("question 00"))
             .unwrap();
-        assert_eq!(buffer[(3, y as u16)].bg, Color::Rgb(69, 71, 90));
+        assert_eq!(buffer[(3, y as u16)].bg, theme::focus());
         assert!(!terminal.backend().cursor_visible());
         app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -2269,7 +2485,7 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
         assert!(row(23).starts_with(" ◈ Allow all · test-model"));
-        assert_eq!(buffer[(1, 23)].fg, Color::Yellow);
+        assert_eq!(buffer[(1, 23)].fg, theme::color(Color::Yellow));
         assert!(row(0).trim().is_empty());
         let notice = (74..80)
             .map(|x| buffer[(x, 23)].symbol())
@@ -2293,7 +2509,7 @@ mod tests {
             let buffer = terminal.backend().buffer();
             let row: String = (0..80).map(|x| buffer[(x, 23)].symbol()).collect();
             assert!(row.starts_with(label));
-            assert_eq!(buffer[(1, 23)].fg, color);
+            assert_eq!(buffer[(1, 23)].fg, theme::color(color));
         }
         for width in [1, 3, 6, 12] {
             let mut small = Terminal::new(TestBackend::new(width, 8)).unwrap();
@@ -2396,7 +2612,7 @@ mod tests {
                 .iter()
                 .position(|line| line.contains(working))
                 .unwrap();
-            let input_row = before.iter().position(|line| line.contains(" > ")).unwrap();
+            let input_row = before.iter().position(|line| line.contains(" ❯ ")).unwrap();
             app.task_started_at = Some(chrono::Utc::now() - chrono::Duration::seconds(600));
             app.compacting = true;
             app.compaction_progress = Some(crate::agent::CompactionProgress {
@@ -2435,7 +2651,7 @@ mod tests {
                     .contains(language.pick("model response", "ответ модели"))
             );
             assert_eq!(
-                after.iter().position(|line| line.contains(" > ")),
+                after.iter().position(|line| line.contains(" ❯ ")),
                 Some(input_row)
             );
             app.animation_frame = 1;
@@ -2484,8 +2700,9 @@ mod tests {
         };
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let rendered = text(&terminal);
-        assert!(rendered.contains("Готов"));
-        assert!(rendered.contains("Попросите Kodrik о чём угодно"));
+        assert!(!rendered.contains("Готов"));
+        assert!(rendered.contains("/ команды  @ файлы"));
+        assert!(rendered.contains("Что будем делать?"));
         app.status = Status::Working;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert!(text(&terminal).contains("Работаю · Esc для остановки"));
@@ -2504,7 +2721,7 @@ mod tests {
         for expected in [
             "Начать новый сеанс",
             "Выбрать сеанс",
-            "Язык интерфейса: en|ru",
+            "Язык интерфейса",
             "Enter — запуск · Tab — дополнить",
         ] {
             assert!(rendered.contains(expected), "{expected}");
@@ -2528,7 +2745,11 @@ mod tests {
                 .map(|i| {
                     (
                         crate::agent::session::SessionId::new(format!("session-{i}")),
-                        format!("Conversation {i}"),
+                        crate::commands::tui::session_picker::Entry::new(
+                            format!("Conversation {i}"),
+                            None,
+                            false,
+                        ),
                     )
                 })
                 .collect(),
@@ -2543,7 +2764,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(text.contains("> Conversation 29"));
+        assert!(text.contains("❯ Conversation 29"));
         for (width, height) in [(1, 1), (3, 3), (8, 5)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -2587,7 +2808,11 @@ mod tests {
         app.sessions_loading = false;
         app.sessions = Some(vec![(
             crate::agent::session::SessionId::new("one"),
-            "Saved conversation".into(),
+            crate::commands::tui::session_picker::Entry::new(
+                "Saved conversation".into(),
+                None,
+                false,
+            ),
         )]);
         app.sessions_error = Some("Connection failed".into());
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -2628,7 +2853,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(text.contains("> English"));
+        assert!(text.contains("❯ English"));
         assert!(text.contains("Русский"));
         assert!(!terminal.backend().cursor_visible());
     }
@@ -2646,7 +2871,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(text.contains("/new  Start a new session"));
+        assert!(text.contains("/new          Start a new session"));
         let buffer = terminal.backend().buffer();
         let command_y = (0..20)
             .find(|&y| {
@@ -2657,12 +2882,10 @@ mod tests {
             })
             .unwrap();
         assert!(command_y >= 2);
-        for x in 0..64 {
-            assert_eq!(buffer[(x, command_y - 1)].symbol(), " ");
-            assert_eq!(buffer[(x, command_y - 1)].bg, Color::Rgb(54, 58, 79));
-            assert_eq!(buffer[(x, command_y - 2)].symbol(), " ");
-            assert_ne!(buffer[(x, command_y - 2)].bg, Color::Rgb(54, 58, 79));
-        }
+        assert!(text.contains("Commands  1/11"));
+        assert!(!text.contains("/stop-job"));
+        assert_eq!(buffer[(1, command_y)].bg, theme::surface());
+        assert_eq!(buffer[(63, command_y)].bg, theme::surface());
         assert_eq!(terminal.get_cursor_position().unwrap(), (4, 17).into());
         app.update(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Esc,
@@ -2709,21 +2932,19 @@ mod tests {
             let rows: Vec<String> = (0..24)
                 .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
                 .collect();
-            let status = rows.iter().position(|row| row.contains("Ready")).unwrap();
+            assert!(!rows.iter().any(|row| row.contains("Ready")));
             let plan = rows
                 .iter()
                 .position(|row| row.contains("Plan · 2/3"))
                 .unwrap();
             let input = rows
                 .iter()
-                .position(|row| row.contains("Ask Kodrik"))
+                .position(|row| row.contains("What shall"))
                 .unwrap();
-            assert!(
-                status < plan && plan < input,
-                "expected status, plan, input: {rows:?}"
-            );
-            assert_eq!(plan, status + 2, "one blank row above plan: {rows:?}");
-            assert!(rows[plan - 1].trim().is_empty());
+            assert!(plan < input);
+            if scroll > 0 {
+                assert!(rows[plan - 1].contains("Esc to latest"));
+            }
             assert!(rows[plan + 1].trim().is_empty());
             assert!(
                 !rows
@@ -2756,18 +2977,18 @@ mod tests {
             .chunks(80)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>();
-        let status = rows.iter().position(|row| row.contains("Ready")).unwrap();
+        assert!(!rows.iter().any(|row| row.contains("Ready")));
         let plan = rows
             .iter()
             .position(|row| row.contains("Plan · 2/3"))
             .unwrap();
         assert_eq!(rows[plan].trim(), "▾ Plan · 2/3");
         assert_eq!(rows.iter().filter(|row| row.contains("Fix")).count(), 1);
-        assert_eq!(plan, status + 2, "one blank row above plan: {rows:?}");
-        assert!(rows[plan - 1].trim().is_empty());
+        assert!(plan > 0);
+        assert!(!rows[plan - 1].contains("Fix"));
         let last_step = rows.iter().position(|row| row.contains("Verify")).unwrap();
         assert!(rows[last_step + 1].trim().is_empty());
-        assert!(rows[last_step + 2].trim().is_empty());
+        assert!(rows[last_step + 2].contains("──"));
     }
 
     #[test]
@@ -2831,7 +3052,7 @@ mod tests {
             assert_eq!(text.contains("Inspect"), expanded);
             assert_eq!(text.contains("Verify"), expanded);
             assert_eq!(text.contains("Check the result carefully"), expanded);
-            assert!(text.contains("Ready"));
+            assert!(!text.contains("Ready"));
             assert_eq!(app.input, "Keep my draft");
             assert_eq!(terminal.get_cursor_position().unwrap(), cursor);
         }
@@ -2847,7 +3068,7 @@ mod tests {
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect::<String>();
-                assert!(text.contains("Ready"));
+                assert!(!text.contains("Ready"));
                 assert!(text.contains("Keep my draft"));
                 assert!(text.contains("Plan ·"));
             }
@@ -2973,8 +3194,8 @@ mod tests {
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect::<String>();
-                assert!(text.contains("Ready"));
-                assert!(text.contains(" > "));
+                assert!(!text.contains("Ready"));
+                assert!(text.contains(" ❯ "));
                 assert!(text.contains("Plan · 1/1"));
                 assert!(!text.contains("A long explanation"));
             }
@@ -3004,7 +3225,7 @@ mod tests {
             .collect::<String>();
         assert!(text.contains("Plan · 8/8"));
         assert!(text.contains("→ Step 7"));
-        assert!(text.contains("Ready"));
+        assert!(!text.contains("Ready"));
     }
 
     #[test]
@@ -3069,11 +3290,11 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert!(row(7).trim().is_empty());
-        assert!(row(9).contains("question"));
         assert!(row(10).trim().is_empty());
-        assert_eq!(buffer[(0, 10)].bg, Color::Rgb(54, 58, 79));
-        assert!(row(11).trim().is_empty());
-        assert!(row(12).contains("reply"));
+        assert!(row(12).contains("question"));
+        assert!(row(13).trim().is_empty());
+        assert_eq!(buffer[(0, 13)].bg, theme::surface());
+        assert!(row(14).trim().is_empty());
+        assert!(row(15).contains("reply"));
     }
 }
