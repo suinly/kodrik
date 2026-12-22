@@ -284,24 +284,6 @@ async fn run_session_inner(
                     .collect())
             }
         });
-        pages.preview(&app, |id| {
-            let store = runner.sqlite_store();
-            async move {
-                use crate::agent::session::SessionStore;
-                let session = store?.load(&id).await.ok()??;
-                session
-                    .messages()
-                    .iter()
-                    .rev()
-                    .find_map(|message| match message {
-                        Message::User(user) if !user.is_wakeup_event() => {
-                            Some(user.content.clone())
-                        }
-                        Message::Assistant(reply) => Some(reply.content.clone()),
-                        _ => None,
-                    })
-            }
-        });
         if reporter.reports_app_title() && title_session != app.session {
             title_session = app.session.clone();
             refresh_session_title(&mut app, &runner).await;

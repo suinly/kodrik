@@ -171,7 +171,6 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             if index == app.session_index {
                 selected = Some(items.len());
             }
-            let mut lines = Vec::new();
             let current = if app.session.as_ref() == Some(id) {
                 "● "
             } else {
@@ -193,24 +192,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                     theme::muted(),
                 ));
             }
-            lines.push(line);
-            if app.remote_server.is_none()
-                && index == app.session_index
-                && area.width >= 100
-                && area.height >= 12
-            {
-                if let Some(preview) = entry.preview.as_deref().filter(|s| !s.is_empty()) {
-                    lines.push(Line::styled(
-                        literal_text(preview).replace('\n', " "),
-                        theme::muted(),
-                    ));
-                }
-                lines.push(Line::styled(
-                    format!("ID  {}", literal_text(id.as_str())),
-                    theme::muted(),
-                ));
-            }
-            items.push(ListItem::new(lines));
+            items.push(ListItem::new(line));
         }
         let title = if area.width < 54 {
             language.pick(" Sessions · ↑↓  Enter  Esc ", " Сеансы · ↑↓  Enter  Esc ")
@@ -1751,15 +1733,14 @@ mod tests {
     }
 
     #[test]
-    fn session_dates_preview_and_startup_are_scoped_to_the_current_screen() {
+    fn session_picker_highlights_title_without_preview_or_id() {
         use crate::commands::tui::session_picker::Entry;
         let mut app = App::default();
-        let mut entry = Entry::new(
+        let entry = Entry::new(
             "Recent title".into(),
             Some(&chrono::Local::now().to_rfc3339()),
             false,
         );
-        entry.preview = Some("Last answer".into());
         app.recent = Some(vec![(
             crate::agent::session::SessionId::new("id-one"),
             entry,
@@ -1777,7 +1758,11 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
         assert!(
-            text.contains("Today") && text.contains("Last answer") && text.contains("id-one"),
+            text.contains("Today") && text.contains("❯ Recent title"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Last answer") && !text.contains("id-one"),
             "{text}"
         );
         app.remote_server = Some("server".into());
