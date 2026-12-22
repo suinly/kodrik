@@ -3,20 +3,28 @@ use rusqlite::OptionalExtension;
 
 impl SqliteSessionStore {
     pub(crate) async fn session_title(&self, session: &super::Session) -> String {
-        let saved = async {
-            self.init_titles().await?;
-            let root = self.title_root(session.id().as_str()).await?;
-            self.saved_title(&root).await
-        }
-        .await;
-        match saved {
-            Ok(Some(title)) if !title.trim().is_empty() => return title,
-            Err(error) => log::warn!("Cannot read session title: {error:#}"),
-            _ => {}
+        if let Some(title) = self.stored_session_title(session.id()).await {
+            return title;
         }
         session
             .fallback_title()
             .unwrap_or_else(|| session.id().as_str().to_owned())
+    }
+
+    pub(crate) async fn stored_session_title(&self, id: &super::SessionId) -> Option<String> {
+        let saved = async {
+            self.init_titles().await?;
+            let root = self.title_root(id.as_str()).await?;
+            self.saved_title(&root).await
+        }
+        .await;
+        match saved {
+            Ok(title) => title.filter(|title| !title.trim().is_empty()),
+            Err(error) => {
+                log::warn!("Cannot read session title: {error:#}");
+                None
+            }
+        }
     }
 
     pub(crate) async fn init_titles(&self) -> anyhow::Result<()> {

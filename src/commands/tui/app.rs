@@ -48,6 +48,7 @@ pub struct App {
     pub sessions_offset: usize,
     pub session_index: usize,
     pub session: Option<crate::agent::session::SessionId>,
+    pub(super) session_title: Option<String>,
     pub versions: HashMap<usize, crate::agent::session::branches::MessageVersions>,
     pub navigation: super::navigation::Navigation,
     pub messages: Vec<AppMessage>,

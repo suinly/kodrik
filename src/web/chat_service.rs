@@ -492,6 +492,9 @@ impl Chat {
             "command_approvals":self.sessions.pending_command_approvals(id.as_str()).await.map_err(internal)?,
             "command_audit_mode":self.sessions.command_audit_mode(id.as_str()).await.map_err(internal)?});
         // Output budgets must never erase busy/phase or silently discard pending controls.
+        if let Some(title) = self.sessions.stored_session_title(id).await {
+            run["session_title"] = json!(title.chars().take(160).collect::<String>());
+        }
         for field in ["remote_operations", "compaction"] {
             bound_value(&mut run[field], 32 * 1024);
         }

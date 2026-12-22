@@ -72,6 +72,7 @@ pub(super) struct Reporter {
     worker: Option<JoinHandle<()>>,
     app_enabled: bool,
     last_app_state: Option<&'static str>,
+    last_app_title: Option<String>,
 }
 
 impl Reporter {
@@ -93,6 +94,7 @@ impl Reporter {
                 updates: None,
                 worker: None,
                 last_app_state: None,
+                last_app_title: None,
             };
         }
         if std::env::var("HERDR_ENV").as_deref() != Ok("1") {
@@ -147,6 +149,7 @@ impl Reporter {
             worker: Some(worker),
             app_enabled: false,
             last_app_state: None,
+            last_app_title: None,
         }
     }
 
@@ -154,14 +157,38 @@ impl Reporter {
         self.update_with_directory_review(app, false);
     }
 
+    pub fn reports_app_title(&self) -> bool {
+        self.app_enabled
+    }
+
     pub fn update_app_status(&mut self, app: &App, directory_review: bool) {
         if self.app_enabled {
-            let state = app_status(app, directory_review);
-            if self.last_app_state != Some(state) {
-                write_app_status(state);
-                self.last_app_state = Some(state);
-            }
+            self.report_app(app, directory_review, &mut io::stderr().lock());
         }
+    }
+
+    fn report_app(&mut self, app: &App, directory_review: bool, output: &mut impl Write) {
+        let state = app_status(app, directory_review);
+        if self.last_app_state != Some(state) {
+            let _ = write!(output, "\x1b]7501;state={state}\x1b\\");
+            self.last_app_state = Some(state);
+        }
+        // The title crosses into a terminal control sequence; never pass through controls.
+        let title: String = app
+            .session_title
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        let title = title.trim();
+        if self.last_app_title.as_deref().unwrap_or_default() != title {
+            let shown = if title.is_empty() { "Kodrik" } else { title };
+            let _ = write!(output, "\x1b]2;{shown}\x1b\\");
+            self.last_app_title = (!title.is_empty()).then(|| title.to_owned());
+        }
+        let _ = output.flush();
     }
 
     pub fn update_with_directory_review(&mut self, app: &App, directory_review: bool) {
@@ -187,6 +214,10 @@ impl Reporter {
     }
 
     fn clear_app_status(&mut self) {
+        if self.last_app_title.take().is_some() {
+            let mut output = io::stderr().lock();
+            let _ = write!(output, "\x1b]2;Kodrik\x1b\\").and_then(|_| output.flush());
+        }
         if self.last_app_state.take().is_some() {
             write_app_status("clear");
         }
@@ -419,6 +450,32 @@ mod tests {
     }
 
     #[test]
+    fn app_terminal_title_tracks_switches_and_ignores_control_characters() {
+        let mut reporter = Reporter::default();
+        let mut app = App::default();
+        let mut output = Vec::new();
+        for title in [
+            Some("First\x1b\x07\n task"),
+            Some("First task"),
+            Some("Вторая задача"),
+            None,
+        ] {
+            app.session_title = title.map(str::to_owned);
+            reporter.report_app(&app, false, &mut output);
+        }
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "\x1b]7501;state=idle:app=kodrik\x1b\\",
+                "\x1b]2;First task\x1b\\",
+                "\x1b]2;Вторая задача\x1b\\",
+                "\x1b]2;Kodrik\x1b\\",
+            )
+        );
+        reporter.last_app_state = None;
+    }
+
+    #[test]
     fn app_status_distinguishes_completion_errors_and_permission_prompts() {
         let mut app = App {
             status: Status::Done,
@@ -432,7 +489,10 @@ mod tests {
             details: "do not report these details".into(),
             choice: 1,
         });
-        assert_eq!(app_status(&app, false), "blocked:app=kodrik:kind=permission");
+        assert_eq!(
+            app_status(&app, false),
+            "blocked:app=kodrik:kind=permission"
+        );
     }
 
     #[tokio::test]

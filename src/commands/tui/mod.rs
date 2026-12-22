@@ -192,6 +192,7 @@ async fn run_session_inner(
     let mut history_tick = tokio::time::interval(Duration::from_secs(1));
     history_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut history_revision = None;
+    let mut title_session = None;
     let mut approval_tick = tokio::time::interval(Duration::from_secs(1));
     approval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (progress_tx, mut progress_rx) = mpsc::channel(32);
@@ -301,6 +302,10 @@ async fn run_session_inner(
                     })
             }
         });
+        if reporter.reports_app_title() && title_session != app.session {
+            title_session = app.session.clone();
+            refresh_session_title(&mut app, &runner).await;
+        }
         reporter.update(&app);
         redraw |= app.refresh_file_search().await;
         if redraw {
@@ -770,6 +775,9 @@ async fn run_session_inner(
                     if history_revision != Some(revision) {
                         let session = runner.load_session(session_id.clone()).await?;
                         redraw |= refresh_history(&mut app, &session);
+                        if reporter.reports_app_title() {
+                            refresh_session_title(&mut app, &runner).await;
+                        }
                         redraw |= models::refresh(&mut app, &runner, &session)?;
                         redraw |= refresh_session_cost(&mut app, &runner, &session).await;
                         redraw |= refresh_versions(&mut app, &runner, &session).await?;
@@ -1520,6 +1528,13 @@ fn restore_history(app: &mut App, session: &Session) {
     if let Some(plan) = crate::agent::tools::TaskPlan::from_history(session.messages()) {
         app.update_plan(plan);
     }
+}
+
+async fn refresh_session_title(app: &mut App, runner: &crate::agent::AgentRunner) {
+    app.session_title = match (app.session.as_ref(), runner.sqlite_store()) {
+        (Some(id), Some(store)) => store.stored_session_title(id).await,
+        _ => None,
+    };
 }
 
 async fn refresh_session_cost(

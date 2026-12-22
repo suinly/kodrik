@@ -3087,6 +3087,7 @@ fn project_snapshot(
     refresh_history(app, session);
     app.versions = versions;
     let run = snapshot.run.as_ref().unwrap_or(&serde_json::Value::Null);
+    app.session_title = run["session_title"].as_str().map(str::to_owned);
     app.set_pending_question(serde_json::from_value(run["pending_question"].clone())?);
     app.set_async_questions(if run["async_questions"].is_null() {
         vec![]
