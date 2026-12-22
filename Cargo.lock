@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "kodrik"
-version = "0.16.2"
+version = "0.16.3"
 dependencies = [
  "agent-core",
  "agent-tools",
