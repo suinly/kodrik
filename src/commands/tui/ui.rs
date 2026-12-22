@@ -77,6 +77,14 @@ pub fn message_height(message: &AppMessage, paragraph: &Paragraph<'_>, width: u1
         .min(u16::MAX as usize) as u16
 }
 
+pub(super) fn tool_status_color(state: ToolState) -> Color {
+    match state {
+        ToolState::Running => Color::Yellow,
+        ToolState::Success => Color::Green,
+        ToolState::Failed => Color::Red,
+    }
+}
+
 pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut Buffer) {
     let area = buf.area;
     let (icon, color) = match message.role {
@@ -85,9 +93,7 @@ pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut
         AppMessageRole::PendingUser => ("◷", theme::accent()),
         AppMessageRole::Approval => ("!", Color::Yellow),
         AppMessageRole::Kodrik => ("●", theme::accent()),
-        AppMessageRole::Tool(ToolState::Running) => ("○", Color::Yellow),
-        AppMessageRole::Tool(ToolState::Success) => ("●", Color::Green),
-        AppMessageRole::Tool(ToolState::Failed) => ("●", Color::Red),
+        AppMessageRole::Tool(state) => ("●", tool_status_color(state)),
     };
 
     Block::new()

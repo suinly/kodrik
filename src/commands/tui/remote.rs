@@ -2289,6 +2289,30 @@ mod binding_tests {
     }
 
     #[test]
+    fn remote_snapshot_uses_conversation_title_with_or_without_server_metadata() {
+        let mut app = App::default();
+        for (id, message, metadata, expected) in [
+            ("one", "First  task", None, Some("First task")),
+            (
+                "one",
+                "First task",
+                Some("Saved task title"),
+                Some("Saved task title"),
+            ),
+            ("two", "Second task", None, Some("Second task")),
+            ("three", "", None, None),
+        ] {
+            let snapshot: RemoteChatSnapshot = serde_json::from_value(serde_json::json!({
+                "session_id":id, "revision":1, "environment_revision":0,
+                "messages":[{"id":"q:1","role":"user","parts":[{"type":"text","text":message}]}],
+                "previous_cursor":null,"versions":null,"environment":null,"run":{"session_title":metadata}
+            })).unwrap();
+            project(&mut app, &snapshot).unwrap();
+            assert_eq!(app.session_title.as_deref(), expected);
+        }
+    }
+
+    #[test]
     fn remote_snapshot_renders_confirmed_question_reply_once_as_chat_message() {
         let snapshot: RemoteChatSnapshot = serde_json::from_value(serde_json::json!({
             "session_id":"q", "revision":1, "environment_revision":0,
@@ -3087,7 +3111,11 @@ fn project_snapshot(
     refresh_history(app, session);
     app.versions = versions;
     let run = snapshot.run.as_ref().unwrap_or(&serde_json::Value::Null);
-    app.session_title = run["session_title"].as_str().map(str::to_owned);
+    app.session_title = run["session_title"]
+        .as_str()
+        .filter(|title| !title.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| session.fallback_title());
     app.set_pending_question(serde_json::from_value(run["pending_question"].clone())?);
     app.set_async_questions(if run["async_questions"].is_null() {
         vec![]

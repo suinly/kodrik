@@ -124,10 +124,9 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
         rows.push(Row::blank(width, Color::Reset));
         let x = 3.min(width.saturating_sub(1));
         let available = (width - x) as usize;
-        let (icon, color) = match message.role {
-            AppMessageRole::Tool(super::app::ToolState::Running) => ("⠹", Color::Yellow),
-            AppMessageRole::Tool(super::app::ToolState::Failed) => ("✗", Color::Red),
-            _ => ("●", Color::Green),
+        let color = match message.role {
+            AppMessageRole::Tool(state) => ui::tool_status_color(state),
+            _ => Color::Green,
         };
         let command_lines = ui::tool_command_lines(message);
         for (index, line) in message.content.split('\n').enumerate() {
@@ -166,7 +165,7 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                     )
                 } else if rows.len() == 1 && x >= 2 {
                     Span::styled(
-                        format!(" {icon}{}", " ".repeat(x as usize - 2)),
+                        format!(" ●{}", " ".repeat(x as usize - 2)),
                         Style::default().fg(color),
                     )
                 } else {
@@ -877,6 +876,37 @@ mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn tool_status_renders_yellow_red_and_green_dots() {
+        use super::super::app::ToolState;
+        for (state, color) in [
+            (ToolState::Running, Color::Yellow),
+            (ToolState::Failed, Color::Red),
+            (ToolState::Success, Color::Green),
+        ] {
+            let mut app = App::default();
+            app.messages.push(AppMessage {
+                role: AppMessageRole::Tool(state),
+                content: "example_tool".into(),
+            });
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let row = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(80)
+                .find(|row| {
+                    row.iter()
+                        .map(|cell| cell.symbol())
+                        .collect::<String>()
+                        .contains("example_tool")
+                })
+                .unwrap();
+            assert_eq!((row[1].symbol(), row[1].fg), ("●", theme::color(color)));
+        }
+    }
 
     #[test]
     fn editing_immediately_hides_history_and_cancel_restores_it() {
