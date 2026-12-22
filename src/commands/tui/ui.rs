@@ -494,7 +494,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             } else {
                 " ≡"
             })
-            .style(Style::default().fg(Color::Cyan).bold()),
+            .style(Style::default().fg(theme::accent()).bold()),
             Rect::new(layout[1].x, layout[1].y, layout[1].width.min(3), 1),
         );
     }
@@ -1159,7 +1159,13 @@ pub(super) fn tool_line(
     let is_patch = message_lines.next().is_some_and(|header| {
         matches!(
             super::tool_call_name(header),
-            "apply_patch" | "Files" | "Файлы"
+            "apply_patch"
+                | "Files"
+                | "Файлы"
+                | "Editing files"
+                | "Изменяю файлы"
+                | "File changes"
+                | "Изменения файлов"
         )
     });
     if is_patch {
@@ -1552,6 +1558,95 @@ mod tests {
     }
 
     #[test]
+    fn compact_tool_labels_follow_status_without_hiding_details() {
+        use crate::i18n::Language;
+        for (language, tool, state, status, label) in [
+            (
+                Language::En,
+                "web_search",
+                ToolState::Running,
+                "running",
+                "Searching the web",
+            ),
+            (
+                Language::En,
+                "read_file",
+                ToolState::Success,
+                "done",
+                "Read",
+            ),
+            (
+                Language::En,
+                "read_skill",
+                ToolState::Success,
+                "done",
+                "Read skill",
+            ),
+            (
+                Language::En,
+                "spawn_agent",
+                ToolState::Failed,
+                "failed",
+                "Agent launch",
+            ),
+            (
+                Language::Ru,
+                "view_image",
+                ToolState::Success,
+                "готово",
+                "Просмотрено изображение",
+            ),
+            (
+                Language::En,
+                "mcp__test__custom",
+                ToolState::Success,
+                "done",
+                "mcp__test__custom",
+            ),
+        ] {
+            let mut app = App {
+                language,
+                ..Default::default()
+            };
+            let header = format!("{tool} · laptop — {status}");
+            app.messages.push(AppMessage {
+                role: AppMessageRole::Tool(state),
+                content: format!("{header}\n│ Details"),
+            });
+            app.full_tools.insert(0, "│ Details".into());
+            let mut rows = app.display_messages();
+            app.compact_tools(&mut rows);
+            let expected = if state == ToolState::Failed {
+                format!("{label} · laptop — {status}\n│ Details")
+            } else {
+                format!("{label} · laptop  · Ctrl+T")
+            };
+            assert_eq!(rows[0].content, expected);
+
+            app.tools_expanded = true;
+            let mut rows = app.display_messages();
+            app.compact_tools(&mut rows);
+            assert_eq!(rows[0].content, format!("{header}\n│ Details"));
+        }
+    }
+
+    #[test]
+    fn ungrouped_patch_keeps_diff_colors_after_relabeling() {
+        let mut app = App::default();
+        app.messages.push(AppMessage {
+            role: AppMessageRole::Tool(ToolState::Success),
+            content: "apply_patch — Edited warning.rs\n│ +new\n│ -old".into(),
+        });
+        app.full_tools.insert(0, "│ +new\n│ -old".into());
+        let mut rows = app.display_messages();
+        app.compact_tools(&mut rows);
+        assert!(rows[0].content.starts_with("File changes —"));
+        let text = message_text(&rows[0]);
+        assert_eq!(text.lines[1].spans[1].style.fg, Some(Color::Green));
+        assert_eq!(text.lines[2].spans[1].style.fg, Some(Color::Red));
+    }
+
+    #[test]
     fn compact_search_shows_query_instead_of_result_metadata() {
         let mut app = App::default();
         for truncated in [false, true] {
@@ -1574,7 +1669,7 @@ mod tests {
         }
         let mut rows = app.display_messages();
         app.compact_tools(&mut rows);
-        assert_eq!(rows[0].content, "Search files · laptop  привет  · Ctrl+T");
+        assert_eq!(rows[0].content, "Searched files · laptop  привет  · Ctrl+T");
         assert!(rows[1].content.contains(r#""truncated": true"#));
     }
 
@@ -1861,8 +1956,12 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert_eq!(app.view.plan_area.height, 1);
         assert!(screen_lines(&terminal).any(|line| line.contains("Inspect")));
+        let icon = &terminal.backend().buffer()[(app.view.plan_area.x + 1, app.view.plan_area.y)];
+        assert_eq!((icon.symbol(), icon.fg), ("≡", theme::accent()));
         app.view.plan_expanded = true;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let icon = &terminal.backend().buffer()[(app.view.plan_area.x + 1, app.view.plan_area.y)];
+        assert_eq!((icon.symbol(), icon.fg), ("▾", theme::accent()));
         let text = screen_lines(&terminal).collect::<Vec<_>>().join(" ");
         for word in
             "Inspect the implementation carefully before changing behavior".split_whitespace()

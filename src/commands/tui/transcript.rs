@@ -1,7 +1,189 @@
-use super::app::{App, AppMessage};
+use super::app::{App, AppMessage, ToolState};
 use crate::agent::Image;
+use crate::i18n::Language;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashMap;
+
+fn tool_label<'a>(tool: &'a str, state: ToolState, header: &str, lang: Language) -> &'a str {
+    use ToolState::{Failed, Running, Success};
+    let labels = match tool {
+        "exec_command" => {
+            return match state {
+                Running => lang.pick("Running", "Выполняю"),
+                Success if header.ends_with(lang.pick(" — exit 0", " — код выхода 0")) => {
+                    lang.pick("Ran", "Выполнено")
+                }
+                _ => lang.pick("Command", "Команда"),
+            };
+        }
+        "apply_patch" => {
+            return match state {
+                Running => lang.pick("Editing files", "Изменяю файлы"),
+                _ => lang.pick("File changes", "Изменения файлов"),
+            };
+        }
+        "read_file" => [
+            ("Reading", "Читаю"),
+            ("Read", "Прочитано"),
+            ("File read", "Чтение файла"),
+        ],
+        "read_skill" => [
+            ("Reading skill", "Читаю навык"),
+            ("Read skill", "Прочитан навык"),
+            ("Skill read", "Чтение навыка"),
+        ],
+        "context_read" => [
+            ("Reading context", "Читаю контекст"),
+            ("Read context", "Прочитан контекст"),
+            ("Context read", "Чтение контекста"),
+        ],
+        "search_files" => [
+            ("Searching files", "Ищу по файлам"),
+            ("Searched files", "Выполнен поиск по файлам"),
+            ("File search", "Поиск по файлам"),
+        ],
+        "web_read" | "web_fetch" => [
+            ("Reading page", "Читаю страницу"),
+            ("Read page", "Прочитана страница"),
+            ("Page read", "Чтение страницы"),
+        ],
+        "web_search" => [
+            ("Searching the web", "Ищу в интернете"),
+            ("Searched the web", "Выполнен поиск в интернете"),
+            ("Web search", "Поиск в интернете"),
+        ],
+        "session_search" => [
+            ("Searching sessions", "Ищу по сеансам"),
+            ("Searched sessions", "Выполнен поиск по сеансам"),
+            ("Session search", "Поиск по сеансам"),
+        ],
+        "memory_search" => [
+            ("Searching memory", "Ищу в памяти"),
+            ("Searched memory", "Выполнен поиск в памяти"),
+            ("Memory search", "Поиск в памяти"),
+        ],
+        "encyclopedia_search" => [
+            ("Searching encyclopedia", "Ищу в энциклопедии"),
+            ("Searched encyclopedia", "Выполнен поиск в энциклопедии"),
+            ("Encyclopedia search", "Поиск в энциклопедии"),
+        ],
+        "mcp_search" | "tool_search" => [
+            ("Searching tools", "Ищу инструменты"),
+            ("Searched tools", "Выполнен поиск инструментов"),
+            ("Tool search", "Поиск инструментов"),
+        ],
+        "view_image" => [
+            ("Viewing image", "Просматриваю изображение"),
+            ("Viewed image", "Просмотрено изображение"),
+            ("Image preview", "Просмотр изображения"),
+        ],
+        "exec_job" => return lang.pick("Job control", "Управление задачей"),
+        "list_agents" => [
+            ("Listing agents", "Запрашиваю список агентов"),
+            ("Listed agents", "Получен список агентов"),
+            ("Agent list", "Список агентов"),
+        ],
+        "spawn_agent" => [
+            ("Starting agent", "Запускаю агента"),
+            ("Started agent", "Агент запущен"),
+            ("Agent launch", "Запуск агента"),
+        ],
+        "wait_agent" => {
+            return match state {
+                Running => lang.pick("Waiting for agent", "Жду агента"),
+                _ => lang.pick("Agent wait", "Ожидание агента"),
+            };
+        }
+        "send_message" => [
+            ("Sending message", "Отправляю сообщение"),
+            ("Sent message", "Сообщение отправлено"),
+            ("Message delivery", "Отправка сообщения"),
+        ],
+        "stop_agent" => [
+            ("Stopping agent", "Останавливаю агента"),
+            ("Stopped agent", "Агент остановлен"),
+            ("Agent stop", "Остановка агента"),
+        ],
+        "switch_session" => [
+            ("Switching session", "Переключаю сеанс"),
+            ("Switched session", "Сеанс переключён"),
+            ("Session switch", "Переключение сеанса"),
+        ],
+        "select_model" => [
+            ("Selecting model", "Выбираю модель"),
+            ("Selected model", "Модель выбрана"),
+            ("Model selection", "Выбор модели"),
+        ],
+        "ask_user" => [
+            ("Asking question", "Задаю вопрос"),
+            ("Asked question", "Вопрос задан"),
+            ("Question", "Вопрос"),
+        ],
+        "show_ui" => [
+            ("Preparing page", "Готовлю страницу"),
+            ("Prepared page", "Страница подготовлена"),
+            ("Page preview", "Предпросмотр страницы"),
+        ],
+        "publish_page" => [
+            ("Publishing page", "Публикую страницу"),
+            ("Published page", "Страница опубликована"),
+            ("Page publication", "Публикация страницы"),
+        ],
+        "ui_components" => [
+            ("Looking up UI components", "Ищу компоненты UI"),
+            ("Looked up UI components", "Выполнен поиск компонентов UI"),
+            ("UI components", "Компоненты UI"),
+        ],
+        "browser_snapshot" => [
+            ("Reading browser page", "Читаю страницу браузера"),
+            ("Read browser page", "Прочитана страница браузера"),
+            ("Browser snapshot", "Снимок страницы браузера"),
+        ],
+        "browser_screenshot" => [
+            ("Capturing screenshot", "Делаю снимок экрана"),
+            ("Captured screenshot", "Сделан снимок экрана"),
+            ("Browser screenshot", "Снимок экрана браузера"),
+        ],
+        "browser_click" => [
+            ("Clicking in browser", "Нажимаю в браузере"),
+            ("Clicked in browser", "Выполнено нажатие в браузере"),
+            ("Browser click", "Нажатие в браузере"),
+        ],
+        "browser_fill" => [
+            ("Filling browser field", "Заполняю поле в браузере"),
+            ("Filled browser field", "Поле в браузере заполнено"),
+            ("Browser input", "Ввод в браузере"),
+        ],
+        "browser_scroll" => [
+            ("Scrolling page", "Прокручиваю страницу"),
+            ("Scrolled page", "Страница прокручена"),
+            ("Page scroll", "Прокрутка страницы"),
+        ],
+        "browser_evaluate" => [
+            ("Running browser script", "Запускаю скрипт в браузере"),
+            ("Ran browser script", "Выполнен скрипт в браузере"),
+            ("Browser script", "Скрипт в браузере"),
+        ],
+        "browser_context" => return lang.pick("Browser context", "Контекст браузера"),
+        "agent_profiles" => return lang.pick("Agent profiles", "Профили агентов"),
+        "memory" => return lang.pick("Memory", "Память"),
+        "companion" => return lang.pick("Companion memory", "Память компаньона"),
+        "datasets" => return lang.pick("Datasets", "Наборы данных"),
+        "messages" => return lang.pick("Messages", "Сообщения"),
+        "wakeups" => return lang.pick("Wakeups", "Пробуждения"),
+        "webhooks" => return lang.pick("Webhooks", "Вебхуки"),
+        "telegram_reply" => return lang.pick("Telegram reply", "Ответ в Telegram"),
+        "telegram_results" => return lang.pick("Telegram results", "Результаты Telegram"),
+        "update_plan" => return lang.pick("Plan update", "Обновление плана"),
+        _ => return tool,
+    };
+    let (en, ru) = labels[match state {
+        Running => 0,
+        Success => 1,
+        Failed => 2,
+    }];
+    lang.pick(en, ru)
+}
 
 pub(super) fn same_images(a: &HashMap<usize, Vec<Image>>, b: &HashMap<usize, Vec<Image>>) -> bool {
     a.len() == b.len()
@@ -184,7 +366,7 @@ impl App {
         &self,
         messages: &mut [AppMessage],
     ) -> HashMap<usize, std::ops::Range<usize>> {
-        use super::app::{AppMessageRole, ToolState};
+        use super::app::AppMessageRole;
         let mut second_targets = HashMap::new();
         if self.tools_expanded && self.view.tool_overrides.is_empty() {
             return second_targets;
@@ -192,36 +374,18 @@ impl App {
         let lang = self.language;
         let mut start = 0;
         while start < messages.len() {
-            if !matches!(messages[start].role, AppMessageRole::Tool(_)) || self.tool_expanded(start)
-            {
+            let AppMessageRole::Tool(state) = messages[start].role else {
+                start += 1;
+                continue;
+            };
+            if self.tool_expanded(start) {
                 start += 1;
                 continue;
             }
             let header = messages[start].content.lines().next().unwrap_or_default();
             let tool = super::tool_call_name(header);
-            let running = messages[start].role == AppMessageRole::Tool(ToolState::Running);
-            let label = match tool {
-                "read_file" if running => lang.pick("Reading", "Читаю"),
-                "read_file" => lang.pick("Read file", "Чтение файла"),
-                "context_read" => lang.pick("Read context", "Чтение контекста"),
-                "search_files" => lang.pick("Search files", "Поиск по файлам"),
-                "web_read" | "web_fetch" => lang.pick("Read page", "Чтение страницы"),
-                "web_search" => lang.pick("Search the web", "Поиск в интернете"),
-                "session_search" => lang.pick("Search sessions", "Поиск по сеансам"),
-                "memory_search" => lang.pick("Search memory", "Поиск в памяти"),
-                "exec_command" if running => lang.pick("Running", "Выполняю"),
-                "exec_command" if header.ends_with(lang.pick(" — exit 0", " — код выхода 0")) => {
-                    lang.pick("Ran", "Выполнено")
-                }
-                "exec_command" => lang.pick("Command", "Команда"),
-                "list_agents" => lang.pick("List agents", "Список агентов"),
-                "spawn_agent" => lang.pick("Start agent", "Запуск агента"),
-                "wait_agent" => lang.pick("Wait for agent", "Ожидание агента"),
-                "send_message" => lang.pick("Send message", "Отправка сообщения"),
-                "stop_agent" => lang.pick("Stop agent", "Остановка агента"),
-                "apply_patch" => lang.pick("File changes", "Изменения файлов"),
-                _ => tool,
-            };
+            let running = state == ToolState::Running;
+            let label = tool_label(tool, state, header, lang);
             let shell = tool == "exec_command";
             let patch = tool == "apply_patch";
             let source = header.rsplit_once(" — ").map_or(header, |(name, _)| name);
