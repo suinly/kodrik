@@ -37,6 +37,7 @@ test('a healthy first SSE snapshot opens chat without a duplicate run request', 
     window.fetch=async (url,init)=>{
       const response=await fetchOriginal(url,init);
       if(!url.endsWith('/events')) return response;
+      window.streamSignal=init.signal;
       const frame=new Uint8Array(await response.arrayBuffer());
       return new Response(new ReadableStream({start(stream){
         stream.enqueue(frame);
@@ -49,6 +50,11 @@ test('a healthy first SSE snapshot opens chat without a duplicate run request', 
   await expect(page.locator('article')).toHaveText('From stream');
   await page.clock.fastForward(3000);
   assert.deepEqual(calls,['events']);
+  await page.evaluate(() => {
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.evaluate(()=>window.streamSignal.aborted),true);
 });
 
 test('a dropped stream refreshes canonical history and reconnects', async t => {

@@ -308,7 +308,6 @@ function clearPending() {
 
 function receive(view: Snapshot, initial=false) {
   if (!mounted || view.session_id !== props.conversation.id) return
-  connection.value = ''
   loading.value = false
   if(snapshot.value && (view.environment_revision ?? 0) > (snapshot.value.environment_revision ?? 0)) {
     snapshot.value.environment=view.environment
@@ -356,6 +355,7 @@ const streamStartupMs = 1000
 let observation:AbortController|undefined
 async function observe(refresh = false) {
   observation?.abort()
+  if (!props.active || home.value || visibility.value !== 'visible') return
   const current=new AbortController()
   observation=current
   const signal=AbortSignal.any([controller.signal,current.signal])
@@ -379,6 +379,7 @@ async function observe(refresh = false) {
         if (streamSignal.aborted || view.type !== 'snapshot' || view.session_id !== sessionId) return
         clearTimeout(timeout)
         received = true
+        connection.value = ''
         receive(view)
         delay = 500
       })
@@ -402,9 +403,11 @@ async function observe(refresh = false) {
     }
   }
 }
-// A backgrounded iframe can retain a silent stream; refresh canonical state on return.
-watch([visibility,focused],([visible,focus],[previousVisible,previousFocus])=>{
-  if(props.active && !home.value && visible==='visible' && (previousVisible!=='visible' || focus && !previousFocus)) void observe(true)
+// Release the stream slot while hidden and fetch canonical state on return.
+watch([()=>props.active,visibility,focused],([active,visible,focus],[wasActive,previousVisible,previousFocus])=>{
+  if(!active || visible!=='visible') observation?.abort()
+  else if(!wasActive || previousVisible!=='visible') void observe(!!observation)
+  else if(focus && !previousFocus) void observe(true)
 })
 onMounted(() => {
   document.addEventListener('keydown', recoverInputFocus, {signal:controller.signal})
@@ -788,6 +791,7 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
           <UChatShimmer v-if="busy && !hint && !stopping && !snapshot?.command_approvals?.length" as="p" :text="t('Кодрик работает…')" role="status" aria-live="polite" class="text-sm" />
         </div>
       </div>
+      <p v-if="connection" role="status" class="pointer-events-none absolute inset-x-3 top-2 mx-auto w-fit max-w-[calc(100%-1.5rem)] rounded-md border border-default bg-default px-2 py-1 text-center text-xs text-muted shadow-sm">{{ connection }}</p>
       <div v-if="!follow" class="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center bg-transparent">
         <UButton :label="t('К последнему сообщению')" icon="i-lucide-arrow-down" color="neutral" variant="outline" class="pointer-events-auto" @click="scrollToLatest" />
       </div>
@@ -901,12 +905,11 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
           <UButton v-else type="button" icon="i-lucide-arrow-up" :aria-label="t('Отправить')" size="md" :disabled="locked || !hasInput" @click="submit" />
         </template>
       </UChatPrompt>
-      <div v-if="snapshot?.compaction || connection || stopping || hint" class="min-h-0 space-y-1 overflow-y-auto text-xs text-muted">
+      <div v-if="snapshot?.compaction || stopping || hint" class="min-h-0 space-y-1 overflow-y-auto text-xs text-muted">
         <p v-if="snapshot?.compaction" role="status" :aria-busy="compacting" class="flex items-center gap-1.5">
           <UIcon v-if="compacting" name="i-lucide-loader-circle" class="size-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           {{ compactionText }}
         </p>
-        <p v-if="connection" role="status">{{ t(connection) }}</p>
         <p v-if="stopping || hint" role="status" aria-live="polite">{{ stopping ? t("Останавливаю и сохраняю историю…") : t(hint) }}</p>
       </div>
       <p v-if="!conversation.subagent" class="chat-keyboard-hint hidden text-center text-xs text-muted sm:block"> {{ t("Enter — отправить · Shift + Enter — новая строка") }} </p>

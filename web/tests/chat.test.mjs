@@ -5058,7 +5058,7 @@ test('closing tab during a tool preserves one effect and one answer', {timeout:3
   }finally{await browser.close();}
 });
 
-test('network loss reconnects without cancelling; stop interrupts persisted retry', {timeout:30000}, async()=>{
+test('network loss keeps chat layout stable and reconnects without cancelling; stop interrupts persisted retry', {timeout:30000}, async()=>{
   const browser=await chromium.launch({headless:true});
   try {
     const page=await signedPage(browser);await page.goto(new URL('app/chat',base).href);
@@ -5066,11 +5066,26 @@ test('network loss reconnects without cancelling; stop interrupts persisted retr
     await page.getByRole('textbox',{name:'Сообщение',exact:true}).fill('backoff');await page.getByRole('textbox',{name:'Сообщение',exact:true}).press('Enter');
     await page.getByRole('button',{name:'Остановить',exact:false}).waitFor();
     // Abort the observer, then force its reconnect requests to fail.
-    await page.route('**/events',route=>route.abort());
+    let attempts=0;
+    let retry;
+    await page.route('**/events',route=>{
+      if(++attempts<3) return route.abort();
+      retry=route;
+    });
     await page.reload();
-    await page.getByText('Соединение потеряно, работа продолжается',{exact:true}).waitFor();
-    await page.unrouteAll();
-    await expect(page.getByText('Соединение потеряно, работа продолжается',{exact:true})).toHaveCount(0);
+    const warning=page.getByText('Соединение потеряно, работа продолжается',{exact:true});
+    await expect.poll(()=>!!retry).toBe(true);
+    // /run has already succeeded, but /events has yet to send a snapshot.
+    assert.equal(await warning.isVisible(),true);
+    const composer=page.getByTestId('chat-composer');
+    const transcript=page.getByTestId('chat-transcript');
+    const composerBefore=await composer.boundingBox();
+    const transcriptBefore=await transcript.boundingBox();
+    await retry.continue();
+    await page.unroute('**/events');
+    await expect(warning).toHaveCount(0);
+    assert.deepEqual(await composer.boundingBox(),composerBefore);
+    assert.deepEqual(await transcript.boundingBox(),transcriptBefore);
     await page.getByRole('button',{name:'Остановить',exact:false}).click();
     await page.getByRole('button',{name:'Отправить'}).waitFor();
     assert.equal(await page.getByText('Привет!',{exact:true}).count(),0);
