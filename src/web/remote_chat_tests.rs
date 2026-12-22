@@ -29,6 +29,17 @@ impl crate::agent::llm::LlmProvider for Echo {
         _: &[&dyn crate::agent::tools::Tool],
         _: Option<&mpsc::Sender<crate::agent::AgentEvent>>,
     ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+        if context
+            .instructions
+            .starts_with("Generate a conversation title")
+        {
+            return Ok((
+                vec![Message::Assistant(AssistantMessage {
+                    content: "Saved remote conversation".into(),
+                })],
+                None,
+            ));
+        }
         let text = context
             .messages
             .iter()
@@ -102,6 +113,45 @@ async fn fixture() -> (tempfile::TempDir, Chat, WebState, SessionId) {
     }));
     chat.sessions.save(&session).await.unwrap();
     (dir, chat, state, id)
+}
+
+#[tokio::test]
+async fn selecting_untitled_remote_chat_publishes_saved_title() {
+    let (_dir, chat, _, id) = fixture().await;
+    let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
+    session.push(Message::Assistant(AssistantMessage {
+        content: "A previous reply".into(),
+    }));
+    chat.sessions.save(&session).await.unwrap();
+    let before = chat.remote_snapshot(&id).await.unwrap();
+    assert!(before.run.unwrap()["session_title"].is_null());
+
+    chat.remote_command(
+        &id,
+        ChatCommand::Select {
+            session_id: id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let snapshot = chat.remote_complete_snapshot(&id).await.unwrap();
+            if let Some(title) = snapshot
+                .run
+                .as_ref()
+                .and_then(|run| run["session_title"].as_str())
+            {
+                assert_eq!(title, "Saved remote conversation");
+                assert_ne!(snapshot.revision, before.revision);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Selecting a remote conversation did not publish its saved title");
 }
 
 #[tokio::test]

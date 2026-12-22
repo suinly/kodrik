@@ -305,6 +305,11 @@ async fn run_session_inner(
         if reporter.reports_app_title() && title_session != app.session {
             title_session = app.session.clone();
             refresh_session_title(&mut app, &runner).await;
+            if app.session_title.is_none()
+                && let Some(id) = &app.session
+            {
+                runner.schedule_conversation_title(id.clone());
+            }
         }
         reporter.update(&app);
         redraw |= app.refresh_file_search().await;
@@ -746,6 +751,11 @@ async fn run_session_inner(
                     Ok(Ok(message)) => {
                         if !restored {
                             app.finish_stream(message.content);
+                        }
+                        if reporter.reports_app_title() && app.session_title.is_none()
+                            && let Some(id) = &app.session
+                        {
+                            runner.schedule_conversation_title(id.clone());
                         }
                         app.status = Status::Done;
                     }

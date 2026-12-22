@@ -23,7 +23,14 @@ impl crate::agent::llm::LlmProvider for EchoModel {
             .unwrap();
         Ok((
             vec![Message::Assistant(crate::agent::AssistantMessage {
-                content: format!("edited reply: {}", user.content),
+                content: if context
+                    .instructions
+                    .starts_with("Generate a conversation title")
+                {
+                    "Saved conversation title".into()
+                } else {
+                    format!("edited reply: {}", user.content)
+                },
             })],
             None,
         ))
@@ -147,7 +154,12 @@ async fn terminal_recovery_fixture() {
     }
     if matches!(
         case.as_str(),
-        "queued-only" | "queued-before-scan" | "edit-message" | "herdr" | "herdr-app"
+        "queued-only"
+            | "queued-before-scan"
+            | "edit-message"
+            | "herdr"
+            | "herdr-app"
+            | "herdr-title"
     ) {
         store.save(&session).await.unwrap();
     } else {
@@ -175,11 +187,12 @@ async fn terminal_recovery_fixture() {
             .await
             .unwrap();
     }
-    let model: Arc<dyn crate::agent::llm::LlmProvider> = if case == "edit-message" {
-        Arc::new(EchoModel)
-    } else {
-        Arc::new(WaitingModel(directory.clone()))
-    };
+    let model: Arc<dyn crate::agent::llm::LlmProvider> =
+        if matches!(case.as_str(), "edit-message" | "herdr-title") {
+            Arc::new(EchoModel)
+        } else {
+            Arc::new(WaitingModel(directory.clone()))
+        };
     let agent = Agent::new(model, ToolRegistry::default(), ContextBuilder::new("test"));
     let runner = Arc::new(AgentRunner::new(Arc::new(agent), Arc::new(store.clone())));
     if case == "audit-during-recovery" {
@@ -464,7 +477,7 @@ impl PrivateTerminal {
                 .env("HERDR_PANE_ID", "private-pane")
                 .env("HERDR_SOCKET_PATH", directory.join("private.sock"));
         }
-        if case == "herdr-app" {
+        if matches!(case, "herdr-app" | "herdr-title") {
             command.env_remove("HERDR_ENV").env("HC_TERMINAL_ID", "t1");
         }
         // Give the child its own controlling terminal, isolated from the test runner.
@@ -543,6 +556,26 @@ fn herdr_app_receives_tui_status_over_the_pty() {
     terminal.send(b"\x03");
     terminal.wait_for(b"\x1b]7501;state=clear\x1b\\", before_work);
     terminal.wait_for(b"test result: ok", 0);
+}
+
+#[test]
+fn herdr_receives_generated_title_and_clears_it_for_new_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut terminal = PrivateTerminal::start_case(directory.path(), "herdr-title");
+    terminal.wait_for(b"\x1b]2;Kodrik\x1b\\", 0);
+    terminal.wait_for(b"\x1b]7501;state=idle:app=kodrik\x1b\\", 0);
+    terminal.wait_for(b"\x1b]2;Saved conversation title\x1b\\", 0);
+    let since = terminal.output.len();
+    terminal.send(b"/new\r");
+    terminal.wait_for(b"\x1b]2;Kodrik\x1b\\", since);
+    let since = terminal.output.len();
+    terminal.send(b"hello\r");
+    terminal.wait_for(b"\x1b]2;Saved conversation title\x1b\\", since);
+    let since = terminal.output.len();
+    terminal.send(b"/new\r");
+    terminal.wait_for(b"\x1b]2;Kodrik\x1b\\", since);
+    terminal.send(b"\x03");
+    terminal.wait_for(b"test result: ok", since);
 }
 
 #[cfg(unix)]

@@ -44,7 +44,7 @@ impl AgentRunner {
         store.save_generated_title(root, title).await
     }
 
-    pub(super) fn schedule_conversation_title(&self, id: SessionId) {
+    pub(crate) fn schedule_conversation_title(&self, id: SessionId) {
         let Some(store) = self.sqlite_store() else {
             return;
         };

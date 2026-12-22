@@ -1,5 +1,8 @@
 use super::*;
-use crate::remote::protocol::{ChatCommand, RemoteChatSnapshot};
+use crate::{
+    agent::message::Message,
+    remote::protocol::{ChatCommand, RemoteChatSnapshot},
+};
 
 const HISTORY_BYTES: usize = 1024 * 1024;
 
@@ -698,6 +701,13 @@ impl Chat {
                     return Err(StatusCode::NOT_FOUND.into_response());
                 }
                 self.remember_branch(session_id.as_str()).await?;
+                if session
+                    .messages()
+                    .iter()
+                    .any(|message| matches!(message, Message::Assistant(_)))
+                {
+                    self.start_title(&session_id).await;
+                }
                 Ok(json!({"id":session_id}))
             }
             ChatCommand::SelectVersion {
