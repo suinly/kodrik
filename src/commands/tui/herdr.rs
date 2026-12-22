@@ -183,10 +183,10 @@ impl Reporter {
             .take(160)
             .collect();
         let title = title.trim();
-        if self.last_app_title.as_deref().unwrap_or_default() != title {
-            let shown = if title.is_empty() { "Kodrik" } else { title };
+        let shown = if title.is_empty() { "Kodrik" } else { title };
+        if self.last_app_title.as_deref() != Some(shown) {
             let _ = write!(output, "\x1b]2;{shown}\x1b\\");
-            self.last_app_title = (!title.is_empty()).then(|| title.to_owned());
+            self.last_app_title = Some(shown.to_owned());
         }
         let _ = output.flush();
     }
@@ -214,7 +214,11 @@ impl Reporter {
     }
 
     fn clear_app_status(&mut self) {
-        if self.last_app_title.take().is_some() {
+        if self
+            .last_app_title
+            .take()
+            .is_some_and(|title| title != "Kodrik")
+        {
             let mut output = io::stderr().lock();
             let _ = write!(output, "\x1b]2;Kodrik\x1b\\").and_then(|_| output.flush());
         }
@@ -455,6 +459,7 @@ mod tests {
         let mut app = App::default();
         let mut output = Vec::new();
         for title in [
+            None,
             Some("First\x1b\x07\n task"),
             Some("First task"),
             Some("Вторая задача"),
@@ -467,6 +472,7 @@ mod tests {
             String::from_utf8(output).unwrap(),
             concat!(
                 "\x1b]7501;state=idle:app=kodrik\x1b\\",
+                "\x1b]2;Kodrik\x1b\\",
                 "\x1b]2;First task\x1b\\",
                 "\x1b]2;Вторая задача\x1b\\",
                 "\x1b]2;Kodrik\x1b\\",

@@ -2289,17 +2289,17 @@ mod binding_tests {
     }
 
     #[test]
-    fn remote_snapshot_uses_conversation_title_with_or_without_server_metadata() {
+    fn remote_snapshot_uses_only_saved_conversation_titles() {
         let mut app = App::default();
         for (id, message, metadata, expected) in [
-            ("one", "First  task", None, Some("First task")),
+            ("one", "First  task", None, None),
             (
                 "one",
                 "First task",
                 Some("Saved task title"),
                 Some("Saved task title"),
             ),
-            ("two", "Second task", None, Some("Second task")),
+            ("two", "Second task", None, None),
             ("three", "", None, None),
         ] {
             let snapshot: RemoteChatSnapshot = serde_json::from_value(serde_json::json!({
@@ -3114,8 +3114,7 @@ fn project_snapshot(
     app.session_title = run["session_title"]
         .as_str()
         .filter(|title| !title.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| session.fallback_title());
+        .map(str::to_owned);
     app.set_pending_question(serde_json::from_value(run["pending_question"].clone())?);
     app.set_async_questions(if run["async_questions"].is_null() {
         vec![]
