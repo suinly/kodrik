@@ -1,0 +1,11 @@
+[Unit]
+Description=Kodrik private LXMF bridge
+[Service]
+WorkingDirectory=%h/.local/share/kodrik-lxmf
+ExecStart=%h/.local/share/kodrik-lxmf/venv/bin/python -u bridge.py
+UMask=0077
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target
