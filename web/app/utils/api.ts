@@ -120,7 +120,7 @@ export type Snapshot = {
   queued: { id: string; text: string;browser_context?:BrowserContext|null; files?: string[]; photos?: number; webhook?: boolean }[];
   compaction?: Compaction | null;
 };
-type Partial = { attempt: number; text: string; status: 'Active' | 'Ready' | 'Interrupted' | 'Committed' };
+type Partial = { preview?: string; attempt: number; text: string; status: 'Active' | 'Ready' | 'Interrupted' | 'Committed' };
 
 // Snapshots replace canonical messages; the SDK's append-only UIMessageChunk stream cannot do this.
 export async function watchSnapshots(conversation: string, signal: AbortSignal, receive: (snapshot: Snapshot) => void) {

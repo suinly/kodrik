@@ -1415,6 +1415,7 @@ impl GatewayRunner {
                             }
                             continue;
                         }
+                        Some(AgentEvent::ReasoningDelta(_) | AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolArgumentsDelta { .. }) => continue,
                         Some(AgentEvent::TextDelta(delta)) => {
                             preview.push_str(&delta);
                             if preview.trim().is_empty() || preview_id.is_some() {

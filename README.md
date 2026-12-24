@@ -41,8 +41,8 @@ PDF page images also require vision support.
 
 Source repository: [suinly/kodrik](https://github.com/suinly/kodrik).
 
-You need credentials for a model and endpoint supporting the OpenAI Responses API
-and tool calling. An endpoint that only supports Chat Completions is insufficient.
+Use a model with tool calling and an OpenAI Responses or Chat Completions endpoint.
+[Configure the protocol](docs/configuration.md#providers-and-models) for your provider.
 
 ### Install with Homebrew (Apple Silicon)
 

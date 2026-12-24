@@ -178,6 +178,8 @@ const deviceTranslations = {
   'Уровень рассуждений': 'Reasoning effort',
   'Окно контекста, токены': 'Context window, tokens',
   'Размер окна контекста для индикатора в чате. По умолчанию 250 000 токенов. Не меняет порог сжатия истории.': 'Context window size for the chat indicator. Defaults to 250,000 tokens. Does not change the history compaction threshold.',
+  'Протокол OpenAI': 'OpenAI protocol',
+  'responses (HTTP по умолчанию), websocket (Responses с резервным HTTP) или chat_completions (совместимые серверы). После изменения нужен перезапуск.': 'Choose responses (HTTP by default), websocket (Responses with HTTP fallback) or chat_completions (compatible servers). Restart after changing this setting.',
   'Обнаружение инструментов': 'Tool discovery',
   'Протокол обнаружения инструментов: compatible (по умолчанию) — постоянные функции поиска и вызова; native — нативный tool_search для поддерживаемого маршрута Responses API. После изменения нужен перезапуск.': 'Tool discovery protocol: compatible (default) uses stable search and call functions; native uses native tool_search on a supported Responses API route. Restart after changing this setting.',
   'Цены за токены': 'Token prices',

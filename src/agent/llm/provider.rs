@@ -12,6 +12,10 @@ pub struct GenerationUsage {
 
 #[async_trait::async_trait]
 pub trait LlmProvider: Send + Sync {
+    fn append_developer_note(&self, context: &mut LlmContext<'_>, note: String) {
+        context.append_developer_note(note);
+    }
+
     async fn list_models(&self) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
     }

@@ -91,7 +91,7 @@ impl CompactionSnapshot {
         Ok(self.session.id() == session.id()
             && self.session.generation() == session.generation()
             && self.session.compaction() == session.compaction()
-            && session.messages().len() >= self.through
+            && super::tool_boundaries(session.messages()).contains(&self.through)
             && hash(&self.session.messages()[..self.through])?
                 == hash(&session.messages()[..self.through])?)
     }

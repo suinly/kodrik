@@ -778,6 +778,7 @@ if(props.initialSnapshot) receive(props.initialSnapshot,true)
               @edit="text=>editMessage(row.message!,text)" @version="id=>emit('navigate',id)"
               @prompt="text=>{if(!editorLocked){draft=draft.trim()?`${draft}\n\n${text}`:text;focusInput()}}" />
           </template>
+          <p v-if="snapshot?.live.current?.status === 'Active' && snapshot.live.current.preview" class="text-muted text-sm whitespace-pre-wrap break-all">{{ snapshot.live.current.preview }}</p>
           <div v-if="snapshot?.live.current?.text" data-testid="partial">
             <p v-if="snapshot.live.current.status === 'Interrupted'" class="text-muted text-sm"> {{ t("Незавершённая попытка") }} </p>
             <ChatItem :environment="snapshot?.environment" :message="{ id: 'partial', role: 'assistant', parts: [{ type: 'text', text: snapshot.live.current.text }] }" />

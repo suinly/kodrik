@@ -716,6 +716,7 @@ fn transcript(session: &Session, from: usize) -> Vec<TranscriptEntry> {
     for index in indices {
         let message = &messages[index];
         let (role, text, successful) = match message {
+            Message::Reasoning { .. } => continue,
             Message::User(m) => ("user", m.content.clone(), false),
             Message::Assistant(m) => ("assistant", m.content.clone(), false),
             Message::ToolCall(m) => ("tool_call", format!("{} {}", m.name, m.arguments), false),

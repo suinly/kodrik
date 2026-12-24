@@ -38,7 +38,7 @@ the script and hashes are trusted through the GitHub HTTPS source. No Rust,
 Node.js, Visual Studio or administrator privileges are needed.
 
 On first installation, the script asks for a model identifier, a hidden API key
-and an optional API base URL (Enter uses OpenAI). The provider must support the
+and an optional API base URL (Enter uses OpenAI). The default configuration uses the
 Responses API and tool calling. You can also configure Telegram by entering a
 hidden bot token and your positive numeric Telegram user ID. No API test request
 is sent; credentials are saved locally in UTF-8 TOML with a current-user-only
@@ -116,8 +116,8 @@ for your architecture and retry.
 
 ### 3. Configure the model
 
-You need an API key and a model endpoint supporting the **OpenAI Responses API
-and tool calling**; Chat Completions-only endpoints are insufficient.
+Use an API key and an endpoint supporting tool calling. For Chat Completions
+set `protocol = "chat_completions"` in the provider section.
 Create the state directory and open the configuration file:
 
 ```powershell

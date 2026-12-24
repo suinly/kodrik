@@ -59,6 +59,9 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
     let mut messages: Vec<Value> = vec![];
     let mut assistant = false;
     for (index, message) in session.messages().iter().enumerate().take(end).skip(start) {
+        if matches!(message, Message::Reasoning { .. }) {
+            continue;
+        }
         if let Message::User(user) = message {
             assistant = false;
             if user.is_wakeup_event() {
@@ -152,7 +155,7 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
                         "url":format!("../api/chat/sessions/{}/attachments/{index}/tool_images/{image_index}",session.id().as_str())}));
                 }
             }
-            Message::User(_) => unreachable!(),
+            Message::User(_) | Message::Reasoning { .. } => unreachable!(),
         }
     }
     messages

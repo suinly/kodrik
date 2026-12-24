@@ -1459,7 +1459,7 @@ fn restore_history(app: &mut App, session: &Session) {
                     app.push_user_with_images(&message.content, message.images.clone());
                 }
             }
-            Message::User(_) => {}
+            Message::User(_) | Message::Reasoning { .. } => {}
             Message::Assistant(message) => app.push_kodrik_message(message.content.clone()),
             Message::ToolCall(call)
                 if call.name == "ask_user" && call.arguments["question"].is_string() =>
@@ -1822,7 +1822,23 @@ fn project_progress(
     optimistic_inputs: bool,
     images: Vec<crate::agent::Image>,
 ) -> bool {
+    if matches!(
+        event,
+        AgentEvent::InputConsumed
+            | AgentEvent::SessionChanged { .. }
+            | AgentEvent::TextDelta(_)
+            | AgentEvent::ToolStarted { .. }
+            | AgentEvent::Retrying(_)
+            | AgentEvent::ContextTokens(_)
+    ) {
+        app.generation_preview.clear();
+    }
     match event {
+        preview @ (AgentEvent::ReasoningDelta(_)
+        | AgentEvent::ToolCallStarted { .. }
+        | AgentEvent::ToolArgumentsDelta { .. }) => {
+            preview.update_preview(&mut app.generation_preview);
+        }
         AgentEvent::InputConsumed => {
             if let Some(index) = app.streaming_message.take() {
                 app.messages.remove(index);

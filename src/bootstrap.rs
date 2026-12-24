@@ -228,15 +228,11 @@ fn research_tools(
         };
         return Ok((search, WebFetchTool::new(research.obscura_path.clone())));
     }
-    use async_openai::config::{Config as _, OpenAIConfig};
     let ProviderConfig::OpenAi {
         api_key, api_base, ..
     } = provider;
-    let default_config = OpenAIConfig::new();
-    let base = api_base
-        .as_deref()
-        .unwrap_or_else(|| default_config.api_base());
-    let api = crate::agent::tools::research_api::ResearchApi::new(base, api_key)?;
+    let base = crate::config::openai_base(api_base.clone());
+    let api = crate::agent::tools::research_api::ResearchApi::new(&base, api_key)?;
     Ok((
         WebSearchTool::from_provider(api.clone()),
         WebFetchTool::from_provider(api),
@@ -284,10 +280,12 @@ pub(crate) async fn build_app_with_access(
             api_key,
             api_base,
             tool_discovery,
+            protocol,
             ..
         } = profile.provider;
         OpenAiLlm::new(api_key, Some(profile.model), api_base.as_deref())
             .with_tool_discovery(*tool_discovery)
+            .with_protocol(*protocol)
             .with_reasoning_effort(profile.reasoning_effort.cloned())
             .with_context_window_tokens(profile.context_window_tokens)
             .with_rates(profile.rates)
@@ -488,7 +486,7 @@ pub(crate) async fn build_app_with_access(
             .with_companion(data)
     ).with_limits(4, 32_000).with_command_auditor(tool_auditor()).with_journal(journal.clone()));
 
-    use async_openai::types::responses::ReasoningEffort;
+    use crate::config::ReasoningEffort;
     let decision_effort = fast_provider.reasoning_effort.map(|effort| match effort {
         ReasoningEffort::None | ReasoningEffort::Minimal => effort.clone(),
         _ => ReasoningEffort::Low,

@@ -166,12 +166,12 @@ for (const [state,run,pickerDisabled] of [
   ['cancelling',{busy:true,cancel_requested:true},true],
 ]) test(`existing conversation model picker: ${state}`,async()=>{
   const {page,browser,mount}=await componentPage('ChatConversation',{
-    conversation:{id:'session-one',busy:false},draftState:{text:'',files:[],missingFiles:[],revision:0},blocked:false,active:false,
+    conversation:{id:'session-one',busy:false},draftState:{text:'',files:[],missingFiles:[],revision:0},blocked:false,active:true,
   });
   try {
     await page.route('**/api/chat/sessions/session-one/run',r=>r.fulfill({json:{
       type:'snapshot',session_id:'session-one',run_id:null,revision:1,busy:false,cancel_requested:false,phase:null,
-      messages:[],queued:[],live:{current:null,interrupted:null},blocked_reason:null,plan:null,model:'alpha',...run,
+      messages:[],queued:[],live:{current:run.busy?{attempt:1,status:'Active',text:'',preview:'Preparing tool arguments'}:null,interrupted:null},blocked_reason:null,plan:null,model:'alpha',...run,
     }}));
     await page.route('**/api/chat/sessions/session-one/events',r=>r.fulfill({body:''}));
     await page.addScriptTag({content:`
@@ -182,6 +182,7 @@ for (const [state,run,pickerDisabled] of [
     await mount();
     const trigger=page.getByRole('button',{name:'Conversation model',exact:true});
     await expect(trigger).toHaveText('alpha');
+    if(run.busy) await expect(page.getByText('Preparing tool arguments',{exact:true})).toBeVisible();
     if(pickerDisabled) await expect(trigger).toBeDisabled();
     else await expect(trigger).toBeEnabled();
     await expect(page.getByRole('textbox',{name:'Message',exact:true})).toBeVisible();

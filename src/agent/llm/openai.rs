@@ -4,20 +4,19 @@ use crate::agent::{
     message::{Message, ToolCall},
     tools::Tool,
 };
+use crate::config::{OpenAiProtocol, ReasoningEffort};
 use anyhow::Context;
-use async_openai::{
-    Client,
-    config::OpenAIConfig,
-    types::responses::{
-        CreateResponseArgs, EasyInputContent, EasyInputMessage, FunctionCallOutput,
-        FunctionCallOutputItemParam, FunctionTool, FunctionToolCall, ImageDetail, InputContent,
-        InputFileContent, InputImageContent, InputItem, InputTextContent, Item, Reasoning,
-        ReasoningEffort, Role, Tool as OpenAiTool,
-    },
-};
 use futures::StreamExt;
 use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
+
+mod chat;
+mod http;
+#[cfg(test)]
+mod protocol_tests;
+mod websocket;
 
 #[derive(Deserialize)]
 #[serde(tag = "type")]
@@ -27,10 +26,21 @@ enum StreamEvent {
         alias = "response.refusal.delta"
     )]
     TextDelta { delta: String },
+    #[serde(rename = "response.reasoning_summary_text.delta")]
+    Summary { delta: String },
+    #[serde(rename = "response.output_item.added")]
+    Added { output_index: u64, item: Value },
+    #[serde(rename = "response.function_call_arguments.delta")]
+    Arguments {
+        output_index: Option<u64>,
+        delta: String,
+    },
     #[serde(rename = "response.completed")]
     Completed { response: ResponseOutput },
-    #[serde(rename = "response.failed", alias = "response.incomplete")]
-    Failed { response: serde_json::Value },
+    #[serde(rename = "response.failed")]
+    Failed { response: ResponseOutput },
+    #[serde(rename = "response.incomplete")]
+    Incomplete { response: ResponseOutput },
     #[serde(rename = "error")]
     Error {
         message: Option<String>,
@@ -44,9 +54,11 @@ enum StreamEvent {
 // Compatible backends may omit SDK metadata; require the fields we actually consume.
 #[derive(Deserialize)]
 struct ResponseOutput {
+    id: Option<String>,
     status: Option<String>,
     incomplete_details: Option<serde_json::Value>,
     error: Option<serde_json::Value>,
+    #[serde(default)]
     output: Vec<ResponseItem>,
     usage: Option<ResponseUsage>,
 }
@@ -79,6 +91,10 @@ impl ResponseUsage {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ResponseItem {
+    Reasoning {
+        id: Option<String>,
+        encrypted_content: Option<String>,
+    },
     Message {
         status: Option<String>,
         content: Vec<ResponseContent>,
@@ -105,7 +121,121 @@ enum ResponseContent {
     Refusal { refusal: String },
 }
 
+#[derive(Debug)]
+struct PermanentFailure(String);
+impl std::fmt::Display for PermanentFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PermanentFailure {}
+
+impl StreamEvent {
+    fn error_code(&self) -> Option<&str> {
+        match self {
+            Self::Error { code, error, .. } => {
+                code.as_deref().or_else(|| error.as_ref()?["code"].as_str())
+            }
+            Self::Failed { response } => response.error.as_ref()?["code"].as_str(),
+            _ => None,
+        }
+    }
+
+    async fn accept(
+        self,
+        tx: Option<&mpsc::Sender<AgentEvent>>,
+    ) -> anyhow::Result<Option<ResponseOutput>> {
+        let event = match self {
+            Self::TextDelta { delta } if !delta.is_empty() => AgentEvent::TextDelta(delta),
+            Self::Summary { delta } => AgentEvent::ReasoningDelta(delta),
+            Self::Added { output_index, item } if item["type"] == "function_call" => {
+                AgentEvent::ToolCallStarted {
+                    index: output_index,
+                    name: item["name"].as_str().unwrap_or_default().into(),
+                }
+            }
+            Self::Arguments {
+                output_index: Some(index),
+                delta,
+            } => AgentEvent::ToolArgumentsDelta { index, delta },
+            Self::Completed { response } => return Ok(Some(response)),
+            Self::Incomplete { mut response } => {
+                response.status = Some("incomplete".into());
+                return Ok(Some(response));
+            }
+            Self::Failed { mut response } => {
+                response.status = Some("failed".into());
+                return Ok(Some(response));
+            }
+            Self::Error {
+                ref message,
+                ref error,
+                ..
+            } => {
+                let code = self.error_code();
+                if is_overflow_code(code) {
+                    return Err(super::ContextOverflow.into());
+                }
+                let detail = message
+                    .as_deref()
+                    .or_else(|| error.as_ref()?["message"].as_str())
+                    .unwrap_or("unknown provider error");
+                return Err(provider_error(code, detail));
+            }
+            _ => return Ok(None),
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(event).await;
+        }
+        Ok(None)
+    }
+}
+
+fn provider_error(code: Option<&str>, detail: &str) -> anyhow::Error {
+    let message = format!("Response stream error: {detail}");
+    match code {
+        Some(
+            "invalid_request_error"
+            | "invalid_api_key"
+            | "insufficient_quota"
+            | "content_filter"
+            | "model_not_found"
+            | "unsupported_parameter",
+        ) => PermanentFailure(message).into(),
+        _ => anyhow::anyhow!(message),
+    }
+}
+
 impl ResponseOutput {
+    fn validate(&self) -> anyhow::Result<()> {
+        let partial = self.output.iter().any(|item| {
+            matches!(item, ResponseItem::Message { status: Some(status), .. } if status != "completed")
+        });
+        if partial
+            || self.status.as_deref() == Some("incomplete")
+            || self.incomplete_details.is_some()
+        {
+            let reason = self
+                .incomplete_details
+                .as_ref()
+                .and_then(|v| v["reason"].as_str())
+                .unwrap_or("unknown");
+            return Err(PermanentFailure(format!("Response stream incomplete: {reason}")).into());
+        }
+        if let Some(error) = &self.error {
+            return Err(provider_error(
+                error["code"].as_str(),
+                error["message"].as_str().unwrap_or("response failed"),
+            ));
+        }
+        anyhow::ensure!(
+            self.status.as_deref().is_none_or(|s| s == "completed"),
+            "Response stream failed: response did not complete"
+        );
+
+        Ok(())
+    }
+
     fn validate_compaction(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.status
@@ -127,10 +257,25 @@ impl ResponseOutput {
         Ok(())
     }
 
-    fn into_messages(self) -> anyhow::Result<Vec<Message>> {
+    fn into_messages(self, scope: &str) -> anyhow::Result<Vec<Message>> {
+        let carry = self.output.iter().any(|item| {
+            matches!(
+                item,
+                ResponseItem::FunctionCall { .. } | ResponseItem::ToolSearchCall { .. }
+            )
+        });
         self.output
             .into_iter()
             .filter_map(|item| match item {
+                ResponseItem::Reasoning {
+                    id,
+                    encrypted_content: Some(data),
+                } if carry && !data.is_empty() => Some(Ok(Message::Reasoning {
+                    scope: scope.into(),
+                    id,
+                    encrypted_content: data,
+                })),
+                ResponseItem::Reasoning { .. } => None,
                 ResponseItem::Message { content, .. } => {
                     let content = content
                         .into_iter()
@@ -187,10 +332,6 @@ impl ResponseOutput {
     }
 }
 
-tokio::task_local! {
-    static RETRY_AFTER: std::cell::Cell<Option<std::time::Duration>>;
-}
-
 fn retry_after(value: &str) -> Option<std::time::Duration> {
     value
         .parse::<u64>()
@@ -206,7 +347,11 @@ fn retry_after(value: &str) -> Option<std::time::Duration> {
 
 #[derive(Clone)]
 pub struct OpenAiLlm {
-    client: Client<OpenAIConfig>,
+    client: reqwest::Client,
+    base: String,
+    headers: Option<reqwest::header::HeaderMap>,
+    protocol: OpenAiProtocol,
+    socket: std::sync::Arc<tokio::sync::Mutex<Option<websocket::Connection>>>,
     model: String,
     context_window_tokens: std::num::NonZeroU32,
     rates: Option<crate::billing::Rates>,
@@ -218,44 +363,22 @@ pub struct OpenAiLlm {
     access: Option<(crate::web::auth::AuthStore, u64)>,
 }
 
-fn image_content(text: String, images: &[Image]) -> Vec<InputContent> {
-    std::iter::once(InputContent::InputText(InputTextContent {
-        text,
-        prompt_cache_breakpoint: None,
-    }))
-    .chain(images.iter().map(|image| {
-        InputContent::InputImage(InputImageContent {
-            image_url: Some(image.data_url.clone()),
-            detail: ImageDetail::High,
-            ..Default::default()
-        })
-    }))
-    .collect()
+fn image_content(text: String, images: &[Image]) -> Vec<Value> {
+    let mut parts = vec![json!({"type":"input_text","text":text})];
+    parts.extend(
+        images
+            .iter()
+            .map(|image| json!({"type":"input_image","image_url":image.data_url,"detail":"high"})),
+    );
+    parts
 }
 
 fn is_overflow_code(code: Option<&str>) -> bool {
     code == Some("context_length_exceeded")
 }
 
-fn classify_error(error: anyhow::Error) -> anyhow::Error {
-    if let Some(async_openai::error::OpenAIError::ApiError(response)) = error.downcast_ref()
-        && is_overflow_code(response.api_error.code.as_deref())
-    {
-        return super::ContextOverflow.into();
-    }
-    error
-}
-
 fn retryable(error: &anyhow::Error) -> bool {
-    if error.is::<super::ContextOverflow>() {
-        return false;
-    }
-    if let Some(async_openai::error::OpenAIError::ApiError(response)) = error.downcast_ref() {
-        return response.status_code.is_server_error()
-            || response.status_code == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || response.status_code == reqwest::StatusCode::REQUEST_TIMEOUT;
-    }
-    true
+    !error.is::<super::ContextOverflow>() && !error.is::<PermanentFailure>()
 }
 
 impl OpenAiLlm {
@@ -264,32 +387,14 @@ impl OpenAiLlm {
         model: Option<impl Into<String>>,
         api_base: Option<impl Into<String>>,
     ) -> Self {
-        let mut config = OpenAIConfig::new().with_api_key(api_key.into());
-
-        if let Some(api_base) = api_base {
-            config = config.with_api_base(api_base.into());
-        }
-
-        let http = reqwest::Client::new();
-        let service = tower::service_fn(
-            move |request: async_openai::middleware::HttpRequestFactory| {
-                let http = http.clone();
-                async move {
-                    let response = http.execute(request.build().await?).await?;
-                    let delay = response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|h| h.to_str().ok())
-                        .and_then(retry_after);
-                    let _ = RETRY_AFTER.try_with(|saved| saved.set(delay));
-                    Ok::<_, async_openai::error::OpenAIError>(response)
-                }
-            },
-        );
-        let client = Client::with_config(config).with_http_service(service);
-
         Self {
-            client,
+            client: reqwest::Client::new(),
+            base: crate::config::openai_base(api_base.map(Into::into))
+                .trim_end_matches('/')
+                .into(),
+            headers: http::headers(api_key.into()).ok(),
+            protocol: Default::default(),
+            socket: Default::default(),
             context_window_tokens: crate::config::DEFAULT_CONTEXT_WINDOW_TOKENS,
             rates: None,
             max_output_tokens: None,
@@ -303,6 +408,11 @@ impl OpenAiLlm {
                 None => String::from("gpt-6-sol"),
             },
         }
+    }
+
+    pub(crate) fn with_protocol(mut self, protocol: OpenAiProtocol) -> Self {
+        self.protocol = protocol;
+        self
     }
 
     pub(crate) fn with_rates(mut self, rates: Option<crate::billing::Rates>) -> Self {
@@ -358,6 +468,34 @@ impl OpenAiLlm {
 }
 
 impl OpenAiLlm {
+    fn model_options(&self, request: &mut Value, official: bool) {
+        let gpt5 = self.model.starts_with("gpt-5") && !self.model.contains("chat");
+        let defaults = official && gpt5 && !self.model.contains("pro");
+        if let Some(effort) = self.reasoning_effort.as_ref() {
+            request["reasoning"] = json!({"effort":effort});
+        } else if defaults {
+            request["reasoning"] = json!({"effort":"medium"});
+        }
+        if !official {
+            return;
+        }
+        request["store"] = json!(false);
+        if self.protocol == OpenAiProtocol::ChatCompletions {
+            return;
+        }
+        if gpt5
+            || self.model.starts_with("gpt-6")
+            || self.model.starts_with("o3")
+            || self.model.starts_with("o4")
+            || self.reasoning_effort.is_some()
+        {
+            request["include"] = json!(["reasoning.encrypted_content"]);
+            if defaults && request["reasoning"]["effort"] != "none" {
+                request["reasoning"]["summary"] = json!("auto");
+            }
+        }
+    }
+
     async fn generate_once(
         &self,
         context: &LlmContext<'_>,
@@ -380,118 +518,112 @@ impl OpenAiLlm {
             file_bytes <= crate::agent::file::MAX_REQUEST_FILE_BYTES,
             "Files in this conversation exceed the 50 MB request limit. Start a new session with /new."
         );
-        let mut input_items = Vec::new();
-        let mut turn_clocks = context.turn_clocks.iter().peekable();
+        let base = &self.base;
+        let official = base == crate::config::OPENAI_API_BASE;
+        let chat = self.protocol == OpenAiProtocol::ChatCompletions;
+        let scope = format!("{:x}", Sha256::digest(format!("{base}\0{}", self.model)));
+        let mut input = Vec::new();
+        let mut notes = context.turn_clocks.iter().peekable();
+        let developer = |note: &str| json!({"type":"message","role":"developer","content":note});
         for (index, message) in context.messages.iter().enumerate() {
-            while let Some((_, clock)) = turn_clocks.next_if(|(position, _)| *position == index) {
-                input_items.push(InputItem::EasyMessage(EasyInputMessage {
-                    role: Role::Developer,
-                    content: EasyInputContent::Text(clock.clone()),
-                    ..Default::default()
-                }));
+            while let Some((_, note)) = notes.next_if(|(position, _)| *position == index) {
+                input.push(developer(note));
             }
             let item = match message {
-                Message::User(msg) => InputItem::EasyMessage(EasyInputMessage {
-                    role: Role::User,
-                    content: if msg.images.is_empty()
+                // context_read uses persisted indices, including private provider items.
+                Message::Reasoning { .. } if self.compaction => {
+                    developer("[Private reasoning omitted. Count this message for indexing only.]")
+                }
+                Message::Reasoning {
+                    scope: origin,
+                    id,
+                    encrypted_content,
+                } => {
+                    if chat || *origin != scope {
+                        continue;
+                    }
+                    json!({"type":"reasoning","id":id,"summary":[],"encrypted_content":encrypted_content})
+                }
+                Message::User(msg) => {
+                    let content = if msg.images.is_empty()
                         && msg.files.is_empty()
                         && msg.browser_context.is_none()
                     {
-                        EasyInputContent::Text(msg.content.clone())
+                        Value::String(msg.content.clone())
                     } else {
-                        let mut content = image_content(msg.content.clone(), &msg.images);
+                        let mut parts = image_content(msg.content.clone(), &msg.images);
                         if let Some(browser) = &msg.browser_context {
-                            content.push(InputContent::InputText(InputTextContent {
-                                text: browser.model_text(),
-                                prompt_cache_breakpoint: None,
-                            }));
+                            parts.push(json!({"type":"input_text","text":browser.model_text()}));
                         }
                         for file in &msg.files {
-                            content.push(InputContent::InputFile(InputFileContent {
-                                filename: Some(file.filename.clone()),
-                                file_data: Some(file.data_url().await?),
-                                ..Default::default()
-                            }));
+                            parts.push(json!({"type":"input_file","filename":file.filename,"file_data":file.data_url().await?}));
                         }
-                        EasyInputContent::ContentList(content)
-                    },
-                    ..Default::default()
+                        Value::Array(parts)
+                    };
+                    let mut user = json!({"type":"message","role":"user"});
+                    user["content"] = content;
+                    user
+                }
+                Message::Assistant(msg) => {
+                    json!({"type":"message","role":"assistant","content":msg.content})
+                }
+                // Chat merges adjacent calls and moves result images into separate messages.
+                // Keep one source position per item when summarizing.
+                Message::ToolCall(call) if chat && self.compaction => {
+                    let text = serde_json::to_string(call)?;
+                    json!({"type":"message","role":"assistant","content":format!("[Tool call] {text}")})
+                }
+                Message::ToolResult(result) if chat && self.compaction => {
+                    let text = format!(
+                        "[Tool result call_id={}] {}",
+                        result.call_id, result.content.output
+                    );
+                    let mut item = json!({"type":"message","role":"user"});
+                    item["content"] = Value::Array(image_content(text, &result.content.images));
+                    item
+                }
+                Message::ToolCall(call) => json!({
+                    "type":"function_call","call_id":call.call_id,"name":call.name,"arguments":call.arguments.to_string()
                 }),
-                Message::Assistant(msg) => InputItem::EasyMessage(EasyInputMessage {
-                    role: Role::Assistant,
-                    content: EasyInputContent::Text(msg.content.clone()),
-                    ..Default::default()
-                }),
-                Message::ToolCall(call) => InputItem::Item(Item::FunctionCall(FunctionToolCall {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    arguments: call.arguments.to_string(),
-                    namespace: None,
-                    id: None,
-                    status: None,
-                    caller: None,
-                    r#async: None,
-                })),
                 Message::ToolResult(result) => {
-                    InputItem::Item(Item::FunctionCallOutput(FunctionCallOutputItemParam {
-                        call_id: Some(result.call_id.clone()),
-                        output: if result.content.images.is_empty() {
-                            FunctionCallOutput::Text(result.content.output.to_string())
-                        } else {
-                            FunctionCallOutput::Content(image_content(
-                                result.content.output.to_string(),
-                                &result.content.images,
-                            ))
-                        },
-                        id: None,
-                        status: None,
-                        name: None,
-                        namespace: None,
-                        caller: None,
-                    }))
+                    let text = result.content.output.to_string();
+                    let mut item = json!({"type":"function_call_output","call_id":result.call_id});
+                    item["output"] = if result.content.images.is_empty() {
+                        Value::String(text)
+                    } else {
+                        Value::Array(image_content(text, &result.content.images))
+                    };
+                    item
                 }
             };
-            input_items.push(item);
+            input.push(item);
         }
-        for (_, note) in turn_clocks {
-            input_items.push(InputItem::EasyMessage(EasyInputMessage {
-                role: Role::Developer,
-                content: EasyInputContent::Text(note.clone()),
-                ..Default::default()
-            }));
-        }
-
-        let api_tools: Vec<OpenAiTool> = tools
-            .iter()
-            .map(|tool| {
-                let mut parameters = tool.parameters();
-                if let Some(schema) = parameters.as_object_mut() {
-                    // schemars omits empty properties; LM Studio requires the field.
-                    schema
-                        .entry("properties")
-                        .or_insert_with(|| serde_json::json!({}));
-                }
-
-                OpenAiTool::Function(FunctionTool {
-                    name: tool.name(),
-                    description: Some(tool.description()),
-                    parameters: Some(parameters),
-                    strict: Some(tool.strict_schema()),
-                    ..Default::default()
+        input.extend(notes.map(|(_, note)| developer(note)));
+        let mut request = json!({"model":self.model,"instructions":context.instructions});
+        request["input"] = Value::Array(input);
+        request["tools"] = Value::Array(
+            tools
+                .iter()
+                .map(|tool| {
+                    let mut parameters = tool.parameters();
+                    if let Some(schema) = parameters.as_object_mut() {
+                        // schemars omits empty properties; LM Studio requires the field.
+                        schema.entry("properties").or_insert_with(|| json!({}));
+                    }
+                    json!({
+                        "type": "function",
+                        "name": tool.name(),
+                        "description": tool.description(),
+                        "parameters": parameters,
+                        "strict": tool.strict_schema()
+                    })
                 })
-            })
-            .collect();
-
-        let mut request = CreateResponseArgs::default()
-            .model(&self.model)
-            .instructions(context.instructions.as_ref())
-            .input(input_items)
-            .tools(api_tools)
-            .build()?;
-        request.max_output_tokens = self.max_output_tokens;
+                .collect(),
+        );
+        if let Some(limit) = self.max_output_tokens {
+            request["max_output_tokens"] = json!(limit);
+        }
         if let Some((id, generation)) = context.cache_scope {
-            use sha2::{Digest, Sha256};
-
             // Route repeats consistently without exposing internal conversation identifiers.
             let mut hash = Sha256::new();
             hash.update(b"kodrik-prompt-cache-v1");
@@ -499,14 +631,15 @@ impl OpenAiLlm {
                 hash.update((value.len() as u64).to_be_bytes());
                 hash.update(value.as_bytes());
             }
-            request.prompt_cache_key = Some(format!("{:x}", hash.finalize()));
+            request["prompt_cache_key"] = Value::String(format!("{:x}", hash.finalize()));
         }
-        request.reasoning = self.reasoning_effort.clone().map(|effort| Reasoning {
-            effort: Some(effort),
-            ..Default::default()
-        });
-        let mut request = serde_json::to_value(request)?;
-        super::discovery::project(&mut request, tools, self.tool_discovery)?;
+        self.model_options(&mut request, official);
+        let discovery = if chat {
+            super::ToolDiscovery::Compatible
+        } else {
+            self.tool_discovery
+        };
+        super::discovery::project(&mut request, tools, discovery)?;
         // Sizes only: never log prompts, tool arguments or attachment contents.
         log::debug!(
             "LLM request context: instructions_bytes={} tools_bytes={} messages_bytes={} tools_count={}",
@@ -524,69 +657,26 @@ impl OpenAiLlm {
                 .record(id, model, self.rates, Default::default())
                 .await;
         }
-        let response: ResponseOutput = if let Some(progress) = progress {
-            request["stream"] = serde_json::json!(true);
-            let mut stream = self
-                .client
-                .responses()
-                .create_stream_byot::<_, StreamEvent>(&request)
-                .await?;
-            let mut completed = None;
-            while let Some(event) = stream.next().await {
-                match event? {
-                    StreamEvent::TextDelta { delta } => {
-                        if !delta.is_empty() {
-                            let _ = progress.send(AgentEvent::TextDelta(delta)).await;
-                        }
-                    }
-                    StreamEvent::Completed { response } => {
-                        completed = Some(response);
-                        break;
-                    }
-                    StreamEvent::Failed { response } => {
-                        if let Some((charge, id, model)) = &charge
-                            && let Some(usage) = response.get("usage").and_then(|value| {
-                                serde_json::from_value::<ResponseUsage>(value.clone()).ok()
-                            })
-                        {
-                            charge
-                                .record(id, model, self.rates, usage.generation_usage())
-                                .await;
-                        }
-                        if is_overflow_code(response["error"]["code"].as_str()) {
-                            return Err(super::ContextOverflow.into());
-                        }
-                        anyhow::bail!(
-                            "Response stream failed: {}",
-                            response["error"]["message"]
-                                .as_str()
-                                .or_else(|| response["incomplete_details"]["reason"].as_str())
-                                .unwrap_or("response did not complete")
-                        );
-                    }
-                    StreamEvent::Error {
-                        message,
-                        code,
-                        error,
-                    } => {
-                        if is_overflow_code(
-                            code.as_deref()
-                                .or_else(|| error.as_ref()?.get("code")?.as_str()),
-                        ) {
-                            return Err(super::ContextOverflow.into());
-                        }
-                        let message = message
-                            .as_deref()
-                            .or_else(|| error.as_ref()?.get("message")?.as_str())
-                            .unwrap_or("unknown provider error");
-                        anyhow::bail!("Response stream error: {message}")
-                    }
-                    StreamEvent::Other => {}
+        let response = if chat {
+            self.chat(request, progress).await?
+        } else if self.protocol == OpenAiProtocol::Websocket
+            && let Some(output) = self.websocket(&request, progress).await?
+        {
+            output
+        } else if let Some(tx) = progress {
+            request["stream"] = json!(true);
+            let mut stream = self.stream::<StreamEvent>("responses", &request).await?;
+            loop {
+                let event = stream
+                    .next()
+                    .await
+                    .context("Response stream ended before completion")??;
+                if let Some(output) = event.accept(Some(tx)).await? {
+                    break output;
                 }
             }
-            completed.ok_or_else(|| anyhow::anyhow!("Response stream ended before completion"))?
         } else {
-            self.client.responses().create_byot(&request).await?
+            self.send("responses", Some(&request)).await?.json().await?
         };
         let usage = response
             .usage
@@ -614,7 +704,8 @@ impl OpenAiLlm {
         if self.compaction {
             response.validate_compaction()?;
         }
-        let mut messages = response.into_messages()?;
+        response.validate()?;
+        let mut messages = response.into_messages(&scope)?;
         super::discovery::normalize_calls(&mut messages, tools);
         Ok((messages, usage))
     }
@@ -622,6 +713,16 @@ impl OpenAiLlm {
 
 #[async_trait::async_trait]
 impl LlmProvider for OpenAiLlm {
+    fn append_developer_note(&self, context: &mut LlmContext<'_>, note: String) {
+        // Request-local notes would move past each new tool result and invalidate the WS prefix.
+        if self.protocol == OpenAiProtocol::Websocket {
+            context.instructions.to_mut().push_str("\n\n");
+            context.instructions.to_mut().push_str(&note);
+        } else {
+            context.append_developer_note(note);
+        }
+    }
+
     async fn list_models(&self) -> anyhow::Result<Vec<String>> {
         self.check_access()?;
         #[derive(Deserialize)]
@@ -633,7 +734,7 @@ impl LlmProvider for OpenAiLlm {
         struct Models {
             data: Vec<Model>,
         }
-        let Models { mut data } = self.client.models().list_byot().await?;
+        let Models { mut data } = self.send("models", None).await?.json().await?;
         data.sort_unstable_by(|a, b| {
             b.created
                 .unwrap_or_default()
@@ -700,24 +801,19 @@ impl LlmProvider for OpenAiLlm {
         progress: Option<&mpsc::Sender<AgentEvent>>,
     ) -> anyhow::Result<(Vec<Message>, super::GenerationUsage)> {
         self.check_access()?;
-        RETRY_AFTER
-            .scope(std::cell::Cell::new(None), async {
-                self.generate_once(context, tools, progress)
-                    .await
-                    .map_err(|error| {
-                        let error = classify_error(error);
-                        if self.retries == 0 || !retryable(&error) {
-                            return error;
-                        }
-                        super::provider::GenerationRetry {
-                            limit: self.retries,
-                            retry_after: RETRY_AFTER.with(|delay| delay.get()),
-                            error,
-                        }
-                        .into()
-                    })
-            })
+        self.generate_once(context, tools, progress)
             .await
+            .map_err(|error| {
+                if self.retries == 0 || !retryable(&error) {
+                    return error;
+                }
+                super::provider::GenerationRetry {
+                    limit: self.retries,
+                    retry_after: http::delay(&error),
+                    error,
+                }
+                .into()
+            })
     }
 
     async fn generate_with_usage(
@@ -729,14 +825,10 @@ impl LlmProvider for OpenAiLlm {
         let mut retries = 0;
         loop {
             self.check_access()?;
-            match self
-                .generate_once(context, tools, progress)
-                .await
-                .map_err(classify_error)
-            {
+            match self.generate_once(context, tools, progress).await {
                 Ok(response) => return Ok(response),
                 Err(error) if retries < self.retries && retryable(&error) => {
-                    let delay = 1 << retries;
+                    let delay = http::delay(&error).map_or(1 << retries, |d| d.as_secs());
                     retries += 1;
                     log::warn!("LLM request failed; retry {retries}/3 in {delay}s: {error:#}");
                     if let Some(tx) = progress {
@@ -851,6 +943,11 @@ mod tests {
             assert!(!key.contains(id) && !key.contains(generation));
             keys.push(key.to_owned());
         }
+        // Preserve the v1 routing key across provider migrations.
+        assert_eq!(
+            keys[0],
+            "5f732579c4b11bf39e330d8f3ed0f9366b857a040ba8b597c0b66916b519affb"
+        );
         assert_eq!(keys[0], keys[1]);
         for other in &keys[2..] {
             assert_ne!(&keys[0], other);
@@ -1151,22 +1248,14 @@ mod tests {
     #[test]
     fn overflow_classification_never_matches_free_text_or_attachment_errors() {
         for code in [None, Some("image_too_large"), Some("invalid_request_body")] {
-            let error =
-                async_openai::error::OpenAIError::ApiError(async_openai::error::ApiErrorResponse {
-                    status_code: reqwest::StatusCode::PAYLOAD_TOO_LARGE,
-                    api_error: serde_json::from_value(
-                        json!({"message":"context_length_exceeded", "code":code}),
-                    )
-                    .unwrap(),
-                });
-            let error = classify_error(error.into());
+            let error = http::rejection(
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":{"message":"context_length_exceeded","code":code}}),
+                None,
+            );
             assert!(!error.is::<super::super::ContextOverflow>());
             assert!(!retryable(&error));
         }
-        assert!(
-            !classify_error(anyhow::anyhow!("context_length_exceeded"))
-                .is::<super::super::ContextOverflow>()
-        );
     }
 
     #[tokio::test]
@@ -1657,7 +1746,7 @@ mod tests {
             response.usage.as_ref().map(|usage| usage.input_tokens),
             Some(2623)
         );
-        let messages = response.into_messages().unwrap();
+        let messages = response.into_messages("test").unwrap();
         assert_eq!(messages.len(), 1);
         let Message::Assistant(message) = &messages[0] else {
             panic!("expected assistant text")
@@ -1698,7 +1787,7 @@ mod tests {
                 "name":name,"arguments":"{\"project\":7}"
             }]}))
             .unwrap();
-            let messages = response.into_messages().unwrap();
+            let messages = response.into_messages("test").unwrap();
             let Message::ToolCall(call) = &messages[0] else {
                 panic!("expected tool call")
             };
@@ -1718,7 +1807,7 @@ mod tests {
             {"type": "function_call", "call_id": "call_1", "name": "datetime", "arguments": "{\"timezone\":null}"},
         ]});
         let response: ResponseOutput = serde_json::from_value(body).unwrap();
-        let messages = response.into_messages().unwrap();
+        let messages = response.into_messages("test").unwrap();
         assert_eq!(messages.len(), 2);
         let Message::Assistant(message) = &messages[0] else {
             panic!("expected assistant text")
@@ -1739,6 +1828,6 @@ mod tests {
         );
         assert!(serde_json::from_value::<ResponseOutput>(json!({"output": [{"type": "function_call", "call_id": "call_1", "arguments": "{}"}]})).is_err());
         let response: ResponseOutput = serde_json::from_value(json!({"output": [{"type": "function_call", "call_id": "call_1", "name": "datetime", "arguments": "invalid json"}]})).unwrap();
-        assert!(response.into_messages().is_err());
+        assert!(response.into_messages("test").is_err());
     }
 }

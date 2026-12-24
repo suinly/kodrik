@@ -131,6 +131,7 @@ impl Tool for ContextReadTool {
             };
             let message = messages.get(index).context("Message index out of range in committed history; the current turn may not be saved yet")?;
             let (role, text, call_id, tool_name, image_count, file_count) = match message {
+                Message::Reasoning { .. } => anyhow::bail!("Private provider state"),
                 Message::User(user) => ("user", user.content.clone(), None, None, user.images.len(), user.files.len()),
                 Message::Assistant(assistant) => ("assistant", assistant.content.clone(), None, None, 0, 0),
                 Message::ToolCall(call) => ("tool_call", call.arguments.to_string(), Some(call.call_id.as_str()), Some(call.name.as_str()), 0, 0),

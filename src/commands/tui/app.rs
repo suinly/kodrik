@@ -69,6 +69,7 @@ pub struct App {
     pub(super) pending_question: Option<crate::agent::tools::ask_user::VisibleQuestion>,
     pub(super) recallable: Vec<QueuedDraft>,
     pub plan_completed: bool,
+    pub generation_preview: String,
     pub streaming_message: Option<usize>,
     pub pending_tools: HashMap<String, usize>,
     pub shown_approvals: HashMap<String, String>,

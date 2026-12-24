@@ -45,6 +45,9 @@ fn message_tokens(message: &Message) -> u64 {
                     .map(|file| (file.size as u64).div_ceil(3))
                     .sum::<u64>()
         }
+        Message::Reasoning {
+            encrypted_content, ..
+        } => text_tokens(encrypted_content),
         Message::Assistant(reply) => text_tokens(&reply.content),
         Message::ToolCall(call) => {
             text_tokens(&call.call_id)
@@ -978,6 +981,37 @@ mod tests {
         let restored: Session =
             serde_json::from_slice(&bytes).expect("long sessions must remain reloadable");
         assert_eq!(session.compaction(), restored.compaction());
+    }
+
+    #[test]
+    fn compaction_keeps_reasoning_with_parallel_calls_and_results() {
+        let messages: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"User":{"content":"question"}},
+            {"Reasoning":{"scope":"model","encrypted_content":"opaque"}},
+            {"Assistant":{"content":"checking"}},
+            {"ToolCall":{"call_id":"a","name":"read","arguments":{}}},
+            {"Reasoning":{"scope":"model","encrypted_content":"more"}},
+            {"ToolCall":{"call_id":"b","name":"read","arguments":{}}},
+            {"ToolResult":{"call_id":"b","output":true}},
+            {"ToolResult":{"call_id":"a","output":true}}
+        ]))
+        .unwrap();
+        assert_eq!(tool_boundaries(&messages), [0, 1, 8]);
+        let mut session = Session::new(SessionId::new("reasoning"));
+        for message in messages {
+            session.push(message);
+        }
+        session.set_compaction(2, "stale boundary".into());
+        assert!(session.compaction().is_none());
+        let compactor = Compactor {
+            llm: Arc::new(SummaryLlm::default()),
+            threshold: 1,
+        };
+        let snapshot = compactor
+            .prepare(&session, &ContextBuilder::new("rules"), &[], 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.through, 1);
     }
 
     #[tokio::test]

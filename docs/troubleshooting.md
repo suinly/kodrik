@@ -53,8 +53,8 @@ the unverified real two-machine/sleep acceptance scenario.
 
 ## Provider rejects requests or images
 
-The endpoint must implement the Responses API. A Chat Completions-only endpoint
-is insufficient. Image requests additionally require `input_image` support,
+For a Chat Completions endpoint set `protocol = "chat_completions"` in the provider.
+Responses image requests additionally require `input_image` support,
 including images returned from tools. Kodrik does not switch models or substitute
 text after rejection. See [Images and vision](vision.md).
 

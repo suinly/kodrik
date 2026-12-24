@@ -88,7 +88,7 @@ release workflows. Neither check installs Kodrik or starts a service.
 | `src/agent/context.rs` | Prompt and session context snapshots |
 | `src/agent/session/` | Transactional SQLite sessions, checkpoints and legacy JSON import |
 | `src/agent/system_one.rs`, `command_audit.rs`, `group_reply.rs` | Independent decisions, batched tool audit and durable approvals, and group participation policy |
-| `src/agent/llm/` | Provider contract and Responses API adapter |
+| `src/agent/llm/` | Provider contract and OpenAI Responses and Chat Completions adapters |
 | `src/agent/tools/` | Tool schemas, execution and registration |
 | `src/agent/memory.rs`, `companion.rs`, `learning.rs` | Explicit memory and automatic learning |
 | `src/agent/skills.rs`, `skills/builtin.rs` | Skill discovery and embedded-bundle installation |

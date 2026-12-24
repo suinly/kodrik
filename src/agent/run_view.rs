@@ -25,6 +25,8 @@ pub(crate) struct Partial {
     pub attempt: u64,
     pub text: String,
     pub status: PartialStatus,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Live {
@@ -270,6 +272,17 @@ impl SqliteSessionStore {
         text: String,
         status: PartialStatus,
     ) -> anyhow::Result<()> {
+        self.save_preview(id, attempt, text, status, String::new())
+            .await
+    }
+    async fn save_preview(
+        &self,
+        id: &str,
+        attempt: u64,
+        text: String,
+        status: PartialStatus,
+        preview: String,
+    ) -> anyhow::Result<()> {
         let id = id.to_owned();
         self.with_connection(move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -298,6 +311,7 @@ impl SqliteSessionStore {
                 live.interrupted = Some(old);
             }
             live.current = Some(Partial {
+                preview,
                 attempt,
                 text,
                 status,
@@ -480,6 +494,8 @@ where
         .await?;
     let mut text = String::new();
     let mut pending = String::new();
+    let mut preview = String::new();
+    let mut changed = false;
     let mut tick = tokio::time::interval_at(
         tokio::time::Instant::now() + std::time::Duration::from_millis(250),
         std::time::Duration::from_millis(250),
@@ -489,9 +505,11 @@ where
     let result = loop {
         tokio::select! {
             result=&mut work=>break result,
-            event=events.recv()=>if let Some(event)=event {collect_event(event,&mut text,&mut pending,progress);},
-            _=tick.tick()=>if !pending.is_empty() {
-                store.save_live(&run.id,run.model_attempts,text.clone(),PartialStatus::Active).await?;
+            event=events.recv()=>if let Some(event)=event {changed |= event.update_preview(&mut preview); collect_event(event,&mut text,&mut pending,progress);},
+            _=tick.tick()=>if changed || !pending.is_empty() {
+                changed=false;
+                store.save_preview(&run.id,run.model_attempts,text.clone(),PartialStatus::Active,preview.clone()).await?;
+                if pending.is_empty(){continue;}
                 if let Some(tx)=progress {let _=tx.try_send(super::AgentEvent::TextDelta(std::mem::take(&mut pending)));}else{pending.clear();}
             },
         }

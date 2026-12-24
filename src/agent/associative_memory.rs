@@ -601,6 +601,7 @@ fn extract_turn(session: &Session, run: &SourceRun) -> Option<Turn> {
             Message::Assistant(a) => (1, a.content.as_str()),
             Message::ToolCall(_) => (2, ""),
             Message::ToolResult(_) => (3, ""),
+            Message::Reasoning { .. } => (4, ""),
         };
         hash.update([role, u8::from(session.is_webhook_message(index))]);
         hash.update(

@@ -7,10 +7,30 @@ use std::{
 };
 
 use anyhow::Context;
-use async_openai::types::responses::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 
 use crate::billing::Rates;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    #[default]
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+pub(crate) const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
+
+pub(crate) fn openai_base(configured: Option<String>) -> String {
+    configured
+        .or_else(|| std::env::var("OPENAI_BASE_URL").ok())
+        .unwrap_or_else(|| OPENAI_API_BASE.into())
+}
 
 pub(crate) const DEFAULT_CONTEXT_WINDOW_TOKENS: NonZeroU32 = NonZeroU32::new(250_000).unwrap();
 
@@ -585,6 +605,15 @@ pub(crate) fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiProtocol {
+    #[default]
+    Responses,
+    Websocket,
+    ChatCompletions,
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ProviderConfig {
@@ -593,6 +622,8 @@ pub enum ProviderConfig {
         api_base: Option<String>,
         #[serde(default)]
         tool_discovery: crate::agent::llm::ToolDiscovery,
+        #[serde(default)]
+        protocol: OpenAiProtocol,
         // Legacy combined connection and model settings.
         model: Option<String>,
         reasoning_effort: Option<ReasoningEffort>,

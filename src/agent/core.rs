@@ -51,6 +51,15 @@ pub enum AgentEvent {
         title: Option<String>,
     },
     TextDelta(String),
+    ReasoningDelta(String),
+    ToolCallStarted {
+        index: u64,
+        name: String,
+    },
+    ToolArgumentsDelta {
+        index: u64,
+        delta: String,
+    },
     PlanUpdated(TaskPlan),
     Retrying(String),
     Compaction(String),
@@ -80,6 +89,27 @@ tokio::task_local! {
 }
 
 impl AgentEvent {
+    pub(crate) fn update_preview(&self, preview: &mut String) -> bool {
+        match self {
+            Self::ReasoningDelta(text) => preview.push_str(text),
+            Self::ToolCallStarted { index, name } => {
+                *preview = format!("#{} {name} ", index.saturating_add(1))
+            }
+            Self::ToolArgumentsDelta { index, delta } => {
+                let prefix = format!("#{} ", index.saturating_add(1));
+                if !preview.starts_with(&prefix) {
+                    *preview = prefix;
+                }
+                preview.push_str(delta);
+            }
+            _ => return false,
+        }
+        if preview.len() > 2048 {
+            preview.drain(..preview.ceil_char_boundary(preview.len() - 2048));
+        }
+        true
+    }
+
     /// Opt in to live tool images for one run without changing progress events for other consumers.
     pub(crate) async fn with_tool_images<F: std::future::Future>(
         images: ToolImagePayloads,
@@ -951,18 +981,31 @@ impl agent_core::Host for ClassicRun<'_> {
                 cp.record.model_attempts += 1;
                 cp.save(session, RunPhase::NeedModel, None).await?;
             }
+            let selected = match checkpoint.as_ref() {
+                Some(cp) => cp.store.session_model(session.id()).await?,
+                None => fixed_model.clone(),
+            }
+            .filter(|model| model != "auto");
+            let llm = if allow_model_selection {
+                agent.provider_for(selected.as_deref().or(self.turn_model.map(ModelTier::name)))?
+            } else {
+                agent.llm.clone()
+            };
             let mut context = agent.context.build(session);
             if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
-                context.append_developer_note(include_str!("web_chat_reply.md").trim().to_owned());
+                llm.append_developer_note(
+                    &mut context,
+                    include_str!("web_chat_reply.md").trim().to_owned(),
+                );
             }
             if agent.command_auditor.is_some() {
                 let mode =
                     super::command_audit::effective_mode(session, checkpoint.as_deref()).await?;
                 // This request-local state must not change the cached history prefix.
-                context.append_developer_note(format!(
-                    "## Current tool audit mode\n{}",
-                    mode.guidance()
-                ));
+                llm.append_developer_note(
+                    &mut context,
+                    format!("## Current tool audit mode\n{}", mode.guidance()),
+                );
             }
             if self.browser_client_id.is_some() && !agent.isolated() {
                 context
@@ -995,16 +1038,6 @@ impl agent_core::Host for ClassicRun<'_> {
                     anyhow::ensure!(size <= max_chars, "Background input budget exhausted");
                 }
             }
-            let selected = match checkpoint.as_ref() {
-                Some(cp) => cp.store.session_model(session.id()).await?,
-                None => fixed_model.clone(),
-            }
-            .filter(|model| model != "auto");
-            let llm = if allow_model_selection {
-                agent.provider_for(selected.as_deref().or(self.turn_model.map(ModelTier::name)))?
-            } else {
-                agent.llm.clone()
-            };
             self.requests += 1;
             // Preserve non-streaming callers; headless steering still needs text events.
             // Some providers only report cached tokens in streaming responses.
@@ -1196,9 +1229,10 @@ impl agent_core::Host for ClassicRun<'_> {
                 .any(|message| matches!(message, Message::ToolCall(_)));
 
             anyhow::ensure!(
-                messages
-                    .iter()
-                    .all(|m| matches!(m, Message::Assistant(_) | Message::ToolCall(_))),
+                messages.iter().all(|m| matches!(
+                    m,
+                    Message::Assistant(_) | Message::ToolCall(_) | Message::Reasoning { .. }
+                )),
                 "Unexpected message from LLM"
             );
             let calls: Vec<_> = messages
@@ -1274,6 +1308,7 @@ impl agent_core::Host for ClassicRun<'_> {
             match message {
                 Message::Assistant(text) => answer = Some(text),
                 Message::ToolCall(call) => calls.push(call),
+                Message::Reasoning { .. } => {}
                 Message::User(_) | Message::ToolResult(_) => {
                     anyhow::bail!("Unexpected message from LLM")
                 }

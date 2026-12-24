@@ -545,6 +545,17 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     };
 
     let mut working_state = language.pick("Working", "Работаю").to_owned();
+    if !app.generation_preview.is_empty() {
+        let tail: String = app
+            .generation_preview
+            .chars()
+            .rev()
+            .filter(|c| !c.is_control())
+            .take(72)
+            .collect();
+        working_state.push_str(" · ");
+        working_state.extend(tail.chars().rev());
+    }
     if app.compacting {
         working_state = language
             .pick("Compacting context", "Сжимаю контекст")

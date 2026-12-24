@@ -67,16 +67,32 @@ with the configured server.
 
 ## Providers and models
 
-Each `[provider.<name>]` defines a named connection. Kodrik uses the OpenAI
-Responses API adapter; a compatible endpoint must support Responses, not only
-Chat Completions. Multiple models can reference the same connection.
+Each `[provider.<name>]` defines a named connection. Kodrik defaults to the OpenAI
+Responses API over HTTP. Multiple models can reference the same connection.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `type` | Yes | `"openai"`, the supported adapter |
 | `api_key` | Yes | API credential |
 | `api_base` | No | Custom API base URL; omitted uses the adapter's OpenAI default |
+| `protocol` | No | `"responses"` (default), `"websocket"` or `"chat_completions"` |
 | `tool_discovery` | No | `"compatible"` (default) or `"native"`; see below |
+
+Use `protocol = "chat_completions"` for servers implementing only
+`/chat/completions`. This mode uses compatible tool discovery. The server must
+support tool calls and the input types you use. Restart Kodrik after changes.
+
+Use `protocol = "websocket"` for Responses over WebSocket. Kodrik sends only
+new input when the previous output, history and request settings match on
+the same connection. It sends full history over HTTP if the handshake fails
+or the server rejects an expired response ID.
+
+On the official OpenAI endpoint, Kodrik sends `store = false` and requests
+encrypted reasoning on reasoning models. Encrypted items associated with tool
+calls are stored in session history and replayed only for the same endpoint
+and model. GPT-5 models other than Chat and Pro default to medium effort and
+automatic summaries. Explicit effort takes precedence. Compatible endpoints
+keep their existing defaults.
 
 ### Tool discovery and prompt caching
 
@@ -123,7 +139,7 @@ is not discovered from the provider, and does not change the actual API limit or
 the `sessions.compact_threshold_tokens` setting.
 Supported effort values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 and `max`; choose a value accepted by the selected model and endpoint. If omitted,
-Kodrik leaves `reasoning.effort` unset and the endpoint uses its default.
+the endpoint default applies except for the GPT-5 defaults described above.
 
 Use `smart` for regular conversations, `fast` for routine work and background
 calls, `deep` for complex reasoning, and `vision` for work that depends on images

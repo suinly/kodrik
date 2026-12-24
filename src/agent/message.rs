@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 pub enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),
+    Reasoning {
+        scope: String,
+        id: Option<String>,
+        encrypted_content: String,
+    },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
 }
@@ -111,13 +116,16 @@ pub(crate) fn truncate_tool_outputs(
     messages
 }
 
-// A summary boundary must never separate a tool call from its result.
+// Keep reasoning, intervening assistant text, parallel calls and their results together.
 pub(crate) fn tool_boundaries(messages: &[Message]) -> Vec<usize> {
     let mut pending = std::collections::HashSet::new();
+    let mut awaiting_call = false;
     let mut boundaries = vec![0];
     for (index, message) in messages.iter().enumerate() {
         match message {
+            Message::Reasoning { .. } => awaiting_call = pending.is_empty(),
             Message::ToolCall(call) => {
+                awaiting_call = false;
                 pending.insert(call.call_id.as_str());
             }
             Message::ToolResult(result) => {
@@ -125,7 +133,7 @@ pub(crate) fn tool_boundaries(messages: &[Message]) -> Vec<usize> {
             }
             _ => {}
         }
-        if pending.is_empty() {
+        if !awaiting_call && pending.is_empty() {
             boundaries.push(index + 1);
         }
     }

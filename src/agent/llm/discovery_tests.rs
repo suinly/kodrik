@@ -224,7 +224,10 @@ async fn native_and_compatible_discovery_keep_wire_prefix_through_reloaded_histo
                         if mode == ToolDiscovery::Native { json!({"type":"function_call","call_id":"execute","name":"datasets","namespace":NAMESPACE,"arguments":r#"{"id":42}"#}) }
                         else { json!({"type":"function_call","call_id":"execute","name":CALL,"arguments":json!({"name":"datasets","arguments":r#"{"id":42}"#}).to_string()}) }
                     } else { json!({"type":"message","content":[{"type":"output_text","text":"done"}]}) };
-                    let response = json!({"output":[output],"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":80},"output_tokens":5,"total_tokens":105}});
+                    let output = if step == 0 {
+                        vec![json!({"type":"reasoning","id":"r","encrypted_content":"opaque"}), output]
+                    } else { vec![output] };
+                    let response = json!({"output":output,"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":80},"output_tokens":5,"total_tokens":105}});
                     let stream = body["stream"] == true;
                     capture.send(body).unwrap();
                     if stream { ([("content-type","text/event-stream")], format!("data: {}\n\ndata: [DONE]\n\n",json!({"type":"response.completed","response":response}))).into_response() }
@@ -255,8 +258,14 @@ async fn native_and_compatible_discovery_keep_wire_prefix_through_reloaded_histo
                     .await
                     .unwrap();
                 assert_eq!(usage.cached_tokens, Some(80));
-                assert_eq!(messages.len(), 1);
-                let message = messages.into_iter().next().unwrap();
+                let mut messages = messages.into_iter();
+                if step == 0 {
+                    let reasoning = messages.next().unwrap();
+                    assert!(matches!(reasoning, Message::Reasoning { .. }));
+                    session.push(reasoning);
+                }
+                let message = messages.next().unwrap();
+                assert!(messages.next().is_none());
                 match &message {
                     Message::ToolCall(call) => {
                         assert_eq!(call.name, if step == 0 { SEARCH } else { "datasets" });
@@ -278,30 +287,33 @@ async fn native_and_compatible_discovery_keep_wire_prefix_through_reloaded_histo
                 recorded.push(requests.recv().await.unwrap());
             }
             for request in &recorded {
-                serde_json::from_value::<async_openai::types::responses::CreateResponse>(
-                    request.clone(),
-                )
-                .unwrap();
+                assert!(request["model"].is_string());
+                assert!(request["instructions"].is_string());
+                assert!(request["input"].is_array());
+                assert!(request["tools"].is_array());
             }
             for next in &recorded[1..] {
+                assert!(next["prompt_cache_key"].is_string());
+                assert_eq!(recorded[0]["prompt_cache_key"], next["prompt_cache_key"]);
                 assert_eq!(recorded[0]["tools"], next["tools"]);
                 assert_eq!(recorded[0]["instructions"], next["instructions"]);
             }
             let prefix = recorded[1]["input"].as_array().unwrap();
+            assert_eq!(prefix[0]["encrypted_content"], "opaque");
             assert_eq!(
                 prefix,
                 &recorded[2]["input"].as_array().unwrap()[..prefix.len()]
             );
             if mode == ToolDiscovery::Native {
                 assert_eq!(recorded[0]["tools"][0]["type"], "tool_search");
-                assert_eq!(recorded[1]["input"][1]["tools"][0]["name"], NAMESPACE);
+                assert_eq!(recorded[1]["input"][2]["tools"][0]["name"], NAMESPACE);
                 assert_eq!(
-                    recorded[1]["input"][1]["tools"][0]["tools"][0]["defer_loading"],
+                    recorded[1]["input"][2]["tools"][0]["tools"][0]["defer_loading"],
                     true
                 );
-                assert_eq!(recorded[2]["input"][2]["namespace"], NAMESPACE);
+                assert_eq!(recorded[2]["input"][3]["namespace"], NAMESPACE);
             } else {
-                assert_eq!(recorded[2]["input"][2]["name"], CALL);
+                assert_eq!(recorded[2]["input"][3]["name"], CALL);
             }
             server.abort();
         }
