@@ -76,7 +76,27 @@ pub enum McpServerConfig {
         url: String,
         #[serde(default)]
         headers: HashMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth: Option<McpOAuth>,
     },
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct McpOAuth {
+    #[serde(default)]
+    pub client_id: String,
+    pub hosted_base_url: Option<String>,
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    pub client_secret_env: Option<String>,
+    #[serde(default = "oauth_port")]
+    pub redirect_port: u16,
+}
+
+fn oauth_port() -> u16 {
+    8765
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -519,14 +539,36 @@ impl CompanionConfig {
 }
 
 impl Config {
+    pub(crate) fn resolve_mcp_web_base(&mut self) -> anyhow::Result<()> {
+        resolve_mcp_web_base(&mut self.mcp, &self.web)
+    }
+
     pub fn load() -> anyhow::Result<Self> {
         let path = data_dir()?.join("config.toml");
         let content = fs::read_to_string(&path)
             .with_context(|| format!("Cannot read config at {}", path.display()))?;
-        let config = toml::from_str(&content)?;
+        let mut config: Self = toml::from_str(&content)?;
+        config.resolve_mcp_web_base()?;
 
         Ok(config)
     }
+}
+
+pub(crate) fn resolve_mcp_web_base(
+    servers: &mut HashMap<String, McpServerConfig>,
+    web: &WebConfig,
+) -> anyhow::Result<()> {
+    for McpServerConfig::Http { oauth, .. } in servers.values_mut() {
+        let Some(oauth) = oauth else { continue };
+        if oauth.hosted_base_url.as_deref() != Some("web") {
+            continue;
+        }
+        let settings = crate::web::Settings::from_config(web)?
+            .filter(|settings| settings.secure())
+            .context("hosted_base_url = 'web' requires web.enabled and an HTTPS web.base_url")?;
+        oauth.hosted_base_url = Some(settings.url("oauth/mcp")?);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]

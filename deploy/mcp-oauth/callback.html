@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Return to Kodrik</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root { color-scheme: light dark; background: #eff1f5; color: #4c4f69; font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 34rem; margin: 12vh auto; padding: 0 1rem; }
+    h1 { font-size: 1.6rem; letter-spacing: -.025em; }
+    label { font-weight: 600; }
+    textarea, button { font: inherit; border-radius: .375rem; }
+    textarea { display: block; width: 100%; box-sizing: border-box; margin: .5rem 0 1rem; padding: .75rem; font: .9rem/1.5 monospace; overflow-wrap: anywhere; }
+    button { background: #1e66f5; color: white; border: 0; padding: .6rem 1rem; cursor: pointer; }
+    button:focus-visible { outline: 3px solid currentColor; outline-offset: -5px; }
+    @media (prefers-color-scheme: dark) {
+      :root { background: #1e1e2e; color: #cdd6f4; }
+      button { background: #89b4fa; color: #1e1e2e; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Return to Kodrik</h1>
+    <p id="status" role="status">Checking the authorization response…</p>
+    <noscript>JavaScript is required. Close this tab, enable JavaScript and start again in Kodrik.</noscript>
+    <section id="manual" hidden>
+      <p>Paste this URL only into the Kodrik terminal that started sign-in. Do not share it.</p>
+      <label for="callback">Callback URL</label>
+      <textarea id="callback" rows="4" readonly autocomplete="off" spellcheck="false" dir="ltr"></textarea>
+      <button id="copy" type="button">Copy URL</button>
+      <p id="feedback" role="status"></p>
+    </section>
+  </main>
+  <script>
+    'use strict';
+    (() => {
+      const hosted = location.origin + location.pathname;
+      const status = document.getElementById('status');
+      const manual = document.getElementById('manual');
+      const field = document.getElementById('callback');
+      const feedback = document.getElementById('feedback');
+      const retry = ' Close this tab and start again in Kodrik.';
+      const query = location.search.slice(1);
+      const fragment = location.hash;
+      try {
+        history.replaceState(null, '', location.pathname);
+      } catch {
+        status.textContent = 'Could not clear the address bar.' + retry;
+        return;
+      }
+
+      const invalid = () => {
+        status.textContent = 'Missing or invalid authorization response.' + retry;
+      };
+      if (location.protocol !== 'https:' || !location.pathname.endsWith('/callback') ||
+          location.href !== hosted || fragment || !query) return invalid();
+
+      // Decode strictly: URLSearchParams silently replaces invalid UTF-8.
+      const params = new Map();
+      const decode = value => decodeURIComponent(value.replace(/\+/g, ' '));
+      try {
+        for (const pair of query.split('&')) {
+          const split = pair.indexOf('=');
+          if (split < 1) return invalid();
+          const key = decode(pair.slice(0, split));
+          if (params.has(key)) return invalid();
+          params.set(key, decode(pair.slice(split + 1)));
+        }
+      } catch {
+        return invalid();
+      }
+
+      // The final base64url character of 32 bytes has two zero padding bits.
+      const state = params.get('state');
+      const match = /^([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])(?:\.([1-9][0-9]{3,4}))?$/.exec(state);
+      if (!match || params.has('code') === params.has('error')) return invalid();
+      const port = match[2];
+      if (port && (Number(port) < 1024 || Number(port) > 65535)) return invalid();
+
+      const key = params.has('error') ? 'error' : 'code';
+      const value = params.get(key);
+      if (!value.trim() || /[\x00-\x1f\x7f]/.test(value)) return invalid();
+      const result = new URLSearchParams([[key, value], ['state', state]]);
+      field.value = `${hosted}?${result}`;
+      manual.hidden = false;
+      const message = key === 'error' ? 'The provider returned an authorization error. ' : '';
+      status.textContent = message + (port
+        ? 'Sending the response to Kodrik. If your terminal is still waiting, copy the URL below.'
+        : 'Copy the URL below to finish in Kodrik.');
+
+      document.getElementById('copy').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(field.value);
+          feedback.textContent = 'Copied. Paste into your Kodrik terminal.';
+        } catch {
+          field.focus();
+          field.select();
+          feedback.textContent = 'Automatic copying failed. Copy the selected URL manually.';
+        }
+      });
+      window.addEventListener('pagehide', () => {
+        field.value = '';
+        manual.hidden = true;
+        status.textContent = 'This response is no longer available.' + retry;
+      });
+
+      if (port) {
+        try {
+          location.replace(`http://127.0.0.1:${port}/callback?${result}`);
+        } catch {
+          status.textContent = message + 'Could not open the local callback. Copy the URL below.';
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

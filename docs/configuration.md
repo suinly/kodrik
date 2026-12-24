@@ -274,6 +274,60 @@ names and literal string values. Add another `[mcp.<name>]` table for each serve
 Restart Kodrik after changes. Environment-variable interpolation is not supported.
 Keep tokens in the local configuration, outside the repository.
 
+### OAuth for HTTP MCP
+
+Add an `oauth` table to enable authorization code login with S256 PKCE.
+Use HTTPS except for loopback testing. Do not combine OAuth with `Authorization`
+or `Host` headers.
+
+```toml
+[mcp.docs]
+type = "http"
+url = "https://docs.example.org/mcp"
+
+[mcp.docs.oauth]
+# client_id = "registered-client-id"
+# hosted_base_url = "web" # optional, public clients only
+# scopes = ["read"] # fallback when the server does not advertise scopes
+redirect_port = 8765
+# issuer = "https://auth.example.org" # select an advertised issuer
+# client_secret_env = "DOCS_CLIENT_SECRET" # confidential clients only
+```
+
+An explicit `client_id` takes precedence. By default, register the loopback URI
+`http://127.0.0.1:8765/callback` (adjust the port as needed). For a public client,
+`hosted_base_url = "web"` requires `[web]` with `enabled = true` and an HTTPS
+`base_url` in the same file. Kodrik preserves the path prefix and appends
+`/oauth/mcp`: `https://example.org/app/` becomes `https://example.org/app/oauth/mcp`.
+Alternatively, set `hosted_base_url` to a trusted HTTPS base without credentials,
+query or fragment. Kodrik appends `/callback` to the resulting base.
+Deploy the routes first (see `deploy/mcp-oauth/README.md`). The browser forwards
+the code to the local listener; the CLI exchanges it for tokens.
+
+Without a client ID, Kodrik uses `<hosted_base_url>/client.json` if the server
+supports client metadata documents and the base is configured. Otherwise it
+uses dynamic registration if available. If neither applies, set `client_id`.
+
+Run `kodrik mcp login docs` on the machine running Kodrik. Open the printed
+link in a browser on that machine within five minutes, then restart Kodrik.
+For a browser on another machine, use `kodrik mcp login docs --manual` and paste
+the full redirect URL into the hidden prompt. Never share that URL.
+For confidential clients set both `issuer` and `client_secret_env`; the token
+endpoint must share the issuer's origin. Provide the environment variable at
+login and during refresh. Never put the secret in the config or MCP headers.
+Only use trusted configurations: shell tools can access the process environment.
+
+Kodrik sends bearer tokens and refreshes them before expiry when the server
+supplies both an expiry and a refresh token. It does not replay a failed tool
+call. For 401 or 403 `insufficient_scope`, log in again. Kodrik prefers scopes
+from the saved Bearer challenge, then protected resource metadata, then the
+configured fallback. Tokens are
+stored unencrypted in private files under `mcp-oauth` in the data directory.
+`kodrik mcp logout docs` forgets the current configuration's tokens locally;
+it does not revoke them at the issuer. Log out before changing or removing the
+configuration. An OAuth client
+for a third-party API alone does not turn it into an MCP server.
+
 Kodrik initializes each configured server and discovers all pages of tools at
 startup. A connection or discovery failure stops startup with the server name;
 initialization and discovery share a 30-second deadline per server. Tool calls

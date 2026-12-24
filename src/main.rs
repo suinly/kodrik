@@ -59,6 +59,8 @@ enum Commands {
     Runs(commands::runs::Args),
     /// Manually manage access invitations as the local service owner
     Invites(commands::invites::Args),
+    /// Log in to or forget credentials for an HTTP MCP server
+    Mcp(commands::mcp::Args),
     /// CLI mode
     Ask { prompt: String },
     /// Run gateway mode
@@ -118,6 +120,9 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
     if cli.command.is_some() {
         env_logger::init();
     }
+    if let Some(Commands::Mcp(args)) = cli.command {
+        return commands::mcp::run(args).await.map(|_| false);
+    }
     if let Some(Commands::Invites(args)) = cli.command {
         return commands::invites::run(args).map(|_| false);
     }
@@ -159,6 +164,7 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
         Some(Commands::Connect { .. }) => unreachable!("Pairing handled before provider config"),
         Some(Commands::RemoteSupervisorWorker) => unreachable!("Worker handled before config"),
         Some(Commands::Runs(args)) => commands::runs::run(&config, args).await?,
+        Some(Commands::Mcp(_)) => unreachable!("MCP handled before provider config"),
         Some(Commands::Invites(_)) => unreachable!("Invitations handled before provider config"),
         None => commands::tui::run(&config, cli.tui_slot).await?,
         Some(Commands::Ask { prompt }) => commands::ask::run(&config, prompt).await?,

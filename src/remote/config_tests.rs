@@ -3,6 +3,23 @@ use super::config::{RemoteConfig, RemoteDocument};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
+fn remote_mcp_web_base_uses_same_file_not_remote_server() {
+    let source = "[remote]\nserver='https://remote.test/'\n[remote.mcp.docs]\ntype='http'\nurl='https://docs.test/mcp'\n[remote.mcp.docs.oauth]\nhosted_base_url='web'";
+    let path = std::path::Path::new("config.toml");
+    assert!(RemoteConfig::from_toml(path, source).is_err());
+    let config = RemoteConfig::from_toml(
+        path,
+        &format!("{source}\n[web]\nenabled=true\nbase_url='https://site.test'"),
+    )
+    .unwrap();
+    let crate::config::McpServerConfig::Http { oauth, .. } = &config.mcp["docs"];
+    assert_eq!(
+        oauth.as_ref().unwrap().hosted_base_url.as_deref(),
+        Some("https://site.test/oauth/mcp")
+    );
+}
+
+#[test]
 fn remote_config_needs_no_provider_defaults_to_shell_and_preserves_prefix() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

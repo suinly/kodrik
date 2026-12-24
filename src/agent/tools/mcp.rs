@@ -34,18 +34,23 @@ struct McpTool {
 pub(crate) async fn connect(
     servers: &HashMap<String, McpServerConfig>,
 ) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-    connect_scoped(servers, &mut Vec::new()).await
+    connect_scoped(servers, &mut Vec::new(), None).await
 }
 
 pub(crate) async fn connect_scoped(
     servers: &HashMap<String, McpServerConfig>,
     connections: &mut Vec<rmcp::service::RunningServiceCancellationToken>,
+    remote: Option<&str>,
 ) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
     let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
     let mut names = HashSet::new();
     for (server, config) in servers {
         let connected = tokio::time::timeout(CONNECT_TIMEOUT, async {
-            let McpServerConfig::Http { url, headers } = config;
+            let McpServerConfig::Http {
+                url,
+                headers,
+                oauth,
+            } = config;
             let url = reqwest::Url::parse(url).context("Invalid MCP URL")?;
             ensure!(
                 matches!(url.scheme(), "http" | "https")
@@ -55,6 +60,9 @@ pub(crate) async fn connect_scoped(
                     && url.fragment().is_none(),
                 "MCP URL must use HTTP(S) without embedded credentials or fragment"
             );
+            if let Some(oauth) = oauth {
+                crate::commands::mcp::validate(oauth, &url, headers)?;
+            }
             let mut parsed_headers = HashMap::new();
             for (name, value) in headers {
                 let name =
@@ -72,7 +80,7 @@ pub(crate) async fn connect_scoped(
                 .retry(reqwest::retry::never())
                 .build()?;
             let transport = StreamableHttpClientTransport::with_client(
-                http,
+                crate::commands::mcp::Client::new(http, server, &url, oauth.as_ref(), remote)?,
                 StreamableHttpClientTransportConfig::with_uri(url.as_str())
                     .custom_headers(parsed_headers)
                     // shortcut: expired sessions need a restart; reconnect before a later call if needed.

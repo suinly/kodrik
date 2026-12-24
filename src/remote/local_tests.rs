@@ -499,6 +499,7 @@ async fn optional_mcp_failure_is_visible_without_credentials() {
     cfg.mcp.insert(
         "notes".into(),
         crate::config::McpServerConfig::Http {
+            oauth: None,
             url: "http://127.0.0.1:1/secret-url".into(),
             headers: HashMap::from([("Authorization".into(), "secret-header".into())]),
         },

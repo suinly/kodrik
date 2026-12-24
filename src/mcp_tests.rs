@@ -269,6 +269,7 @@ async fn mcp_http_call_waits_for_approval_before_contacting_server() {
         let definitions = crate::agent::tools::mcp::connect(&std::collections::HashMap::from([(
             "rustrak".into(),
             crate::config::McpServerConfig::Http {
+                oauth: None,
                 url,
                 headers: Default::default(),
             },
@@ -369,6 +370,7 @@ async fn mcp_http_sse_preserves_tool_errors_and_never_replays() {
     let servers = std::collections::HashMap::from([(
         "rustrak".into(),
         crate::config::McpServerConfig::Http {
+            oauth: None,
             url,
             headers: Default::default(),
         },
@@ -413,6 +415,7 @@ async fn mcp_http_rejects_unsafe_config_and_duplicate_or_invalid_tool_names() {
         ),
     ] {
         let config = crate::config::McpServerConfig::Http {
+            oauth: None,
             url: url.into(),
             headers,
         };
@@ -438,6 +441,7 @@ async fn mcp_http_rejects_unsafe_config_and_duplicate_or_invalid_tool_names() {
         let servers = std::collections::HashMap::from([(
             "rustrak".into(),
             crate::config::McpServerConfig::Http {
+                oauth: None,
                 url,
                 headers: Default::default(),
             },
@@ -461,6 +465,7 @@ async fn mcp_http_call_timeout_does_not_repeat_the_request() {
     let servers = std::collections::HashMap::from([(
         "rustrak".into(),
         crate::config::McpServerConfig::Http {
+            oauth: None,
             url,
             headers: Default::default(),
         },
@@ -488,6 +493,7 @@ async fn mcp_http_expired_session_does_not_reinitialize_or_repeat_a_call() {
     let servers = std::collections::HashMap::from([(
         "rustrak".into(),
         crate::config::McpServerConfig::Http {
+            oauth: None,
             url,
             headers: Default::default(),
         },
@@ -547,6 +553,7 @@ async fn mcp_http_startup_errors_hide_headers_and_redirects_are_not_followed() {
         let servers = std::collections::HashMap::from([(
             "rustrak".into(),
             crate::config::McpServerConfig::Http {
+                oauth: None,
                 url,
                 headers: std::collections::HashMap::from([(
                     "Authorization".into(),
@@ -590,6 +597,7 @@ async fn mcp_http_startup_has_a_deadline() {
     let servers = std::collections::HashMap::from([(
         "rustrak".into(),
         crate::config::McpServerConfig::Http {
+            oauth: None,
             url,
             headers: Default::default(),
         },
@@ -601,4 +609,22 @@ async fn mcp_http_startup_has_a_deadline() {
     let error = connection.await.unwrap().err().unwrap().to_string();
     assert!(error.contains("timed out after 30 seconds"), "{error}");
     task.abort();
+}
+
+#[test]
+fn mcp_oauth_config_is_opt_in_and_redacted() {
+    let config: crate::config::McpServerConfig = toml::from_str(
+        r#"
+        type = "http"
+        url = "https://example.test/mcp"
+        [oauth]
+        client_id = "test-client"
+        scopes = ["read"]
+    "#,
+    )
+    .unwrap();
+    assert!(!format!("{config:?}").contains("test-client"));
+    let old: crate::config::McpServerConfig =
+        toml::from_str("type='http'\nurl='https://example.test/mcp'").unwrap();
+    assert!(!toml::to_string(&old).unwrap().contains("oauth"));
 }

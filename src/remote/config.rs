@@ -203,6 +203,14 @@ impl RemoteConfig {
             .with_extension(format!("grant-{:x}", Sha256::digest(scope))))
     }
 
+    pub(crate) fn oauth_profile(&self) -> anyhow::Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.server,
+            self.load_credential()?.device_id
+        ))
+    }
+
     fn manifest_fingerprint(
         &self,
         manifest: &super::protocol::EnvironmentManifest,
@@ -213,16 +221,23 @@ impl RemoteConfig {
             .mcp
             .iter()
             .map(|(name, config)| {
-                let McpServerConfig::Http { url, headers } = config;
-                (
-                    name,
-                    (
-                        url,
-                        headers.iter().collect::<std::collections::BTreeMap<_, _>>(),
-                    ),
-                )
+                let McpServerConfig::Http {
+                    url,
+                    headers,
+                    oauth,
+                } = config;
+                let mut entry = serde_json::to_value((
+                    url,
+                    headers.iter().collect::<std::collections::BTreeMap<_, _>>(),
+                ))?;
+                if let Some(oauth) = oauth {
+                    let login =
+                        crate::commands::mcp::login_id(name, url, oauth, &self.oauth_profile()?)?;
+                    entry = serde_json::json!([entry, oauth, login]);
+                }
+                Ok((name, entry))
             })
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         // Only this hash is persisted; HTTP headers and tool schemas never enter the grant file.
         Ok(format!(
             "{:x}",
@@ -406,12 +421,17 @@ impl RemoteDocument {
         #[derive(serde::Deserialize)]
         struct Section {
             remote: Option<RemoteSettings>,
+            #[serde(default)]
+            web: crate::config::WebConfig,
         }
         let section: Section = toml::from_str(&self.document.to_string())
             .map_err(|_| anyhow::anyhow!("Invalid remote configuration"))?;
         section
             .remote
-            .map(|settings| RemoteConfig::from_settings(&self.path, settings))
+            .map(|mut settings| {
+                crate::config::resolve_mcp_web_base(&mut settings.mcp, &section.web)?;
+                RemoteConfig::from_settings(&self.path, settings)
+            })
             .transpose()
     }
 

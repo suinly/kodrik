@@ -218,9 +218,16 @@ impl LocalEnvironment {
             tools.insert("exec_job".into(), Arc::new(ExecJobTool));
         }
         for (name, server) in &config.mcp {
+            let profile = match server {
+                crate::config::McpServerConfig::Http { oauth: Some(_), .. } => {
+                    Some(config.oauth_profile()?)
+                }
+                _ => None,
+            };
             match crate::agent::tools::mcp::connect_scoped(
                 &HashMap::from([(name.clone(), server.clone())]),
                 &mut connections,
+                profile.as_deref(),
             )
             .await
             {
@@ -701,13 +708,14 @@ impl LocalEnvironment {
         }
         still_active(cancel)?;
         let protected = [
+            crate::config::data_dir()?.join("mcp-oauth"),
             self.config.directory_grant_store()?,
             std::path::absolute(&self.config.credential_file)?,
             std::path::absolute(self.config.credential_file.with_extension("grant"))?,
         ]
         .map(|path| canonical_existing_prefix(&path));
-        let [store, credential, grant] = protected;
-        let protected = [store?, credential?, grant?];
+        let [oauth, store, credential, grant] = protected;
+        let protected = [store?, credential?, grant?, oauth?];
         let legacy = &protected[2];
         let scoped_grant_prefix = format!(
             "{}-",
@@ -1045,6 +1053,13 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
         .iter()
         .find(|root| path.starts_with(root))
         .context("Path outside selected roots")?;
+    ensure!(
+        !path.components().any(|c| c
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("mcp-oauth")),
+        "Cannot read MCP OAuth credentials"
+    );
     let relative = path.strip_prefix(root)?;
     ensure!(
         relative
@@ -1208,6 +1223,7 @@ mod tests {
         cfg.mcp.insert(
             "fixture".into(),
             crate::config::McpServerConfig::Http {
+                oauth: None,
                 url,
                 headers: HashMap::new(),
             },
@@ -1238,6 +1254,13 @@ pub(crate) fn read_scoped(roots: &[PathBuf], path: &Path, limit: usize) -> anyho
         .iter()
         .find(|root| path.starts_with(root))
         .context("Path outside selected roots")?;
+    ensure!(
+        !path.components().any(|c| c
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("mcp-oauth")),
+        "Cannot read MCP OAuth credentials"
+    );
     let relative = path.strip_prefix(root)?;
     ensure!(
         relative

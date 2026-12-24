@@ -94,9 +94,10 @@ pub fn load_local(gateway: bool) -> anyhow::Result<Config> {
         let source = fs::read_to_string(&path)
             .with_context(|| format!("Cannot read config at {}", path.display()))?;
         // Parser diagnostics may include configuration values such as API keys.
-        let config: Config = toml::from_str(&source)
+        let mut config: Config = toml::from_str(&source)
             .map_err(|_| anyhow::anyhow!("Invalid TOML configuration in {}", path.display()))?;
         if !is_remote_only(&source)? {
+            config.resolve_mcp_web_base()?;
             return Ok(config);
         }
         Some(source)
@@ -165,7 +166,8 @@ pub fn load_local(gateway: bool) -> anyhow::Result<Config> {
     if let Some(original) = &original {
         contents = format!("{original}\n\n{contents}");
     }
-    let config: Config = toml::from_str(&contents)?;
+    let mut config: Config = toml::from_str(&contents)?;
+    config.resolve_mcp_web_base()?;
     config.model_profiles()?;
     save_config(&path, original.as_deref(), &contents)
         .with_context(|| format!("Cannot save {}", path.display()))?;

@@ -284,6 +284,7 @@ async fn local_worker() {
     config.mcp.insert(
         "laptop".into(),
         crate::config::McpServerConfig::Http {
+            oauth: None,
             url: mcp_url,
             headers: Default::default(),
         },

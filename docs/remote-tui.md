@@ -286,6 +286,17 @@ url = "http://127.0.0.1:9000/mcp"
 Authorization = "Bearer REPLACE_WITH_LOCAL_TOKEN"
 ```
 
+For [OAuth](configuration.md#oauth-for-http-mcp), replace the Authorization
+header with `[remote.mcp.local_docs.oauth]` and any required client settings.
+`hosted_base_url = "web"` uses the enabled HTTPS `[web].base_url` in the same
+local file, not `[remote].server`. If there is no local `[web]`, specify the
+public OAuth base URL directly or omit it for loopback.
+After pairing, run `kodrik mcp login local_docs --remote` on the laptop, adding
+`--remote-config PATH` if using a custom file. Restart the remote TUI and
+attach again. Tokens are separate for each paired device and server. Login
+again requires fresh permission; token refresh does not. Use
+`kodrik mcp logout local_docs --remote` to remove the local credentials.
+
 In `/skills`, move with `j`/`k` or the arrows, press `/` to search, and use Space
 to toggle one skill or `a` to toggle all currently available skills (up to 64).
 From the list, Enter saves and Esc clears the filter or closes the picker.

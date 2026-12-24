@@ -2,6 +2,7 @@ pub mod ask;
 pub mod connect;
 pub mod gateway;
 pub mod invites;
+pub mod mcp;
 pub mod request_restart;
 pub mod setup;
 pub mod tui;

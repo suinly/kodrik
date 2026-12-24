@@ -31,7 +31,7 @@ static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) fn validate_source(source: &str) -> anyhow::Result<Config> {
     // Typed decoding also enforces the associative memory loopback constraint,
     // just as it does when loading configuration outside the web interface.
-    let config: Config = toml::from_str(source).map_err(|error: toml::de::Error| {
+    let mut config: Config = toml::from_str(source).map_err(|error: toml::de::Error| {
         let line = error.span().map(|span| {
             source.as_bytes()[..span.start.min(source.len())]
                 .iter()
@@ -48,6 +48,9 @@ pub(crate) fn validate_source(source: &str) -> anyhow::Result<Config> {
         .validate_owner()
         .map_err(|_| anyhow::anyhow!("Invalid owner configuration"))?;
     Settings::from_config(&config.web).map_err(|_| anyhow::anyhow!("Invalid web configuration"))?;
+    config
+        .resolve_mcp_web_base()
+        .map_err(|_| anyhow::anyhow!("Invalid MCP OAuth web base"))?;
     config
         .research
         .search_endpoint()
@@ -88,7 +91,11 @@ pub(crate) fn validate_source(source: &str) -> anyhow::Result<Config> {
         }
     }
     for (name, server) in &config.mcp {
-        let McpServerConfig::Http { url, headers } = server;
+        let McpServerConfig::Http {
+            url,
+            headers,
+            oauth,
+        } = server;
         anyhow::ensure!(
             !name.trim().is_empty()
                 && reqwest::Url::parse(url).is_ok_and(|url| matches!(
@@ -100,6 +107,9 @@ pub(crate) fn validate_source(source: &str) -> anyhow::Result<Config> {
                     && url.fragment().is_none()),
             "Invalid MCP configuration"
         );
+        if let Some(oauth) = oauth {
+            crate::commands::mcp::validate(oauth, &reqwest::Url::parse(url)?, headers)?;
+        }
         let mut names = std::collections::HashSet::new();
         for (name, value) in headers {
             anyhow::ensure!(
