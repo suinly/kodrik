@@ -1,5 +1,9 @@
 import unittest
+import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import bridge
 
@@ -34,13 +38,30 @@ class BridgeTests(unittest.TestCase):
 
     def test_channel_context_preserves_question(self):
         q = 'Как я пишу?'
-        prompt = bridge.channel_input(q)
+        prompt = bridge.channel_input(q, {'messages': [], 'previous_cursor': None})
         self.assertIn('LXMF', prompt)
         self.assertIn('Reticulum', prompt)
         self.assertIn('Markdown', prompt)
         self.assertIn('500', prompt)
         self.assertIn('URL', prompt)
         self.assertTrue(prompt.endswith(q))
+        self.assertEqual(bridge.channel_input(q, {'messages': [{}]}), q)
+        self.assertEqual(bridge.channel_input(q, {'messages': [], 'previous_cursor': 'older'}), q)
+
+    def test_new_switches_sessions_without_sending_a_model_request(self):
+        old, new = str(uuid.uuid4()), str(uuid.uuid4())
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'session'
+            state.write_text(old)
+            with patch.object(bridge, 'api', return_value={'id': new}) as api:
+                self.assertEqual(bridge.select_session(state, 'token', '/new'), new)
+                self.assertEqual(api.call_args.args[1], {'kind': 'new'})
+                self.assertEqual(bridge.select_session(state, 'token', 'Привет'), new)
+                self.assertEqual(api.call_count, 1)
+            with patch.object(bridge, 'api', side_effect=OSError):
+                with self.assertRaises(OSError):
+                    bridge.select_session(state, 'token', '/new')
+                self.assertEqual(state.read_text(), new)
 
     def test_plain_radio_text(self):
         self.assertEqual(bridge.radio_text('# Заголовок\n- **Привет** [сайт](https://site.test) ![фото](pic.png)'), 'Заголовок Привет сайт https://site.test')

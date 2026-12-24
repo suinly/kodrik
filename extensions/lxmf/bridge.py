@@ -37,7 +37,9 @@ def accept(msg, owner):
         return str(uuid.UUID(bytes=msg.hash[:16])), text
 
 
-def channel_input(text):
+def channel_input(text, before):
+    if before['messages'] or before.get('previous_cursor'):
+        return text
     return ('[Канал: LXMF через Reticulum, узкая полоса. Ответь обычным текстом '
             'на языке пользователя. Старайся уложиться в 500 знаков, но не теряй важные детали. '
             'Ссылки можно давать в виде обычных URL. Без Markdown, картинок, файлов, таблиц и кнопок. '
@@ -113,20 +115,30 @@ def failure_message(run):
     return 'Кодрик не завершил ответ. Проверь диалог на kodrik.ai.'
 
 
+def select_session(state, token, text):
+    if text == '/new' or not state.exists():
+        new = api(CHAT + str(uuid.uuid4()) + '/commands', {'kind': 'new'}, token)
+        session = str(uuid.UUID(new['id']))
+        pending = state.with_suffix('.tmp')
+        pending.write_text(session)
+        pending.replace(state)
+        return session
+    return str(uuid.UUID(state.read_text()))
+
+
 def chat(request_id, text, owner):
     device = json.loads(Path('device.json').read_text())
     token = device['token']
     state = Path('session-' + owner.hex() + '-' + str(uuid.UUID(device['device_id'])))
-    if not state.exists():
-        new = api(CHAT + str(uuid.uuid4()) + '/commands', {'kind': 'new'}, token)
-        state.write_text(str(uuid.UUID(new['id'])))
-    session = str(uuid.UUID(state.read_text()))
+    session = select_session(state, token, text)
+    if text == '/new':
+        return 'Новый диалог начат.'
     path = CHAT + session
     before = api(path, token=token)
     if before['run']['busy']:
         return 'Диалог занят. Попробуй позже.'
     previous = before['messages'][-1]['id'] if before['messages'] else None
-    text = channel_input(text)
+    text = channel_input(text, before)
     cmd = {'kind': 'send', 'request_id': request_id, 'text': text}
     result = api(path + '/commands', cmd, token)
     if result['request_id'] != request_id:
