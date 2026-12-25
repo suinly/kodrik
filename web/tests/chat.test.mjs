@@ -3278,6 +3278,12 @@ test('conversation list retry restores a direct link and refreshes an exhausted 
   const browser=await chromium.launch({headless:true});
   try {
     const page=await signedPage(browser);let failLists=true;
+    // Keep automatic refreshes failing until the retry button is actually clicked.
+    const retry=page.getByRole('button',{name:'Повторить загрузку',exact:true});
+    await page.exposeFunction('allowListRetry',()=>{failLists=false;});
+    await page.addInitScript(()=>document.addEventListener('click',event=>{
+      if(event.target.closest('button')?.textContent.trim()==='Повторить загрузку') window.allowListRetry();
+    },true));
     await page.addInitScript(id=>sessionStorage.setItem(`kodrik.draft.${id}`,JSON.stringify({text:'Черновик существующего диалога',files:[]})),id);
     await page.route('**/api/chat/sessions?*',async route=>{
       if(failLists) {await route.fulfill({status:503,json:{error:'Temporary failure'}});return;}
@@ -3289,8 +3295,7 @@ test('conversation list retry restores a direct link and refreshes an exhausted 
     await expect(page.getByRole('button',{name:'Повторить загрузку',exact:true})).toBeVisible();
     const input=page.getByRole('textbox',{name:'Сообщение',exact:true});
     await expect(input).toHaveText('');
-    failLists=false;
-    await page.getByRole('button',{name:'Повторить загрузку',exact:true}).click();
+    await retry.click();
     await expect(input).toHaveText('Черновик существующего диалога');
     await input.fill('Продолжение сохранённого черновика');
     assert.equal(await page.evaluate(id=>JSON.parse(sessionStorage.getItem(`kodrik.draft.${id}`)).text,id),'Продолжение сохранённого черновика');
@@ -3299,8 +3304,7 @@ test('conversation list retry restores a direct link and refreshes an exhausted 
     failLists=true;
     await page.getByRole('button',{name:'Сохранить название',exact:true}).click();
     await expect(page.getByRole('button',{name:'Повторить загрузку',exact:true})).toBeVisible();
-    failLists=false;
-    await page.getByRole('button',{name:'Повторить загрузку',exact:true}).click();
+    await retry.click();
     await expect(page.locator('.conversation-heading')).toContainText('Восстановлено после ошибки');
     await expect(page.getByRole('button',{name:'Повторить загрузку',exact:true})).toHaveCount(0);
   }finally{await browser.close();}
