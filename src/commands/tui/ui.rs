@@ -466,20 +466,30 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         area.width,
         area.height - history_height,
     );
+    let slash_menu = !suggestions.is_empty() && app.command_suggestion().is_some();
+    let mut constraints = [
+        Constraint::Length(command_height),
+        Constraint::Length(plan_height),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ];
+    if slash_menu {
+        constraints.swap(0, 1);
+    }
     let layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(vec![
-            Constraint::Length(command_height),
-            Constraint::Length(plan_height),
-            Constraint::Min(3),
-            Constraint::Length(1),
-        ])
+        .constraints(constraints)
         .split(footer);
+    let (command_slot, plan_slot) = if slash_menu {
+        (layout[1], layout[0])
+    } else {
+        (layout[0], layout[1])
+    };
     let plan_area = Rect::new(
-        layout[1].x,
-        layout[1].y.saturating_add(plan_top_gap),
-        layout[1].width,
-        layout[1].height.saturating_sub(1 + plan_top_gap),
+        plan_slot.x,
+        plan_slot.y.saturating_add(plan_top_gap),
+        plan_slot.width,
+        plan_slot.height.saturating_sub(1 + plan_top_gap),
     );
     app.view.plan_area = plan_area;
     if plan_area.height > 0 {
@@ -514,7 +524,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             ),
         );
     }
-    let layout = [layout[0], layout[2], layout[3]];
+    let layout = [command_slot, layout[2], layout[3]];
 
     let (input, input_color) = if app.navigation.selected.is_some() {
         (
@@ -1966,7 +1976,16 @@ mod tests {
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let buffer = terminal.backend().buffer();
             assert_eq!(buffer[(0, 0)].bg, Color::Reset);
-            assert!(screen_lines(&terminal).nth(19).unwrap().trim().is_empty());
+            let gap = if menu {
+                screen_lines(&terminal)
+                    .position(|row| row.contains("Commands"))
+                    .unwrap()
+                    - 1
+            } else {
+                19
+            };
+            assert!(screen_lines(&terminal).nth(gap).unwrap().trim().is_empty());
+            assert_eq!(buffer[(0, gap as u16)].bg, Color::Reset);
             let editor = &buffer.content[20 * 80..23 * 80];
             assert!(editor.iter().all(|cell| cell.bg == theme::surface()));
             assert_eq!(buffer[(79, 23)].bg, Color::Reset);
@@ -2911,8 +2930,17 @@ mod tests {
         assert!(command_y >= 2);
         assert!(text.contains("Commands  1/11"));
         assert!(!text.contains("/stop-job"));
-        assert_eq!(buffer[(1, command_y)].bg, theme::surface());
-        assert_eq!(buffer[(63, command_y)].bg, theme::surface());
+        let panel = buffer[(1, command_y + 1)].bg;
+        let selected = &buffer[(1, command_y)];
+        assert_ne!(panel, buffer[(1, command_y - 2)].bg);
+        assert_eq!(buffer[(63, command_y - 1)].bg, panel);
+        assert_ne!(selected.bg, panel);
+        assert_eq!(buffer[(63, command_y)].bg, selected.bg);
+        assert_eq!(buffer[(17, command_y)].fg, selected.fg);
+        let hint_y = screen_lines(&terminal)
+            .position(|row| row.contains("Tab — complete"))
+            .unwrap() as u16;
+        assert_eq!(hint_y + 1, terminal.get_cursor_position().unwrap().y - 1);
         assert_eq!(terminal.get_cursor_position().unwrap(), (4, 17).into());
         app.update(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Esc,

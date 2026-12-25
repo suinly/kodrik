@@ -60,7 +60,17 @@ pub fn suggestions(app: &App, area: Rect) -> Vec<Line<'static>> {
             title.push_str(usage);
         }
     }
-    let mut lines = vec![Line::styled(title, theme::muted())];
+    let panel = if files.is_some() {
+        Style::default()
+    } else {
+        theme::panel()
+    };
+    let heading = if files.is_some() {
+        panel.fg(theme::muted())
+    } else {
+        panel.bold()
+    };
+    let mut lines = vec![Line::styled(title, heading)];
     for index in start..start + limit {
         let active = index == selected;
         let mut spans = vec![Span::raw(if active { " ❯ " } else { "   " })];
@@ -86,15 +96,18 @@ pub fn suggestions(app: &App, area: Rect) -> Vec<Line<'static>> {
             }
             let width = if area.width < 54 { 12 } else { 14 };
             spans.push(Span::raw(format!("{command:<width$}")));
-            spans.push(Span::styled(description, theme::muted()));
+            spans.push(if active {
+                Span::raw(description)
+            } else {
+                Span::styled(description, theme::muted())
+            });
         }
-        let mut line = Line::from(spans);
-        if active {
-            let padding = usize::from(area.width).saturating_sub(line.width());
-            line.push_span(" ".repeat(padding));
-            line = line.style(theme::selected());
-        }
-        lines.push(line);
+        let style = match (active, files.is_some()) {
+            (true, false) => theme::command_selected(),
+            (true, true) => theme::selected(),
+            (false, _) => panel,
+        };
+        lines.push(Line::from(spans).style(style));
     }
     let hint = if area.width < 54 {
         if files.is_some() {
@@ -109,6 +122,10 @@ pub fn suggestions(app: &App, area: Rect) -> Vec<Line<'static>> {
     } else {
         format!(" ↑↓ · {hint} · Esc {}", lang.pick("close", "закрыть"))
     };
-    lines.push(Line::styled(hint, theme::muted()));
+    lines.push(Line::styled(hint, panel.fg(theme::muted())));
+    for line in lines.iter_mut().filter(|line| line.style.bg.is_some()) {
+        let padding = usize::from(area.width).saturating_sub(line.width());
+        line.push_span(" ".repeat(padding));
+    }
     lines
 }

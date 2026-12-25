@@ -60,6 +60,13 @@ pub fn selected() -> Style {
     panel().fg(accent()).bold()
 }
 
+pub fn command_selected() -> Style {
+    Style::default()
+        .bg(pair(0x89b4fa, 0x1856dc))
+        .fg(pair(0x11111b, 0xeff1f5))
+        .bold()
+}
+
 pub fn color(color: Color) -> Color {
     match color {
         Color::Reset | Color::White => text(),
