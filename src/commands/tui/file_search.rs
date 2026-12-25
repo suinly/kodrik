@@ -9,8 +9,6 @@ use std::{
 
 use tokio::task::JoinHandle;
 
-pub(super) const RESULT_LIMIT: usize = 6;
-
 #[derive(Default)]
 pub(super) struct FileSearch {
     root: Option<PathBuf>,
@@ -88,17 +86,46 @@ impl FileSearch {
     }
 
     pub fn matches(&self, query: &str) -> Option<Vec<&str>> {
-        let query = query.to_lowercase();
-        Some(
-            self.files
-                .as_ref()?
-                .iter()
-                .filter(|path| query.is_empty() || path.to_lowercase().contains(&query))
-                .take(RESULT_LIMIT)
-                .map(String::as_str)
-                .collect(),
-        )
+        let files = self.files.as_ref()?;
+        if query.is_empty() {
+            return Some(files.iter().map(String::as_str).collect());
+        }
+        let query = query.replace('\\', "/").to_lowercase();
+        let mut matches = files
+            .iter()
+            .filter_map(|path| Some((match_score(&path.to_lowercase(), &query)?, path.as_str())))
+            .collect::<Vec<_>>();
+        matches.sort_unstable();
+        Some(matches.into_iter().map(|(_, path)| path).collect())
     }
+}
+
+fn match_score(path: &str, query: &str) -> Option<(u8, usize)> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name == query {
+        return Some((0, 0));
+    }
+    if name.contains(query) {
+        return Some((1, 0));
+    }
+    if path.contains(query) {
+        return Some((2, 0));
+    }
+    let gaps = |text: &str| {
+        let mut chars = text.chars();
+        let mut skipped = 0;
+        for (index, ch) in query.chars().enumerate() {
+            let distance = chars.position(|candidate| candidate == ch)?;
+            if index > 0 {
+                skipped += distance;
+            }
+        }
+        Some(skipped)
+    };
+    // shortcut: score the first subsequence; look for the best window if repeated letters hurt ranking.
+    gaps(name)
+        .map(|gaps| (3, gaps))
+        .or_else(|| gaps(path).map(|gaps| (4, gaps)))
 }
 
 pub(super) fn token(input: &str, cursor: usize) -> Option<(Range<usize>, &str)> {
@@ -139,6 +166,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_search_ranks_exact_and_compact_matches_first() {
+        let search = FileSearch::from_files(
+            ["a/f___l___s.rs", "b/fls-help.rs", "c/f_ls.rs", "z/fls.rs"]
+                .map(str::to_owned)
+                .into(),
+        );
+        assert_eq!(
+            search.matches("FLS.RS").unwrap(),
+            ["z/fls.rs", "c/f_ls.rs", "b/fls-help.rs", "a/f___l___s.rs"]
+        );
+        assert!(search.matches("slf").unwrap().is_empty());
+    }
+
+    #[test]
+    fn file_search_keeps_all_results_and_ranks_exact_matches_first() {
+        let mut files = (0..6)
+            .map(|i| format!("{i}/file_search.rs"))
+            .collect::<Vec<_>>();
+        files.push("z/flsrch.rs".into());
+        let search = FileSearch::from_files(files);
+        let unfiltered = search.matches("").unwrap();
+        assert_eq!(unfiltered.len(), 7);
+        assert_eq!(unfiltered[6], "z/flsrch.rs");
+        let matches = search.matches("flsrch.rs").unwrap();
+        assert_eq!(matches.len(), 7);
+        assert_eq!(matches[0], "z/flsrch.rs");
+    }
+
+    #[test]
     fn file_search_indexes_only_visible_project_files_respecting_nested_gitignore() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -165,7 +221,7 @@ mod tests {
             ["keep.tmp", "Ответ с пробелами.rs"]
         );
         assert_eq!(
-            FileSearch::from_files(files).matches("SRC/ОТВ"),
+            FileSearch::from_files(files).matches(r"SRC\ОТВ"),
             Some(vec!["src/Ответ с пробелами.rs"])
         );
     }

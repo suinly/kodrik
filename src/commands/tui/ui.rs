@@ -1657,6 +1657,26 @@ mod tests {
     }
 
     #[test]
+    fn file_search_scrolls_to_matches_beyond_six_rows() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::default();
+        app.enable_file_search_from((0..8).map(|i| format!("src/file{i}.rs")).collect());
+        app.insert_input("See @file");
+        for _ in 0..6 {
+            app.update(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let screen = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        assert!(screen.contains("Files  7/8"), "{screen}");
+        assert!(screen.contains("❯ src/file6.rs"), "{screen}");
+        assert_eq!(screen.matches("src/file").count(), 6);
+        app.update(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(app.input.trim_end(), "See src/file6.rs");
+    }
+
+    #[test]
     fn update_notice_expires_in_local_and_remote_tui() {
         for connection in [None, Some("connected")] {
             let mut app = App {
