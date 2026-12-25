@@ -23,7 +23,7 @@ fn format_session_cost((usd, partial): (f64, bool)) -> String {
     format!("{bound}${usd:.2}")
 }
 
-pub fn render(app: &App, frame: &mut Frame, area: Rect, scroll_hint: Option<&str>) {
+pub fn render(app: &App, frame: &mut Frame, area: Rect, esc_hint: Option<&str>) {
     if area.is_empty() {
         return;
     }
@@ -76,8 +76,8 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, scroll_hint: Option<&str
     if let Some(text) = &notice {
         remaining = remaining.saturating_sub(Span::raw(text).width() + 3);
     }
-    let scroll_hint = scroll_hint.filter(|text| Span::raw(*text).width() <= remaining);
-    if let Some(text) = scroll_hint {
+    let esc_hint = esc_hint.filter(|text| Span::raw(*text).width() <= remaining);
+    if let Some(text) = esc_hint {
         remaining = remaining.saturating_sub(Span::raw(text).width() + 3);
     }
     for (text, color, on_left) in [
@@ -141,7 +141,7 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, scroll_hint: Option<&str
         }
         right.push_span(Span::styled(text, theme::accent()));
     }
-    if let Some(text) = scroll_hint {
+    if let Some(text) = esc_hint {
         if right.width() > 0 {
             right.push_span(" · ");
         }

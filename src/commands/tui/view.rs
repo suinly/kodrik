@@ -1365,6 +1365,29 @@ mod tests {
     }
 
     #[test]
+    fn working_row_has_one_background_line_before_the_editor() {
+        use super::super::app::Status;
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            status: Status::Working,
+            task_started_at: Some(chrono::Utc::now()),
+            ..Default::default()
+        };
+        app.push_user_message("question".into());
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let (_, working) = find(&terminal, "Working");
+        let (_, input) = find(&terminal, "What shall we work on?");
+        let buffer = terminal.backend().buffer();
+        assert_eq!(input, working + 3);
+        for x in 0..100 {
+            assert_eq!(buffer[(x, working + 1)].symbol(), " ");
+            assert_eq!(buffer[(x, working + 1)].bg, Color::Reset);
+            assert_eq!(buffer[(x, working + 2)].bg, theme::surface());
+        }
+    }
+
+    #[test]
     fn work_rows_omit_zero_calls() {
         use super::super::app::Status;
         let start = chrono::Utc::now();

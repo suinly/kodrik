@@ -298,20 +298,52 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else {
         super::composer::suggestions(app, area)
     };
-    let idle = matches!(app.status, Status::Ready | Status::Done)
-        && !has_picker
-        && !question_visible
-        && app.navigation.selected.is_none()
-        && app.navigation.editing.is_none()
-        && app.background_jobs == 0
-        && app.async_questions.is_empty()
-        && app.input_images.is_empty()
-        && !app.can_show_recall_hint()
-        && app.stats_report.is_none()
-        && !app.near_compaction();
+    // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
+    let mut messages = app.display_messages();
+    app.view
+        .tool_started
+        .retain(|id, _| app.pending_tools.contains_key(id));
+    for (id, index) in &app.pending_tools {
+        let start = app
+            .view
+            .tool_started
+            .entry(id.clone())
+            .or_insert_with(std::time::Instant::now);
+        let seconds = start.elapsed().as_secs();
+        if seconds > 0
+            && let Some(message) = messages.get_mut(*index)
+        {
+            let end = message.content.find('\n').unwrap_or(message.content.len());
+            message
+                .content
+                .insert_str(end, &format!(" · {seconds}{}", language.pick("s", "с")));
+        }
+    }
+    let mut tool_rows = app.compact_tools(&mut messages);
+    let history_messages = messages.len();
+    messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
+        role: AppMessageRole::PendingUser,
+        content: text.clone(),
+    }));
+    let live_work = app.fold_work(&mut messages, &mut tool_rows);
+    let needs_status = has_picker
+        || question_visible
+        || app.navigation.selected.is_some()
+        || app.navigation.editing.is_some()
+        || app.background_jobs > 0
+        || !app.async_questions.is_empty()
+        || !app.input_images.is_empty()
+        || app.can_show_recall_hint()
+        || app.stats_report.is_some()
+        || app.near_compaction();
+    let idle = matches!(app.status, Status::Ready | Status::Done) && !needs_status;
+    let status_in_history = live_work
+        && !app.compacting
+        && !needs_status
+        && (app.scroll > 0 || app.input.trim().is_empty());
     let command_height = if !suggestions.is_empty() {
         suggestions.len() as u16
-    } else if idle {
+    } else if idle || status_in_history {
         0
     } else {
         1 + u16::from(area.height > input_lines + 5)
@@ -358,34 +390,6 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         u16::from(!has_picker && !question_visible)
     };
     let history_height = area.height.saturating_sub(footer_height + plan_height);
-    // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
-    let mut messages = app.display_messages();
-    app.view
-        .tool_started
-        .retain(|id, _| app.pending_tools.contains_key(id));
-    for (id, index) in &app.pending_tools {
-        let start = app
-            .view
-            .tool_started
-            .entry(id.clone())
-            .or_insert_with(std::time::Instant::now);
-        let seconds = start.elapsed().as_secs();
-        if seconds > 0
-            && let Some(message) = messages.get_mut(*index)
-        {
-            let end = message.content.find('\n').unwrap_or(message.content.len());
-            message
-                .content
-                .insert_str(end, &format!(" · {seconds}{}", language.pick("s", "с")));
-        }
-    }
-    let mut tool_rows = app.compact_tools(&mut messages);
-    let history_messages = messages.len();
-    messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
-        role: AppMessageRole::PendingUser,
-        content: text.clone(),
-    }));
-    let live_work = app.fold_work(&mut messages, &mut tool_rows);
     for (&index, tool) in &mut tool_rows {
         tool.leading_gap = (tool.work.is_some() || tool.summary.is_some())
             && index > 0
@@ -592,16 +596,15 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             ));
         }
     }
-    if app.scroll == 0 && app.stats_report.is_none() {
+    if app.scroll == 0
+        && app.stats_report.is_none()
+        && app.navigation.editing.is_none()
+        && (!app.input.trim().is_empty() || !app.input_images.is_empty())
+    {
         if !working_state.is_empty() {
             working_state.push_str(" · ");
         }
-        working_state.push_str(language.pick("Esc to stop", "Esc для остановки"));
-        if app.navigation.editing.is_none()
-            && (!app.input.trim().is_empty() || !app.input_images.is_empty())
-        {
-            working_state.push_str(language.pick(" · Tab to queue", " · Tab в очередь"));
-        }
+        working_state.push_str(language.pick("Tab to queue", "Tab в очередь"));
     }
 
     let mut icon_color = Color::Gray;
@@ -681,14 +684,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 Status::Ready | Status::Done => ("", "", String::new()),
                 Status::Recovering => (
                     FRAMES[app.animation_frame % FRAMES.len()],
-                    if app.scroll > 0 {
-                        language.pick("Recovering session", "Восстанавливаю сеанс")
-                    } else {
-                        language.pick(
-                            "Recovering session · Esc to stop",
-                            "Восстанавливаю сеанс · Esc для остановки",
-                        )
-                    },
+                    language.pick("Recovering session", "Восстанавливаю сеанс"),
                     String::new(),
                 ),
                 Status::Stopping => (
@@ -764,13 +760,24 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             app.background_jobs
         )
     };
-    let scroll_hint = (app.scroll > 0
-        && suggestions.is_empty()
+    let esc_hint = if suggestions.is_empty()
         && !has_picker
         && !question_visible
         && app.navigation.selected.is_none()
-        && app.navigation.editing.is_none())
-    .then(|| language.pick("Esc to latest", "Esc в конец"));
+        && app.navigation.editing.is_none()
+    {
+        if app.scroll > 0 {
+            Some(language.pick("Esc to latest", "Esc в конец"))
+        } else if app.stats_report.is_none()
+            && matches!(app.status, Status::Working | Status::Recovering)
+        {
+            Some(language.pick("Esc to stop", "Esc для остановки"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     if !suggestions.is_empty() {
         frame.render_widget(Paragraph::new(suggestions), layout[0]);
     } else if command_height > 0 {
@@ -998,7 +1005,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         layout[2].width.saturating_sub(1),
         layout[2].height,
     );
-    super::footer::render(app, frame, footer, scroll_hint);
+    super::footer::render(app, frame, footer, esc_hint);
 
     app.view.restore_footer(frame.buffer_mut());
     app.view.finish_frame(
@@ -2714,10 +2721,9 @@ mod tests {
             assert!(status.contains("1:15"), "{status}");
             assert!(!status.contains("10:00"), "only one timer: {status}");
             assert!(status.contains("2/5"), "{status}");
-            assert!(
-                status.contains(language.pick("Esc to stop", "Esc для остановки")),
-                "{status}"
-            );
+            let stop_hint = language.pick("Esc to stop", "Esc для остановки");
+            assert!(!status.contains(stop_hint), "{status}");
+            assert!(after.last().unwrap().trim_end().ends_with(stop_hint));
             assert!(status.starts_with(" ✦ "));
             assert!(!after.join("\n").contains(working));
             assert!(
@@ -2787,10 +2793,24 @@ mod tests {
         assert!(rendered.contains("Что будем делать?"));
         app.status = Status::Working;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert!(text(&terminal).contains("Работаю · Esc для остановки"));
+        assert!(text(&terminal).contains("Работаю"));
+        assert!(
+            screen_lines(&terminal)
+                .last()
+                .unwrap()
+                .trim_end()
+                .ends_with("Esc для остановки")
+        );
         app.compacting = true;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert!(text(&terminal).contains("Сжимаю контекст · Esc для остановки"));
+        assert!(text(&terminal).contains("Сжимаю контекст"));
+        assert!(
+            screen_lines(&terminal)
+                .last()
+                .unwrap()
+                .trim_end()
+                .ends_with("Esc для остановки")
+        );
         app.status = Status::Stopping;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert!(text(&terminal).contains("Остановка"));
