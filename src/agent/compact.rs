@@ -12,6 +12,23 @@ use super::{
     tools::Tool,
 };
 
+#[derive(Debug)]
+struct InvalidSummary(&'static str);
+impl std::fmt::Display for InvalidSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for InvalidSummary {}
+
+fn retry_delay(error: &anyhow::Error) -> Option<Duration> {
+    if !error.is::<InvalidSummary>() && !super::llm::retryable_compaction(error) {
+        return None;
+    }
+    let delay = super::llm::compaction_delay(error).unwrap_or_default();
+    (delay <= Duration::from_secs(300)).then_some(delay)
+}
+
 #[derive(Clone)]
 pub(crate) struct Compactor {
     pub(crate) llm: Arc<dyn LlmProvider>,
@@ -359,14 +376,11 @@ impl Compactor {
                 store.compaction_usage(session, id, Some(usage)).await?;
             }
             let [Message::Assistant(answer)] = response.as_slice() else {
-                anyhow::bail!(
-                    "Context compaction must return one text summary; history was preserved"
-                );
+                return Err(InvalidSummary("Context compaction must return one text summary; history was preserved").into());
             };
-            ensure!(
-                !answer.content.trim().is_empty(),
-                "Context compaction returned an empty summary; history was preserved"
-            );
+            if answer.content.trim().is_empty() {
+                return Err(InvalidSummary("Context compaction returned an empty summary; history was preserved").into());
+            }
             input_tokens = input_tokens
                 .zip(usage)
                 .map(|(total, tokens)| total + tokens);
@@ -472,9 +486,17 @@ impl Compactor {
                 "Compacting conversation context…".into(),
             ));
         }
-        let candidate = self
-            .generate(snapshot, None, progress.map(mpsc::Sender::downgrade), false)
-            .await?;
+        let events = progress.map(mpsc::Sender::downgrade);
+        let candidate = match self.generate(snapshot, None, events.clone(), false).await {
+            Err(error) => {
+                let Some(delay) = retry_delay(&error) else { return Err(error) };
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                self.generate(snapshot, None, events, false).await?
+            }
+            Ok(candidate) => candidate,
+        };
         let applied = candidate.apply(session)?;
         if applied && let Some(tx) = progress {
             let _ = tx.try_send(AgentEvent::Compaction(
@@ -637,7 +659,7 @@ mod tests {
                     .is_err()
             );
             assert_eq!(serde_json::to_value(&session).unwrap(), original);
-            assert_eq!(llm.seen.lock().unwrap().len(), 1);
+            assert_eq!(llm.seen.lock().unwrap().len(), if llm.answer.as_deref() == Some("") { 2 } else { 1 });
         }
     }
 

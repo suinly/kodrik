@@ -130,6 +130,37 @@ impl std::fmt::Display for PermanentFailure {
 }
 impl std::error::Error for PermanentFailure {}
 
+#[derive(Debug)]
+struct TemporaryProviderFailure(String);
+impl std::fmt::Display for TemporaryProviderFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TemporaryProviderFailure {}
+
+#[derive(Debug)]
+enum CompactionFailure {
+    Temporary,
+    Permanent,
+}
+
+impl std::fmt::Display for CompactionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Incomplete or refused compaction response; history was preserved")
+    }
+}
+impl std::error::Error for CompactionFailure {}
+
+fn temporary_provider_code(code: &str) -> bool {
+    matches!(
+        code,
+        "server_error" | "internal_error" | "internal_server_error" | "service_unavailable"
+            | "overloaded" | "rate_limit_exceeded" | "rate_limit_error" | "timeout"
+            | "request_timeout" | "temporarily_unavailable" | "engine_overloaded"
+    )
+}
+
 impl StreamEvent {
     fn error_code(&self) -> Option<&str> {
         match self {
@@ -194,6 +225,7 @@ impl StreamEvent {
 fn provider_error(code: Option<&str>, detail: &str) -> anyhow::Error {
     let message = format!("Response stream error: {detail}");
     match code {
+        Some(code) if temporary_provider_code(code) => TemporaryProviderFailure(message).into(),
         Some(
             "invalid_request_error"
             | "invalid_api_key"
@@ -237,24 +269,78 @@ impl ResponseOutput {
     }
 
     fn validate_compaction(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.status
-                .as_deref()
-                .is_none_or(|status| status == "completed")
-                && self.incomplete_details.is_none()
-                && self.error.is_none()
-                && self.output.iter().all(|item| match item {
-                    ResponseItem::Message { status, content } => {
-                        status.as_deref().is_none_or(|status| status == "completed")
-                            && content
-                                .iter()
-                                .all(|part| matches!(part, ResponseContent::OutputText { .. }))
+        let status = self.status.as_deref();
+        let reason = self.incomplete_details.as_ref().and_then(|v| v["reason"].as_str());
+        let mut messages = 0;
+        let mut reasoning = 0;
+        let mut calls = 0;
+        let mut searches = 0;
+        let mut other = 0;
+        let mut refusals = 0;
+        let mut partial = 0;
+        let mut has_text = false;
+        let mut permanent = !matches!(status, None | Some("completed" | "failed" | "incomplete"))
+            || reason.is_some_and(|r| r != "max_output_tokens" && !temporary_provider_code(r));
+        for item in &self.output {
+            match item {
+                ResponseItem::Message { status, content } => {
+                    messages += 1;
+                    match status.as_deref() {
+                        None | Some("completed") => {}
+                        Some("incomplete" | "failed") => partial += 1,
+                        _ => permanent = true,
                     }
-                    _ => true,
-                }),
-            "Incomplete or refused compaction response; history was preserved"
+                    for part in content {
+                        match part {
+                            ResponseContent::Refusal { .. } => refusals += 1,
+                            ResponseContent::OutputText { text } => has_text |= !text.trim().is_empty(),
+                        }
+                    }
+                }
+                ResponseItem::Reasoning { .. } => reasoning += 1,
+                ResponseItem::FunctionCall { .. } => calls += 1,
+                ResponseItem::ToolSearchCall { .. } => searches += 1,
+                ResponseItem::Other => other += 1,
+            }
+        }
+        let invalid = matches!(status, Some("failed" | "incomplete"))
+            || self.incomplete_details.is_some() || self.error.is_some() || partial > 0
+            || calls + searches > 0 || messages != 1 || !has_text;
+        permanent |= refusals > 0;
+        let code = self.error.as_ref().and_then(|error| {
+            error["code"].as_str().or_else(|| error["type"].as_str())
+        });
+        if self.error.is_some() || status == Some("failed") {
+            permanent |= !code.is_some_and(temporary_provider_code);
+        }
+        if !invalid && !permanent {
+            return Ok(());
+        }
+
+        // Only fixed labels and counts: even unknown status/reason fields can contain secrets.
+        let status = match status {
+            None => "missing",
+            Some("completed") => "completed",
+            Some("incomplete") => "incomplete",
+            Some("failed") => "failed",
+            Some("cancelled") => "cancelled",
+            _ => "other",
+        };
+        let reason = match reason {
+            None => "missing",
+            Some("max_output_tokens") => "max_output_tokens",
+            Some("content_filter") => "content_filter",
+            Some(code) if temporary_provider_code(code) => "temporary",
+            _ => "other",
+        };
+        log::warn!(
+            "Invalid compaction: status={status} incomplete_reason={reason} items={} message={messages} partial={partial} refusal={refusals} reasoning={reasoning} function_call={calls} tool_search_call={searches} other={other} has_text={has_text} retryable={}",
+            self.output.len(), !permanent
         );
-        Ok(())
+        if status != "cancelled" && refusals == 0 && reason != "content_filter" && is_overflow_code(code) {
+            return Err(super::ContextOverflow.into());
+        }
+        Err(if permanent { CompactionFailure::Permanent } else { CompactionFailure::Temporary }.into())
     }
 
     fn into_messages(self, scope: &str) -> anyhow::Result<Vec<Message>> {
@@ -379,6 +465,35 @@ fn is_overflow_code(code: Option<&str>) -> bool {
 
 fn retryable(error: &anyhow::Error) -> bool {
     !error.is::<super::ContextOverflow>() && !error.is::<PermanentFailure>()
+}
+
+pub(super) fn compaction_delay(error: &anyhow::Error) -> Option<std::time::Duration> {
+    http::delay(error)
+}
+
+pub(super) fn retryable_compaction(error: &anyhow::Error) -> bool {
+    if !retryable(error) {
+        return false;
+    }
+    if let Some(failure) = error.downcast_ref::<CompactionFailure>() {
+        return matches!(failure, CompactionFailure::Temporary);
+    }
+    if error.is::<http::TransientFailure>() || error.is::<TemporaryProviderFailure>() {
+        return true;
+    }
+    error.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+                e.is_timeout() || e.is_connect() || e.is_request() || e.is_body() || e.is_decode()
+                    || e.status().is_some_and(|status| {
+                        status.is_server_error() || matches!(status.as_u16(), 408 | 429)
+                    })
+            })
+            || matches!(
+                cause.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+                Some(tokio_tungstenite::tungstenite::Error::ConnectionClosed
+                    | tokio_tungstenite::tungstenite::Error::Io(_))
+            )
+    })
 }
 
 impl OpenAiLlm {
@@ -692,6 +807,9 @@ impl OpenAiLlm {
         if let Some((charge, id, model)) = &charge {
             charge.record(id, model, self.rates, usage).await;
         }
+        if self.compaction {
+            response.validate_compaction()?;
+        }
         if is_overflow_code(
             response
                 .error
@@ -700,9 +818,6 @@ impl OpenAiLlm {
                 .and_then(|c| c.as_str()),
         ) {
             return Err(super::ContextOverflow.into());
-        }
-        if self.compaction {
-            response.validate_compaction()?;
         }
         response.validate()?;
         let mut messages = response.into_messages(&scope)?;

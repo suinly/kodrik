@@ -261,6 +261,13 @@ impl OpenAiLlm {
                 )
                 .await?;
         }
+        if self.compaction && result.finish.is_none() {
+            return Err(if result.refusal.is_empty() {
+                CompactionFailure::Temporary
+            } else {
+                CompactionFailure::Permanent
+            }.into());
+        }
         result.finish()
     }
 }

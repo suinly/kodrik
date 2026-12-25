@@ -178,7 +178,12 @@ unchanged. The original result can be paged with `context_read`. Full command ou
 when the command's own capture limit was exceeded.
 
 Compaction uses the primary model without tools or streamed summary output, with
-a 300-second deadline per call and no transient retries. Large histories are
+a 300-second deadline per call. Required compaction retries generation once after
+a transient provider failure or malformed summary. It honors Retry-After up to
+300 seconds and skips the retry for longer delays. Durable jobs save the retry
+deadline and attempt limit across restarts. A failed background job is not
+retried in the same run until compaction becomes required. Refusals, cancellation,
+local deadlines and storage failures do not trigger this retry. Large histories are
 summarized independently in chunks targeting half the configured threshold, with
 an additional model call when old root blocks need consolidation. A single complete message/tool
 group can exceed that target and is still attempted after tool-output truncation.
@@ -421,8 +426,9 @@ when still needed. Bounded wakeups/research do not start automatic compaction.
 Custom non-SQLite stores retain blocking compaction.
 
 A background provider error below threshold is visible but does not fail the
-ordinary run. It is not retried within the same run; if compaction becomes
-mandatory, that error stops the model request. Storage failure is stricter: the
+ordinary run. If compaction becomes mandatory, a retryable failure gets one
+retry. An interrupted, already dispatched retry is not replayed after restart.
+Other failures stop the model request. Storage failure is stricter: the
 next durable effect checkpoint fails even below threshold (including a tool
 returned by an already in-flight ordinary model request). Empty/non-reducing summaries and
 an indivisible final message/tool group that still exceeds the provider window

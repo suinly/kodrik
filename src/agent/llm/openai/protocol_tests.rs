@@ -268,10 +268,96 @@ async fn non_json_http_errors_preserve_status_and_do_not_echo_response_body() {
 }
 
 #[test]
+fn compaction_classifies_invalid_outputs_without_using_provider_text() {
+    let message = json!({"type":"message","content":[{"type":"output_text","text":"summary"}]});
+    let refusal = json!({"type":"message","content":[{"type":"refusal","refusal":"temporary"}]});
+    for (body, expected) in [
+        (json!({"status":"failed","error":{"code":"server_error"}}), true),
+        (json!({"status":"failed","error":{"code":"rate_limit_exceeded","type":"requests"}}), true),
+        (json!({"status":"failed","error":{"message":"failure"}}), false),
+        (json!({"status":"failed"}), false),
+        (json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}), true),
+        (json!({"output":[{"type":"message","status":"incomplete","content":[]}]}), true),
+        (json!({"output":[]}), true),
+        (json!({"output":[message,message]}), true),
+        (json!({"output":[{"type":"message","content":[{"type":"output_text","text":"  "}]}]}), true),
+        (json!({"output":[message,{"type":"function_call","name":"test","call_id":"c","arguments":"{}"}]}), true),
+        (json!({"status":"failed","output":[message,refusal]}), false),
+        (json!({"incomplete_details":{"reason":"content_filter"}}), false),
+        (json!({"status":"failed","error":{"code":"invalid_api_key"}}), false),
+        (json!({"status":"failed","error":{"type":"invalid_request_error"}}), false),
+        (json!({"status":"failed","error":{"code":"context_length_exceeded"}}), false),
+        (json!({"status":"cancelled","error":{"code":"context_length_exceeded"}}), false),
+    ] {
+        let response: ResponseOutput = serde_json::from_value(body.clone()).unwrap();
+        let error = response.validate_compaction().unwrap_err().context("compaction");
+        assert_eq!(retryable_compaction(&error), expected, "{body}");
+        if body["status"] == "cancelled" {
+            assert!(!error.is::<super::super::ContextOverflow>());
+        }
+        if !error.is::<super::super::ContextOverflow>() {
+            assert!(format!("{error:#}").contains("Incomplete or refused compaction response"));
+        }
+    }
+}
+
+#[test]
+fn compaction_classifies_typed_http_errors() {
+    for (status, code, expected) in [
+        (408, "timeout", true),
+        (429, "rate_limit_exceeded", true),
+        (503, "server_error", true),
+        (429, "insufficient_quota", false),
+        (401, "invalid_api_key", false),
+        (400, "context_length_exceeded", false),
+    ] {
+        let error = http::rejection(
+            reqwest::StatusCode::from_u16(status).unwrap(),
+            &json!({"error":{"code":code}}),
+            None,
+        );
+        assert_eq!(retryable_compaction(&error.context("compaction")), expected);
+    }
+    assert!(!retryable_compaction(&anyhow::anyhow!("server_error")));
+    let error = reqwest::Client::new().get("invalid URL").build().unwrap_err();
+    assert!(!retryable_compaction(&error.into()));
+}
+
+#[tokio::test]
+async fn compaction_retries_malformed_success_responses() {
+    use axum::{Json, Router, routing::post};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/responses", post(|| async { Json(json!({"output":[{"type":"message"}]})) }))
+        .route("/chat/completions", post(|| async { Json(json!({"choices":[]})) }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for protocol in [OpenAiProtocol::Responses, OpenAiProtocol::ChatCompletions] {
+        let llm = OpenAiLlm::new("test", Some("summary"), Some(&base))
+            .with_protocol(protocol).for_compaction();
+        let error = llm.generate(&context(&[]), &[], None).await.unwrap_err();
+        assert!(retryable_compaction(&error), "{error:#}");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn compaction_retries_transport_errors_only_at_the_caller() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let llm = OpenAiLlm::new("test", Some("summary"), Some(base)).for_compaction();
+    let server = tokio::spawn(async move { drop(listener.accept().await.unwrap()) });
+    let error = llm.generate(&context(&[]), &[], None).await.unwrap_err();
+    server.await.unwrap();
+    assert!(retryable_compaction(&error));
+}
+
+#[test]
 fn invalid_authorization_is_rejected_without_leaking_the_key() {
     let llm = OpenAiLlm::new("secret\r\nx-invalid: test", Some("test"), None::<String>);
     let err = llm.headers().unwrap_err();
     assert!(!retryable(&err));
+    assert!(!retryable_compaction(&err));
     assert!(!format!("{err:#}").contains("secret"));
 }
 

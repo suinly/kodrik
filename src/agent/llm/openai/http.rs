@@ -24,7 +24,7 @@ pub(super) fn headers(key: String) -> Result<HeaderMap, header::InvalidHeaderVal
 }
 
 #[derive(Debug)]
-struct TransientFailure {
+pub(super) struct TransientFailure {
     message: String,
     retry_after: Option<Duration>,
 }

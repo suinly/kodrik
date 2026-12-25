@@ -21,6 +21,10 @@ pub(crate) struct Job {
     snapshot: CompactionSnapshot,
     candidate: Option<CompactionCandidate>,
     error: Option<String>,
+    #[serde(default)]
+    retry_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    retried: bool,
     pub model_calls: u64,
     pub known_input_tokens: u64,
     unknown_calls: u64,
@@ -265,7 +269,7 @@ impl SqliteSessionStore {
         &self,
         session: &str,
         id: &str,
-        result: Result<CompactionCandidate, String>,
+        result: anyhow::Result<CompactionCandidate>,
     ) -> anyhow::Result<()> {
         let (session, id) = (session.to_owned(), id.to_owned());
         self.with_connection(move |db| {
@@ -288,7 +292,14 @@ impl SqliteSessionStore {
                             job.status = "ready".into();
                         }
                         Err(error) => {
-                            job.error = Some(error);
+                            let delay = crate::agent::llm::compaction_delay(&error);
+                            let retry = super::retry_delay(&error);
+                            job.retried |= delay.is_some() && retry.is_none();
+                            job.retry_at = delay.or_else(|| if job.retried { None } else { retry })
+                                .map(|d| chrono::Duration::from_std(d).ok()
+                                    .and_then(|d| chrono::Utc::now().checked_add_signed(d))
+                                    .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC));
+                            job.error = Some(format!("{error:#}"));
                             job.status = "failed".into();
                         }
                     }
@@ -415,6 +426,11 @@ impl Compactor {
                 };
                 let current=store.compaction_job(session).await?.context("Compaction missing")?;
                 if current.id!=job.id || current.status!="preparing" {return Ok(());}
+                // Under the exclusive lock, a persisted dispatch means the previous worker died.
+                if current.retried && current.progress.as_ref().is_some_and(|p| p.model_calls > 0) {
+                    store.finish_compaction(session, &job.id, Err(anyhow::anyhow!("Compaction retry interrupted; history was preserved"))).await?;
+                    return Ok(());
+                }
                 let cancelled=async {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -423,7 +439,7 @@ impl Compactor {
                     }
                 };
                 let result=tokio::select! {
-                    result=compactor.generate(&job.snapshot,Some((&store,session,&job.id)),progress.clone(),job.progress.as_ref().is_none_or(|p|p.background))=>result.map_err(|e|format!("{e:#}")),
+                    result=compactor.generate(&job.snapshot,Some((&store,session,&job.id)),progress.clone(),job.progress.as_ref().is_none_or(|p|p.background))=>result,
                     result=cancelled=>{result?;return Ok(());},
                 };
                 let failed = result.is_err();
@@ -602,7 +618,40 @@ impl Compactor {
                     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                     continue;
                 }
+                if job.status == "failed" && job.run_id != cp.record.id
+                    && job.snapshot.model_identity == self.llm.identity()
+                    && let Some(at) = job.retry_at && at > chrono::Utc::now()
+                {
+                    if !required { return Ok(()); }
+                    if job.retried {
+                        anyhow::bail!("Compaction unavailable until {at}; history was preserved");
+                    }
+                    if cp.store.cancellation_requested(&cp.record.id).await? {
+                        anyhow::bail!("Stopped by user");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    continue;
+                }
                 if job.status == "failed" && job.run_id == cp.record.id {
+                    if required && !job.retried && let Some(at) = job.retry_at {
+                        if let Ok(wait) = (at - chrono::Utc::now()).to_std() && !wait.is_zero() {
+                            if cp.store.cancellation_requested(&job.run_id).await? {
+                                anyhow::bail!("Stopped by user");
+                            }
+                            tokio::time::sleep(wait.min(std::time::Duration::from_secs(1))).await;
+                            continue;
+                        }
+                        job.id = uuid::Uuid::new_v4().to_string();
+                        job.status = "preparing".into();
+                        job.retry_at = None;
+                        job.retried = true;
+                        job.error = None;
+                        job.snapshot = self.prepare(session, builder, tools, 0)?.context("No compactable history")?;
+                        job.progress = Some(self.initial_progress(&job.snapshot, false));
+                        cp.store.put_compaction(job).await?;
+                        log::warn!("Retrying required compaction once after a temporary failure");
+                        continue;
+                    }
                     if let Some(tx) = progress {
                         let _ = tx.try_send(AgentEvent::Compaction(
                             "Context compaction failed; history was preserved".into(),
@@ -643,6 +692,8 @@ impl Compactor {
                 snapshot,
                 candidate: None,
                 error: None,
+                retry_at: None,
+                retried: false,
                 model_calls: 0,
                 known_input_tokens: 0,
                 unknown_calls: 0,
@@ -737,6 +788,8 @@ mod tests {
                 .unwrap(),
             candidate: None,
             error: None,
+            retry_at: None,
+            retried: false,
             model_calls: 0,
             known_input_tokens: 0,
             unknown_calls: 0,
@@ -891,6 +944,126 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn compact_interrupted_retry_is_not_dispatched_again() {
+        let (dir, store, mut session, mut cp) = seed().await;
+        let llm = Arc::new(Model { calls: AtomicUsize::new(0), fail: false, usage: Some(12) });
+        let compactor = Compactor { llm: llm.clone(), threshold: 40000 };
+        let mut interrupted = job(&compactor, &session, &cp);
+        interrupted.retried = true;
+        interrupted.model_calls = 2;
+        interrupted.unknown_calls = 2;
+        interrupted.progress = Some(compactor.initial_progress(&interrupted.snapshot, false));
+        interrupted.progress.as_mut().unwrap().model_calls = 1;
+        store.put_compaction(interrupted).await.unwrap();
+        cp.store = SqliteSessionStore::open(dir.path().into()).unwrap();
+        session.input_tokens = Some(50000);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+        assert!(compactor.durable_boundary(&mut session, &ContextBuilder::new("rules"), &[], &mut cp, 30000, None).await.is_err());
+        assert_eq!(llm.calls.load(Ordering::SeqCst), 0);
+        assert!(session.compaction().is_none());
+    }
+
+    #[tokio::test]
+    async fn compact_new_run_respects_previous_retry_deadline() {
+        let (dir, store, mut session, mut previous) = seed().await;
+        let llm = Arc::new(Model { calls: AtomicUsize::new(0), fail: false, usage: Some(1) });
+        let compactor = Compactor { llm: llm.clone(), threshold: 40000 };
+        let mut failed = job(&compactor, &session, &previous);
+        failed.status = "failed".into();
+        failed.retry_at = Some(chrono::Utc::now() + chrono::Duration::seconds(120));
+        store.put_compaction(failed.clone()).await.unwrap();
+        previous.save(&session, RunPhase::Completed, None).await.unwrap();
+        let store = SqliteSessionStore::open(dir.path().into()).unwrap();
+        let mut cp = Checkpoint::new(&store, session.id(), &session);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+        let builder = ContextBuilder::new("rules");
+        compactor.durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None).await.unwrap();
+        assert_eq!(store.compaction_job(session.id().as_str()).await.unwrap().unwrap().id, failed.id);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(150),
+            compactor.force_durable(&mut session, &builder, &[], &mut cp, None)).await.is_err());
+        assert_eq!(llm.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn compact_retry_after_survives_reopen_and_allows_only_one_retry() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut first = None;
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 65536];
+                let mut n = 0;
+                loop {
+                    let got = socket.read(&mut buf[n..]).await.unwrap();
+                    assert!(got > 0);
+                    n += got;
+                    if let Some(end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = std::str::from_utf8(&buf[..end]).unwrap();
+                        let len: usize = headers.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+                        }).unwrap();
+                        if n >= end + 4 + len { break; }
+                    }
+                }
+                if let Some(sent) = first {
+                    assert!(tokio::time::Instant::now() - sent >= std::time::Duration::from_secs(1));
+                }
+                first = Some(tokio::time::Instant::now());
+                socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+            }
+        });
+        let (dir, store, mut session, mut cp) = seed().await;
+        let llm = crate::agent::llm::OpenAiLlm::new("test", Some("summary"), Some(base)).for_compaction();
+        let compactor = Compactor { llm: Arc::new(llm), threshold: 40000 };
+        let builder = ContextBuilder::new("rules");
+        compactor.durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None).await.unwrap();
+        let failed = status(&store, session.id().as_str(), "failed").await;
+        assert!(failed.retry_at.is_some_and(|at| at > chrono::Utc::now()), "{:?} {:?}", failed.error, failed.retry_at);
+        cp.store = SqliteSessionStore::open(dir.path().into()).unwrap();
+        session.input_tokens = Some(50000);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+        for _ in 0..2 {
+            assert!(compactor.durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None).await.is_err());
+        }
+        server.await.unwrap();
+        assert_eq!(status(&cp.store, session.id().as_str(), "failed").await.model_calls, 2);
+        assert!(session.compaction().is_none());
+    }
+
+    #[tokio::test]
+    async fn compact_retries_bad_shape_only_when_required() {
+        struct BadShape(AtomicUsize);
+        #[async_trait::async_trait]
+        impl LlmProvider for BadShape {
+            async fn generate(&self, _: &LlmContext<'_>, _: &[&dyn Tool], _: Option<&mpsc::Sender<AgentEvent>>) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                let count = self.0.fetch_add(1, Ordering::SeqCst);
+                let message = Message::Assistant(AssistantMessage { content: "summary".into() });
+                Ok((if count == 0 { vec![message.clone(), message] } else { vec![message] }, Some(123)))
+            }
+        }
+        let (_dir, store, mut session, mut cp) = seed().await;
+        let llm = Arc::new(BadShape(AtomicUsize::new(0)));
+        let compactor = Compactor { llm: llm.clone(), threshold: 40000 };
+        let builder = ContextBuilder::new("rules");
+        compactor.durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None).await.unwrap();
+        status(&store, session.id().as_str(), "failed").await;
+        compactor.durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None).await.unwrap();
+        assert_eq!(llm.0.load(Ordering::SeqCst), 1);
+        session.input_tokens = Some(50000);
+        cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
+        compactor.durable_boundary(&mut session, &builder, &[], &mut cp, 30000, None).await.unwrap();
+        assert_eq!(llm.0.load(Ordering::SeqCst), 2);
+        assert!(session.compaction().is_some());
+        assert_eq!(session.messages().len(), 9);
+        let saved = status(&store, session.id().as_str(), "applied").await;
+        assert_eq!(saved.model_calls, 2);
+        assert_eq!(saved.known_input_tokens, 246);
+    }
+
     #[tokio::test]
     async fn compact_failed_background_is_not_retried_in_the_same_run() {
         let (_dir, store, mut session, mut cp) = seed().await;
