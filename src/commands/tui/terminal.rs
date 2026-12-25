@@ -275,8 +275,8 @@ fn enable_input_modes(mut output: impl io::Write, report_key_events: bool) -> io
         output,
         Print("\x1b[?1007l"),
         EnableMouseCapture,
-        // Select button tracking last; resetting 1003 disables all tracking in Ghostty.
-        Print("\x1b[?1002h"),
+        // Select motion tracking last so Ghostty reports hover as well as dragging.
+        Print("\x1b[?1003h"),
         EnableFocusChange,
         EnableBracketedPaste
     )?;
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn ghostty_finishes_in_button_tracking_with_sgr_coordinates() {
+    fn ghostty_finishes_in_motion_tracking_with_sgr_coordinates() {
         // Ghostty's stream handler sets tracking to None on ANY mouse-mode reset.
         // See ghostty v1.4.0 src/terminal/stream_terminal.zig, mouse_event_* cases.
         let mut output = Vec::new();
@@ -413,7 +413,7 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(tracking.as_deref(), Some(b"1002".as_slice()));
+        assert_eq!(tracking.as_deref(), Some(b"1003".as_slice()));
         assert!(sgr);
     }
 

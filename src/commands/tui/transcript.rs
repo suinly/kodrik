@@ -1,188 +1,90 @@
-use super::app::{App, AppMessage, ToolState};
+use super::app::{App, AppMessage, AppMessageRole, ToolState};
 use crate::agent::Image;
-use crate::i18n::Language;
+use chrono::Datelike;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashMap;
 
-fn tool_label<'a>(tool: &'a str, state: ToolState, header: &str, lang: Language) -> &'a str {
-    use ToolState::{Failed, Running, Success};
-    let labels = match tool {
-        "exec_command" => {
-            return match state {
-                Running => lang.pick("Running", "Выполняю"),
-                Success if header.ends_with(lang.pick(" — exit 0", " — код выхода 0")) => {
-                    lang.pick("Ran", "Выполнено")
-                }
-                _ => lang.pick("Command", "Команда"),
-            };
+type Timestamp = chrono::DateTime<chrono::Utc>;
+
+fn finished_duration(seconds: i64, language: crate::i18n::Language) -> String {
+    let seconds = seconds.max(0);
+    let parts = [
+        (seconds / 3600, language.pick("hr", "ч")),
+        (seconds / 60 % 60, language.pick("min", "мин")),
+        (seconds % 60, language.pick("sec", "с")),
+    ];
+    parts
+        .into_iter()
+        .enumerate()
+        .filter(|&(index, (value, _))| value > 0 || (seconds == 0 && index == 2))
+        .map(|(_, (value, unit))| format!("{value} {unit}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn finished_time(time: Timestamp, language: crate::i18n::Language) -> String {
+    let local = time.with_timezone(&chrono::Local);
+    match language {
+        crate::i18n::Language::En => local.format("%B %-d, %Y at %H:%M").to_string(),
+        crate::i18n::Language::Ru => {
+            let months = [
+                "января",
+                "февраля",
+                "марта",
+                "апреля",
+                "мая",
+                "июня",
+                "июля",
+                "августа",
+                "сентября",
+                "октября",
+                "ноября",
+                "декабря",
+            ];
+            format!(
+                "{} {} {} в {}",
+                local.day(),
+                months[local.month0() as usize],
+                local.year(),
+                local.format("%H:%M")
+            )
         }
-        "apply_patch" => {
-            return match state {
-                Running => lang.pick("Editing files", "Изменяю файлы"),
-                _ => lang.pick("File changes", "Изменения файлов"),
-            };
-        }
-        "read_file" => [
-            ("Reading", "Читаю"),
-            ("Read", "Прочитано"),
-            ("File read", "Чтение файла"),
-        ],
-        "read_skill" => [
-            ("Reading skill", "Читаю навык"),
-            ("Read skill", "Прочитан навык"),
-            ("Skill read", "Чтение навыка"),
-        ],
-        "context_read" => [
-            ("Reading context", "Читаю контекст"),
-            ("Read context", "Прочитан контекст"),
-            ("Context read", "Чтение контекста"),
-        ],
-        "search_files" => [
-            ("Searching files", "Ищу по файлам"),
-            ("Searched files", "Выполнен поиск по файлам"),
-            ("File search", "Поиск по файлам"),
-        ],
-        "web_read" | "web_fetch" => [
-            ("Reading page", "Читаю страницу"),
-            ("Read page", "Прочитана страница"),
-            ("Page read", "Чтение страницы"),
-        ],
-        "web_search" => [
-            ("Searching the web", "Ищу в интернете"),
-            ("Searched the web", "Выполнен поиск в интернете"),
-            ("Web search", "Поиск в интернете"),
-        ],
-        "session_search" => [
-            ("Searching sessions", "Ищу по сеансам"),
-            ("Searched sessions", "Выполнен поиск по сеансам"),
-            ("Session search", "Поиск по сеансам"),
-        ],
-        "memory_search" => [
-            ("Searching memory", "Ищу в памяти"),
-            ("Searched memory", "Выполнен поиск в памяти"),
-            ("Memory search", "Поиск в памяти"),
-        ],
-        "encyclopedia_search" => [
-            ("Searching encyclopedia", "Ищу в энциклопедии"),
-            ("Searched encyclopedia", "Выполнен поиск в энциклопедии"),
-            ("Encyclopedia search", "Поиск в энциклопедии"),
-        ],
-        "mcp_search" | "tool_search" => [
-            ("Searching tools", "Ищу инструменты"),
-            ("Searched tools", "Выполнен поиск инструментов"),
-            ("Tool search", "Поиск инструментов"),
-        ],
-        "view_image" => [
-            ("Viewing image", "Просматриваю изображение"),
-            ("Viewed image", "Просмотрено изображение"),
-            ("Image preview", "Просмотр изображения"),
-        ],
-        "exec_job" => return lang.pick("Job control", "Управление задачей"),
-        "list_agents" => [
-            ("Listing agents", "Запрашиваю список агентов"),
-            ("Listed agents", "Получен список агентов"),
-            ("Agent list", "Список агентов"),
-        ],
-        "spawn_agent" => [
-            ("Starting agent", "Запускаю агента"),
-            ("Started agent", "Агент запущен"),
-            ("Agent launch", "Запуск агента"),
-        ],
-        "wait_agent" => {
-            return match state {
-                Running => lang.pick("Waiting for agent", "Жду агента"),
-                _ => lang.pick("Agent wait", "Ожидание агента"),
-            };
-        }
-        "send_message" => [
-            ("Sending message", "Отправляю сообщение"),
-            ("Sent message", "Сообщение отправлено"),
-            ("Message delivery", "Отправка сообщения"),
-        ],
-        "stop_agent" => [
-            ("Stopping agent", "Останавливаю агента"),
-            ("Stopped agent", "Агент остановлен"),
-            ("Agent stop", "Остановка агента"),
-        ],
-        "switch_session" => [
-            ("Switching session", "Переключаю сеанс"),
-            ("Switched session", "Сеанс переключён"),
-            ("Session switch", "Переключение сеанса"),
-        ],
-        "select_model" => [
-            ("Selecting model", "Выбираю модель"),
-            ("Selected model", "Модель выбрана"),
-            ("Model selection", "Выбор модели"),
-        ],
-        "ask_user" => [
-            ("Asking question", "Задаю вопрос"),
-            ("Asked question", "Вопрос задан"),
-            ("Question", "Вопрос"),
-        ],
-        "show_ui" => [
-            ("Preparing page", "Готовлю страницу"),
-            ("Prepared page", "Страница подготовлена"),
-            ("Page preview", "Предпросмотр страницы"),
-        ],
-        "publish_page" => [
-            ("Publishing page", "Публикую страницу"),
-            ("Published page", "Страница опубликована"),
-            ("Page publication", "Публикация страницы"),
-        ],
-        "ui_components" => [
-            ("Looking up UI components", "Ищу компоненты UI"),
-            ("Looked up UI components", "Выполнен поиск компонентов UI"),
-            ("UI components", "Компоненты UI"),
-        ],
-        "browser_snapshot" => [
-            ("Reading browser page", "Читаю страницу браузера"),
-            ("Read browser page", "Прочитана страница браузера"),
-            ("Browser snapshot", "Снимок страницы браузера"),
-        ],
-        "browser_screenshot" => [
-            ("Capturing screenshot", "Делаю снимок экрана"),
-            ("Captured screenshot", "Сделан снимок экрана"),
-            ("Browser screenshot", "Снимок экрана браузера"),
-        ],
-        "browser_click" => [
-            ("Clicking in browser", "Нажимаю в браузере"),
-            ("Clicked in browser", "Выполнено нажатие в браузере"),
-            ("Browser click", "Нажатие в браузере"),
-        ],
-        "browser_fill" => [
-            ("Filling browser field", "Заполняю поле в браузере"),
-            ("Filled browser field", "Поле в браузере заполнено"),
-            ("Browser input", "Ввод в браузере"),
-        ],
-        "browser_scroll" => [
-            ("Scrolling page", "Прокручиваю страницу"),
-            ("Scrolled page", "Страница прокручена"),
-            ("Page scroll", "Прокрутка страницы"),
-        ],
-        "browser_evaluate" => [
-            ("Running browser script", "Запускаю скрипт в браузере"),
-            ("Ran browser script", "Выполнен скрипт в браузере"),
-            ("Browser script", "Скрипт в браузере"),
-        ],
-        "browser_context" => return lang.pick("Browser context", "Контекст браузера"),
-        "agent_profiles" => return lang.pick("Agent profiles", "Профили агентов"),
-        "memory" => return lang.pick("Memory", "Память"),
-        "companion" => return lang.pick("Companion memory", "Память компаньона"),
-        "datasets" => return lang.pick("Datasets", "Наборы данных"),
-        "messages" => return lang.pick("Messages", "Сообщения"),
-        "wakeups" => return lang.pick("Wakeups", "Пробуждения"),
-        "webhooks" => return lang.pick("Webhooks", "Вебхуки"),
-        "telegram_reply" => return lang.pick("Telegram reply", "Ответ в Telegram"),
-        "telegram_results" => return lang.pick("Telegram results", "Результаты Telegram"),
-        "update_plan" => return lang.pick("Plan update", "Обновление плана"),
-        _ => return tool,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct CompletedWork {
+    pub start: Timestamp,
+    pub finish: Timestamp,
+    pub first: usize,
+    pub last: usize,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct ToolRow {
+    pub leading_gap: bool,
+    pub work: Option<(String, Option<(bool, Timestamp)>)>,
+    pub summary: Option<(ToolState, String, bool)>,
+    pub details: bool,
+    pub nested: bool,
+}
+
+fn call_summary(content: &str, tool: &str) -> String {
+    let mut lines = content.lines();
+    let header = lines.next().unwrap_or_default();
+    let Some(arg) = lines
+        .next()
+        .filter(|line| line.starts_with("$ ") || line.starts_with(super::tool_argument_icon(tool)))
+    else {
+        return header.to_owned();
     };
-    let (en, ru) = labels[match state {
-        Running => 0,
-        Success => 1,
-        Failed => 2,
-    }];
-    lang.pick(en, ru)
+    let (origin, status) = header.rsplit_once(" — ").unwrap_or((header, ""));
+    let device = origin.split(" — ").next().unwrap_or_default();
+    format!(
+        "{}{} — {status}",
+        super::short(arg, 100),
+        &device[tool.len()..]
+    )
 }
 
 pub(super) fn same_images(a: &HashMap<usize, Vec<Image>>, b: &HashMap<usize, Vec<Image>>) -> bool {
@@ -319,9 +221,144 @@ fn preview_lines<'a>(
 }
 
 impl App {
+    pub(super) fn note_reasoning(&mut self) {
+        if self.streaming_message.is_none()
+            && !self
+                .messages
+                .last()
+                .is_some_and(|row| row.role == AppMessageRole::Reasoning)
+        {
+            self.messages.push(AppMessage {
+                role: AppMessageRole::Reasoning,
+                content: self.language.pick("Reasoning", "Рассуждение").into(),
+            });
+        }
+    }
+
+    pub(super) fn remember_completed_work(&mut self) {
+        if !matches!(self.status, super::app::Status::Done) {
+            return;
+        }
+        let Some((start, finish)) = self.task_started_at.zip(self.task_finished_at) else {
+            return;
+        };
+        if self
+            .view
+            .completed_work
+            .iter()
+            .any(|work| work.finish == finish)
+        {
+            return;
+        }
+        let Some(last) = self.messages.len().checked_sub(1) else {
+            return;
+        };
+        if self.messages[last].role != AppMessageRole::Kodrik {
+            return;
+        }
+        let first = self
+            .messages
+            .iter()
+            .rposition(|row| row.role == AppMessageRole::User)
+            .map_or(0, |index| index + 1)
+            .max(
+                self.view
+                    .completed_work
+                    .last()
+                    .map_or(0, |work| work.last + 1),
+            );
+        if first <= last {
+            self.view.completed_work.push(CompletedWork {
+                start,
+                finish,
+                first,
+                last,
+            });
+        }
+    }
+
+    pub(super) fn fold_completed_work(
+        &self,
+        messages: &mut [AppMessage],
+        tool_rows: &mut HashMap<usize, ToolRow>,
+    ) {
+        let mut finish_work = |work: CompletedWork| {
+            let CompletedWork {
+                start,
+                finish,
+                first,
+                last,
+            } = work;
+            let Some(source) = self
+                .messages
+                .get(first..=last)
+                .filter(|_| last < messages.len())
+            else {
+                return;
+            };
+            let seconds = (finish - start).num_seconds();
+            let mut label = format!(
+                "{} · {} · {}",
+                self.language.pick("Finished", "Завершено"),
+                finished_duration(seconds, self.language),
+                finished_time(finish, self.language),
+            );
+            let is_activity = |row: &AppMessage| {
+                matches!(
+                    row.role,
+                    AppMessageRole::Tool(_) | AppMessageRole::Reasoning
+                )
+            };
+            let mut activity = source
+                .iter()
+                .zip(first..=last)
+                .filter(|(row, _)| is_activity(row));
+            let Some((first_row, first)) = activity.next() else {
+                let index = source
+                    .iter()
+                    .rposition(|row| row.role == AppMessageRole::Kodrik)
+                    .map_or(first, |offset| first + offset);
+                tool_rows.entry(index).or_default().work = Some((label, None));
+                return;
+            };
+            let opened = self.tools_expanded || self.view.open_work.contains(&finish);
+            let failed = std::iter::once((first_row, first))
+                .chain(activity.clone())
+                .filter(|(row, _)| row.role == AppMessageRole::Tool(ToolState::Failed))
+                .count();
+            if failed > 0 {
+                label.push_str(&format!(
+                    " · {failed} {}",
+                    self.language.pick("failed", "с ошибкой"),
+                ));
+            }
+            for (_, index) in std::iter::once((first_row, first)).chain(activity) {
+                if !opened {
+                    messages[index].content.clear();
+                    tool_rows.insert(index, ToolRow::default());
+                } else {
+                    tool_rows
+                        .entry(index)
+                        .or_insert_with(|| ToolRow {
+                            details: true,
+                            ..Default::default()
+                        })
+                        .nested = true;
+                }
+            }
+            tool_rows.entry(first).or_default().work = Some((label, Some((opened, finish))));
+        };
+        self.view
+            .completed_work
+            .iter()
+            .copied()
+            .for_each(&mut finish_work);
+    }
+
     pub fn remove_full_tool(&mut self, index: usize) {
         remove_row(&mut self.full_tools, index);
         remove_row(&mut self.view.tool_overrides, index);
+        remove_row(&mut self.view.tool_groups, index);
         remove_row(&mut self.job_rows, index);
         remove_row(&mut self.live_tools, index);
         remove_row(&mut self.history_images, index);
@@ -352,6 +389,7 @@ impl App {
         {
             self.tools_expanded = !self.tools_expanded;
             self.view.tool_overrides.clear();
+            self.view.tool_groups.clear();
             self.view.clear_selection();
             return true;
         }
@@ -362,166 +400,78 @@ impl App {
         self.tools_expanded ^ self.view.tool_overrides.contains_key(&index)
     }
 
-    pub(super) fn compact_tools(
-        &self,
-        messages: &mut [AppMessage],
-    ) -> HashMap<usize, std::ops::Range<usize>> {
-        use super::app::AppMessageRole;
-        let mut second_targets = HashMap::new();
-        if self.tools_expanded && self.view.tool_overrides.is_empty() {
-            return second_targets;
+    pub(super) fn compact_tools(&self, messages: &mut [AppMessage]) -> HashMap<usize, ToolRow> {
+        let mut rows = HashMap::new();
+        if self.tools_expanded {
+            return rows;
         }
+        let name = |index: usize| {
+            let message = self.messages.get(index)?;
+            let header = message.content.lines().next()?;
+            let tool = super::tool_call_name(header);
+            (matches!(message.role, AppMessageRole::Tool(_))
+                && header.contains(" — ")
+                && !tool.is_empty())
+            .then_some(tool)
+        };
         let lang = self.language;
         let mut start = 0;
         while start < messages.len() {
-            let AppMessageRole::Tool(state) = messages[start].role else {
+            let Some(tool) = name(start) else {
                 start += 1;
                 continue;
             };
-            if self.tool_expanded(start) {
-                start += 1;
-                continue;
-            }
-            let header = messages[start].content.lines().next().unwrap_or_default();
-            let tool = super::tool_call_name(header);
-            let running = state == ToolState::Running;
-            let label = tool_label(tool, state, header, lang);
-            let shell = tool == "exec_command";
-            let patch = tool == "apply_patch";
-            let source = header.rsplit_once(" — ").map_or(header, |(name, _)| name);
-            let count = messages[start..]
+            let end = (start + 1..messages.len())
+                .find(|&index| name(index) != Some(tool))
+                .unwrap_or(messages.len());
+            let calls = &mut messages[start..end];
+            let opened = self.view.tool_groups.contains_key(&start);
+            let failed = calls
                 .iter()
-                .enumerate()
-                .take_while(|(offset, row)| {
-                    let index = start + offset;
-                    if self.tool_expanded(index)
-                        || (running && *offset != 0)
-                        || (!running && row.role != AppMessageRole::Tool(ToolState::Success))
-                        || self.history_images.contains_key(&index)
-                        || self.job_rows.contains_key(&index)
-                        || !self
-                            .full_tools
-                            .get(&index)
-                            .is_some_and(|full| !full.is_empty())
-                    {
-                        return false;
-                    }
-                    let row_header = row.content.lines().next().unwrap_or_default();
-                    if patch && !running {
-                        if !row_header
-                            .rsplit_once(" — ")
-                            .is_some_and(|(name, _)| name == source)
-                        {
-                            return false;
-                        }
-                    } else if row_header != header {
-                        return false;
-                    }
-                    if running {
-                        if !header.ends_with(lang.pick(" — running", " — выполняется"))
-                        {
-                            return false;
-                        }
-                    } else if shell
-                        && (!header.ends_with(lang.pick(" — exit 0", " — код выхода 0"))
-                            || !row
-                                .content
-                                .lines()
-                                .nth(1)
-                                .is_some_and(|cmd| cmd.starts_with("$ ")))
-                    {
-                        return false;
-                    }
-                    if !running
-                        && !shell
-                        && !patch
-                        && !header.ends_with(lang.pick(" — done", " — готово"))
-                    {
-                        return false;
-                    }
-                    let text = row
-                        .content
-                        .to_lowercase()
-                        .replace(r#""truncated": false"#, "");
-                    ![
-                        "warning",
-                        "stderr",
-                        "error",
-                        "truncat",
-                        "предупреж",
-                        "ошибк",
-                        "сокращён",
-                    ]
-                    .iter()
-                    .any(|key| text.contains(key))
-                })
+                .filter(|m| m.role == AppMessageRole::Tool(ToolState::Failed))
                 .count();
-            if count == 0 {
-                if label != tool {
-                    let content = format!("{label}{}", &messages[start].content[tool.len()..]);
-                    messages[start].content = content;
-                }
-                start += 1;
-                continue;
-            }
-            let origin = &source[tool.len()..];
-            let mut summary = format!("{label}{origin}");
-            if count > 1 {
-                summary.push_str(&format!("  ×{count}"));
-            }
-            let targets = messages[start..start + count]
+            let running = calls
                 .iter()
-                .take(2)
-                .filter_map(|row| {
-                    let mut lines = row.content.lines();
-                    let header = lines.next()?;
-                    if patch && !running {
-                        return header.strip_prefix(source)?.strip_prefix(" — ");
-                    }
-                    let detail = lines.next()?;
-                    if shell {
-                        return detail.strip_prefix("$ ");
-                    }
-                    let args = detail
-                        .strip_prefix(super::tool_argument_icon(tool))?
-                        .trim_start();
-                    [
-                        "query: ",
-                        "pattern: ",
-                        "url: ",
-                        "path: ",
-                        "file_path: ",
-                        "patch: ",
-                    ]
-                    .into_iter()
-                    .find_map(|key| args.split(" · ").find_map(|pair| pair.strip_prefix(key)))
-                })
-                .collect::<Vec<_>>();
-            if !targets.is_empty() {
-                let target = super::short(&targets.join(", "), 72);
-                if patch && !running && count == 1 {
-                    summary = format!("{target}{origin}");
-                } else {
-                    if let [first, _] = targets.as_slice() {
-                        let offset = summary.len() + 2;
-                        second_targets
-                            .insert(start, offset + first.len() + 2..offset + target.len());
-                    }
-                    summary.push_str(&format!("  {target}"));
-                }
-                if count > 2 {
-                    summary.push_str(" …");
-                }
+                .filter(|m| m.role == AppMessageRole::Tool(ToolState::Running))
+                .count();
+            let mut label = format!("{tool}  ×{}", calls.len());
+            if failed > 0 {
+                label.push_str(&format!(" — {failed} {}", lang.pick("failed", "с ошибкой")));
             }
-            summary.push_str("  · Ctrl+T");
-            messages[start].content = summary;
-            // Keep transcript indices stable for images, navigation and expanded results.
-            for row in &mut messages[start + 1..start + count] {
-                row.content.clear();
+            if running > 0 {
+                label.push_str(&format!(
+                    " {} {running} {}",
+                    if failed == 0 { "—" } else { "·" },
+                    lang.pick("running", "в работе")
+                ));
             }
-            start += count;
+            let state = if failed > 0 {
+                ToolState::Failed
+            } else if running > 0 {
+                ToolState::Running
+            } else {
+                ToolState::Success
+            };
+            let mut summary = Some((state, label, opened));
+            for (index, message) in (start..end).zip(calls) {
+                let details = opened && self.tool_expanded(index);
+                if !opened {
+                    message.content.clear();
+                } else if !details {
+                    message.content = call_summary(&message.content, tool);
+                }
+                rows.insert(
+                    index,
+                    ToolRow {
+                        summary: summary.take(),
+                        details,
+                        ..Default::default()
+                    },
+                );
+            }
+            start = end;
         }
-        second_targets
+        rows
     }
 
     pub fn display_messages(&self) -> Vec<AppMessage> {

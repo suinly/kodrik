@@ -658,7 +658,7 @@ fn double_escape_edit_runs_a_durable_branch_and_treats_slash_text_as_a_message()
     let since = terminal.output.len();
     terminal.send(b"\x03/new\r");
     terminal.wait_for(b"edited reply: /new", since);
-    terminal.wait_for(b"Done", since);
+    terminal.wait_for(b"Finished", since);
     let since = terminal.output.len();
     terminal.send(b"\x1b[27u\x1b[27u");
     terminal.wait_for(b"2/2", since);
@@ -1005,7 +1005,7 @@ fn startup_and_new_remain_drafts_until_the_first_message() {
     }
     terminal.send(b"hello\r");
     terminal.wait_for(b"edited reply: hello", 0);
-    terminal.wait_for(b"Done", 0);
+    terminal.wait_for(b"Finished", 0);
     terminal.send(b"/sessions\r");
     terminal.wait_for(b"Search:", 0);
     assert!(!screen_text(&terminal.output).contains("previous conversation"));

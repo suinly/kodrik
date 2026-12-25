@@ -161,6 +161,8 @@ pub struct Session {
     last_message_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     message_times: Vec<Option<chrono::DateTime<chrono::Utc>>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    finished_work: std::collections::BTreeMap<usize, FinishedWork>,
     messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compaction: Option<Compaction>,
@@ -170,6 +172,13 @@ pub struct Session {
     token_usage: Option<TokenUsage>,
     #[serde(default)]
     legacy_cost_gap: bool,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FinishedWork {
+    pub first: usize,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub finished_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl Session {
@@ -199,11 +208,22 @@ impl Session {
             legacy_cost_gap: false,
             last_message_at: None,
             message_times: Vec::new(),
+            finished_work: Default::default(),
         }
     }
 
     pub fn model_override(&self) -> Option<&str> {
         self.model_override.as_deref()
+    }
+
+    pub(crate) fn finished_work(&self, index: usize) -> Option<FinishedWork> {
+        self.finished_work.get(&index).copied()
+    }
+
+    pub(crate) fn record_finished_work(&mut self, last: usize, work: FinishedWork) {
+        if work.first <= last && matches!(self.messages.get(last), Some(Message::Assistant(_))) {
+            self.finished_work.insert(last, work);
+        }
     }
 
     pub fn set_model_override(&mut self, model: Option<String>) {
@@ -401,6 +421,7 @@ impl Session {
         branch.generation = uuid::Uuid::new_v4().to_string();
         branch.messages.truncate(index);
         branch.message_times.truncate(index);
+        branch.finished_work.retain(|last, _| *last < index);
         branch.webhook_messages.retain(|key, _| *key < index);
         branch.recall_notes.retain(|key, _| *key < index);
         branch
@@ -426,6 +447,7 @@ impl Session {
         );
         self.messages.truncate(len);
         self.message_times.truncate(len);
+        self.finished_work.retain(|last, _| *last < len);
         self.webhook_messages.retain(|index, _| *index < len);
         self.recall_notes.retain(|index, _| *index < len);
         self.remote_context_events

@@ -665,6 +665,7 @@ async fn run_session_inner(
                     }
                     Ok(Event::Resize(_, _)) | Ok(Event::FocusLost) => {
                         app.view.clear_selection();
+                        app.view.clear_pointer();
                         redraw = true;
                     }
                     Err(error) => return Err(error.into()),
@@ -709,7 +710,7 @@ async fn run_session_inner(
                     }
                 }
                 refresh_waiting(&mut app, &runner, &session_id).await;
-                app.task_finished_at = Some(chrono::Utc::now());
+                app.task_finished_at = (!restored).then(chrono::Utc::now);
                 app.live_tools.clear();
                 app.compacting = false;
                 if app.compaction_progress.as_ref().is_some_and(|progress| progress.finished_at.is_none()) {
@@ -1437,14 +1438,18 @@ fn restore_history(app: &mut App, session: &Session) {
     {
         app.background_jobs = 0;
         app.job_updates.clear();
+        app.view.open_work.clear();
     }
     app.session = Some(session.id().clone());
     app.session_generation = session.generation().to_owned();
     app.plan = None;
     app.plan_completed = false;
     app.shown_async_answers = 0;
+    app.view.completed_work.clear();
     let mut questions = HashMap::new();
-    for message in session.messages() {
+    let mut rows = Vec::with_capacity(session.messages().len());
+    for (index, message) in session.messages().iter().enumerate() {
+        rows.push(app.messages.len());
         match message {
             Message::User(message) if !message.is_wakeup_event() => {
                 if let Some(content) =
@@ -1459,8 +1464,21 @@ fn restore_history(app: &mut App, session: &Session) {
                     app.push_user_with_images(&message.content, message.images.clone());
                 }
             }
-            Message::User(_) | Message::Reasoning { .. } => {}
-            Message::Assistant(message) => app.push_kodrik_message(message.content.clone()),
+            Message::User(_) => {}
+            Message::Reasoning { .. } => app.note_reasoning(),
+            Message::Assistant(message) => {
+                app.push_kodrik_message(message.content.clone());
+                if let Some(work) = session.finished_work(index)
+                    && let Some(&first) = rows.get(work.first)
+                {
+                    app.view.completed_work.push(transcript::CompletedWork {
+                        start: work.started_at,
+                        finish: work.finished_at,
+                        first,
+                        last: app.messages.len() - 1,
+                    });
+                }
+            }
             Message::ToolCall(call)
                 if call.name == "ask_user" && call.arguments["question"].is_string() =>
             {
@@ -1558,6 +1576,25 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     };
     restore_history(&mut saved, session);
     let source_changed = app.session != saved.session;
+    if !source_changed && app.remote_environment.is_some() {
+        // Older servers report timing for only the latest run, not in history.
+        let unchanged = app
+            .messages
+            .iter()
+            .zip(&saved.messages)
+            .take_while(|(old, new)| old.role == new.role && old.content == new.content)
+            .count();
+        for work in &app.view.completed_work {
+            if work.last < unchanged
+                && !saved.view.completed_work.iter().any(|saved| {
+                    saved.first <= work.last && work.first <= saved.last
+                })
+            {
+                saved.view.completed_work.push(*work);
+            }
+        }
+        saved.view.completed_work.sort_unstable_by_key(|work| work.last);
+    }
     app.session_generation = saved.session_generation;
     app.shown_async_answers = saved.shown_async_answers;
     if source_changed {
@@ -1567,6 +1604,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     }
     let jobs_changed = app.merge_job_updates(saved.job_updates);
     if !source_changed
+        && app.view.completed_work == saved.view.completed_work
         && app.full_tools == saved.full_tools
         && app.job_rows == saved.job_rows
         && app.pending_tools == saved.pending_tools
@@ -1605,7 +1643,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
         app.compacting = false;
         app.compaction_progress = None;
     }
-    app.view.tool_overrides.retain(|&index, _| {
+    let same_call = |&index: &usize, _: &mut ()| {
         !source_changed
             && app
                 .messages
@@ -1617,14 +1655,21 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
                             && tool_call_name(&old.content) == tool_call_name(&new.content)
                             && old.content.lines().nth(1) == new.content.lines().nth(1))
                 })
-    });
+    };
+    app.view.tool_overrides.retain(same_call);
+    app.view.tool_groups.retain(same_call);
     app.messages = saved.messages;
+    app.view.completed_work = saved.view.completed_work;
+    app.view.open_work.retain(|finish| {
+        app.view.completed_work.iter().any(|work| work.finish == *finish)
+    });
     app.history_images = saved.history_images;
     app.full_tools = saved.full_tools;
     app.job_rows = saved.job_rows;
     app.live_tools.clear();
     if source_changed {
         app.tools_expanded = false;
+        app.view.open_work.clear();
     }
     app.plan = saved.plan;
     app.plan_details = saved.plan_details;
@@ -1834,9 +1879,8 @@ fn project_progress(
         app.generation_preview.clear();
     }
     match event {
-        preview @ (AgentEvent::ReasoningDelta(_)
-        | AgentEvent::ToolCallStarted { .. }
-        | AgentEvent::ToolArgumentsDelta { .. }) => {
+        AgentEvent::ReasoningDelta(_) => app.note_reasoning(),
+        preview @ (AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolArgumentsDelta { .. }) => {
             preview.update_preview(&mut app.generation_preview);
         }
         AgentEvent::InputConsumed => {

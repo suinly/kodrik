@@ -74,6 +74,14 @@ impl SqliteSessionStore {
         load(db, id)
     }
 
+    pub(crate) fn load_history(db: &Connection, id: &str) -> anyhow::Result<Option<Session>> {
+        let mut session = load(db, id)?;
+        if let Some(session) = &mut session {
+            restore_finished_work(db, session)?;
+        }
+        Ok(session)
+    }
+
     pub(crate) async fn is_draft(&self, id: &str) -> anyhow::Result<bool> {
         let id = id.to_owned();
         self.with_connection(move |db| {
@@ -89,7 +97,7 @@ impl SqliteSessionStore {
         let (conversation, id) = (conversation.clone(), id.clone());
         self.with_connection(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let session = load(&tx, id.as_str())?.context("Session not found")?;
+            let session = Self::load_history(&tx, id.as_str())?.context("Session not found")?;
             let current = crate::agent::inbox::active_session(&tx, conversation.as_str())?;
             let source_pending: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM runs WHERE conversation_id=?1 AND terminal=0)
@@ -497,6 +505,53 @@ pub(super) fn load(db: &Connection, id: &str) -> anyhow::Result<Option<Session>>
     }))
 }
 
+fn restore_finished_work(db: &Connection, session: &mut Session) -> anyhow::Result<()> {
+    use crate::agent::run_state::RunRecord;
+
+    let mut stmt = db.prepare_cached(
+        "SELECT payload FROM runs WHERE session_id=?1 AND terminal=1
+         AND json_extract(payload,'$.phase')='Completed' ORDER BY rowid DESC",
+    )?;
+    let mut rows = stmt.query([session.id().as_str()])?;
+    while let Some(row) = rows.next()? {
+        let payload: Vec<u8> = row.get(0)?;
+        let run: RunRecord = serde_json::from_slice(&payload)?;
+        let Some((last, finished_at)) = run
+            .history_len
+            .and_then(|len| len.checked_sub(1))
+            .zip(run.finished_at)
+        else {
+            continue;
+        };
+        if session.finished_work(last).is_some()
+            || !session.message_time(last).is_some_and(|time| {
+                (run.started_at..=finished_at).contains(&time)
+            })
+        {
+            continue;
+        }
+        // Check timestamps too: a historical length alone can point at a replaced answer.
+        let first = run.history_start.unwrap_or_else(|| {
+            (0..last)
+                .rev()
+                .take_while(|&index| {
+                    session.message_time(index).is_some_and(|time| time >= run.started_at)
+                })
+                .last()
+                .unwrap_or(last)
+        });
+        session.record_finished_work(
+            last,
+            super::FinishedWork {
+                first,
+                started_at: run.started_at,
+                finished_at,
+            },
+        );
+    }
+    Ok(())
+}
+
 // Distinguish a stored default from a new session whose initial selection comes from its parent.
 fn session_model(db: &Connection, id: &str) -> anyhow::Result<Option<Option<String>>> {
     Ok(db.query_row(
@@ -751,7 +806,11 @@ impl SessionStore for SqliteSessionStore {
 
     async fn load(&self, id: &SessionId) -> anyhow::Result<Option<Session>> {
         let id = id.clone();
-        self.with_connection(move |db| load(db, id.as_str())).await
+        self.with_connection(move |db| {
+            let tx = db.transaction()?;
+            Self::load_history(&tx, id.as_str())
+        })
+        .await
     }
 
     async fn save(&self, session: &Session) -> anyhow::Result<()> {
@@ -823,6 +882,14 @@ impl SqliteSessionStore {
             ).optional()?;
             if matches!(run.phase,crate::agent::run_state::RunPhase::EnvironmentPaused{..}) {
                 crate::remote::store::prepare_environment_pause(&tx,&mut run,&mut session)?;
+            }
+            if matches!(run.phase, crate::agent::run_state::RunPhase::Completed)
+                && let (Some(first), Some(finished_at), Some(last)) =
+                    (run.history_start, run.finished_at, session.messages().len().checked_sub(1))
+            {
+                session.record_finished_work(last, super::FinishedWork {
+                    first, started_at: run.started_at, finished_at,
+                });
             }
             let payload = serde_json::to_vec(&run)?;
             let mut history_advanced=false;

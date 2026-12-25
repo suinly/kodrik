@@ -70,6 +70,8 @@ pub(crate) struct RunRecord {
     pub turn_model: Option<super::tools::model_selection::ModelTier>,
     #[serde(default)]
     pub history_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_start: Option<usize>,
     #[serde(default)]
     pub recovery_attempts: u32,
     #[serde(default)]
@@ -175,6 +177,7 @@ impl Checkpoint {
                 model_attempts: 0,
                 turn_model: None,
                 history_len: None,
+                history_start: Some(session.messages().len()),
                 recovery_attempts: 0,
                 attempt_active: false,
                 interrupted_phase: None,

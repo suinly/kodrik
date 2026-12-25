@@ -92,6 +92,7 @@ pub fn render_message(message: &AppMessage, paragraph: &Paragraph<'_>, buf: &mut
         AppMessageRole::QuestionReply => ("?", USER_TEXT_COLOR),
         AppMessageRole::PendingUser => ("◷", theme::accent()),
         AppMessageRole::Approval => ("!", Color::Yellow),
+        AppMessageRole::Reasoning => ("·", theme::muted()),
         AppMessageRole::Kodrik => ("●", theme::accent()),
         AppMessageRole::Tool(state) => ("●", tool_status_color(state)),
     };
@@ -128,6 +129,7 @@ pub(super) fn picker<'a>(items: impl IntoIterator<Item = ListItem<'a>>) -> List<
 }
 
 pub fn render(app: &mut App, frame: &mut Frame) {
+    app.remember_completed_work();
     render_content(app, frame);
     theme::apply(frame);
 }
@@ -296,12 +298,11 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else {
         super::composer::suggestions(app, area)
     };
-    let idle = matches!(app.status, Status::Ready)
+    let idle = matches!(app.status, Status::Ready | Status::Done)
         && !has_picker
         && !question_visible
         && app.navigation.selected.is_none()
         && app.navigation.editing.is_none()
-        && app.scroll == 0
         && app.background_jobs == 0
         && app.async_questions.is_empty()
         && app.input_images.is_empty()
@@ -346,10 +347,11 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else {
         0
     };
+    let plan_top_gap = u16::from(app.plan.is_some() && available_plan_height >= 3);
     let plan_height = if app.plan.is_some() && available_plan_height > 0 {
         summary_height
             .saturating_add(details_height)
-            .saturating_add(1)
+            .saturating_add(1 + plan_top_gap)
             .min(available_plan_height)
     } else {
         // The plan already includes the blank row above the editor.
@@ -358,10 +360,6 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     let history_height = area.height.saturating_sub(footer_height + plan_height);
     // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
     let mut messages = app.display_messages();
-    let second_targets = app.compact_tools(&mut messages);
-    if app.view.selection_id().is_none() {
-        app.view.second_targets = second_targets;
-    }
     app.view
         .tool_started
         .retain(|id, _| app.pending_tools.contains_key(id));
@@ -381,6 +379,14 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 .insert_str(end, &format!(" · {seconds}{}", language.pick("s", "с")));
         }
     }
+    let mut tool_rows = app.compact_tools(&mut messages);
+    app.fold_completed_work(&mut messages, &mut tool_rows);
+    for (&index, tool) in &mut tool_rows {
+        tool.leading_gap = (tool.work.is_some() || tool.summary.is_some())
+            && index > 0
+            && uses_user_background(messages[index - 1].role);
+    }
+    app.view.tool_rows = tool_rows;
     let history_messages = messages.len();
     messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
         role: AppMessageRole::PendingUser,
@@ -469,13 +475,14 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             Constraint::Length(1),
         ])
         .split(footer);
-    app.view.plan_area = Rect::new(
+    let plan_area = Rect::new(
         layout[1].x,
-        layout[1].y,
+        layout[1].y.saturating_add(plan_top_gap),
         layout[1].width,
-        layout[1].height.saturating_sub(1),
+        layout[1].height.saturating_sub(1 + plan_top_gap),
     );
-    if layout[1].height > 1 {
+    app.view.plan_area = plan_area;
+    if plan_area.height > 0 {
         frame.render_widget(
             Paragraph::new(if app.view.plan_expanded {
                 " ▾"
@@ -483,16 +490,16 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 " ≡"
             })
             .style(Style::default().fg(theme::accent()).bold()),
-            Rect::new(layout[1].x, layout[1].y, layout[1].width.min(3), 1),
+            Rect::new(plan_area.x, plan_area.y, plan_area.width.min(3), 1),
         );
     }
     frame.render_widget(
         plan,
         Rect::new(
-            layout[1].x.saturating_add(3),
-            layout[1].y,
-            layout[1].width.saturating_sub(3),
-            summary_height.min(layout[1].height.saturating_sub(1)),
+            plan_area.x.saturating_add(3),
+            plan_area.y,
+            plan_area.width.saturating_sub(3),
+            summary_height.min(plan_area.height),
         ),
     );
 
@@ -500,13 +507,10 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         frame.render_widget(
             details,
             Rect::new(
-                layout[1].x.saturating_add(3),
-                layout[1].y.saturating_add(summary_height),
-                layout[1].width.saturating_sub(3),
-                layout[1]
-                    .height
-                    .saturating_sub(1)
-                    .saturating_sub(summary_height),
+                plan_area.x.saturating_add(3),
+                plan_area.y.saturating_add(summary_height),
+                plan_area.width.saturating_sub(3),
+                plan_area.height.saturating_sub(summary_height),
             ),
         );
     }
@@ -657,7 +661,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             )
         } else {
             match &app.status {
-                Status::Ready => ("", "", String::new()),
+                Status::Ready | Status::Done => ("", "", String::new()),
                 Status::Recovering => (
                     FRAMES[app.animation_frame % FRAMES.len()],
                     if app.scroll > 0 {
@@ -681,7 +685,6 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                     icon_color = color;
                     (star, working_state.as_str(), String::new())
                 }
-                Status::Done => ("●", language.pick("Done", "Готово"), String::new()),
                 Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
             }
         };
@@ -703,6 +706,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         .filter(|_| {
             !question_visible
                 && !app.compacting
+                && !matches!(app.status, Status::Done)
                 && (app.task_finished_at.is_some()
                     || matches!(
                         app.status,
@@ -734,6 +738,13 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             app.background_jobs
         )
     };
+    let scroll_hint = (app.scroll > 0
+        && suggestions.is_empty()
+        && !has_picker
+        && !question_visible
+        && app.navigation.selected.is_none()
+        && app.navigation.editing.is_none())
+    .then(|| language.pick("Esc to latest", "Esc в конец"));
     if !suggestions.is_empty() {
         frame.render_widget(Paragraph::new(suggestions), layout[0]);
     } else if command_height > 0 {
@@ -743,7 +754,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 Span::raw(state),
                 Span::styled(
                     format!(
-                        "{versions}{elapsed}{background}{questions}{}{}{}{}",
+                        "{versions}{elapsed}{background}{questions}{}{}{}",
                         if !question_visible && app.can_show_recall_hint() {
                             language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
                         } else {
@@ -769,16 +780,6 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                                     .join("  ▧ "),
                                 language.pick("clear", "очистить")
                             )
-                        },
-                        if app.scroll > 0
-                            && !has_picker
-                            && !question_visible
-                            && app.navigation.selected.is_none()
-                            && app.navigation.editing.is_none()
-                        {
-                            language.pick(" · Esc to latest", " · Esc в конец")
-                        } else {
-                            ""
                         },
                         if context_warning {
                             language
@@ -971,7 +972,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         layout[2].width.saturating_sub(1),
         layout[2].height,
     );
-    super::footer::render(app, frame, footer);
+    super::footer::render(app, frame, footer, scroll_hint);
 
     app.view.restore_footer(frame.buffer_mut());
     app.view.finish_frame(
@@ -1079,6 +1080,7 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
             layout[4].width.saturating_sub(1),
             layout[4].height,
         ),
+        None,
     );
     app.view.finish_frame(frame.buffer_mut(), None);
 }
@@ -1483,227 +1485,61 @@ mod tests {
     }
 
     #[test]
-    fn compact_command_keeps_live_diagnostics_and_failed_output() {
-        let mut app = App {
-            language: crate::i18n::Language::Ru,
-            ..Default::default()
-        };
-        app.push_tool_message("exec_command — выполняется\n$ cargo test".into());
-        app.full_tools.insert(0, "$ cargo test".into());
-        let compact = |app: &App| {
-            let mut rows = app.display_messages();
-            app.compact_tools(&mut rows);
-            rows.remove(0).content
-        };
-        app.live_tools.insert(
-            0,
-            crate::agent::tools::exec_command::LiveOutput {
-                stdout: "building".into(),
-                stderr: String::new(),
-            },
-        );
-        assert_eq!(compact(&app), "Выполняю  cargo test  · Ctrl+T");
-        app.tools_expanded = true;
-        assert!(compact(&app).contains("building"));
-        app.tools_expanded = false;
-        app.live_tools.get_mut(&0).unwrap().stderr = "diagnostic".into();
-        assert!(compact(&app).contains("diagnostic"));
-        app.live_tools.clear();
-        app.messages[0].role = AppMessageRole::Tool(ToolState::Success);
-        app.messages[0].content = "exec_command — код выхода 0\n$ cargo test\n│ ok".into();
-        assert_eq!(compact(&app), "Выполнено  cargo test  · Ctrl+T");
-        app.messages[0].role = AppMessageRole::Tool(ToolState::Failed);
-        app.messages[0].content = "exec_command — код выхода 1\n$ cargo test\n│ panic".into();
-        assert!(compact(&app).contains("panic"));
-    }
-
-    #[test]
-    fn grouped_commands_and_edits_keep_warnings_and_expand_losslessly() {
+    fn collapsed_tool_groups_keep_call_order_and_do_not_cross_chat_messages() {
         let mut app = App::default();
-        for (i, content) in [
-            "exec_command · mac — exit 0\n$ one\n│ first",
-            "exec_command · mac — exit 0\n$ two\n│ second",
-            "exec_command · mac — exit 0\n$ three\n│ warning: review",
-            "apply_patch — Edited a.rs (+1 -2)\nΔ patch: a.rs",
-            "apply_patch — Added b.rs (+2 -0)\nΔ patch: b.rs",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            app.messages.push(AppMessage {
-                role: AppMessageRole::Tool(ToolState::Success),
-                content: content.into(),
-            });
-            app.full_tools
-                .insert(i, content.split_once('\n').unwrap().1.into());
-        }
-        let mut rows = app.display_messages();
-        app.compact_tools(&mut rows);
-        assert_eq!(rows[0].content, "Ran · mac  ×2  one, two  · Ctrl+T");
-        assert!(rows[1].content.is_empty());
-        assert!(rows[2].content.contains("warning: review"));
-        assert!(
-            rows[3].content.contains("File changes  ×2")
-                && rows[3].content.contains("a.rs (+1 -2)")
-                && rows[3].content.contains("b.rs (+2 -0)")
-        );
-        assert!(rows[4].content.is_empty());
-        app.tools_expanded = true;
-        let mut expanded = app.display_messages();
-        app.compact_tools(&mut expanded);
-        for (actual, original) in expanded.iter().zip(&app.messages) {
-            assert_eq!(actual.content, original.content);
-        }
-    }
-
-    #[test]
-    fn compact_tool_labels_follow_status_without_hiding_details() {
-        use crate::i18n::Language;
-        for (language, tool, state, status, label) in [
-            (
-                Language::En,
-                "web_search",
-                ToolState::Running,
-                "running",
-                "Searching the web",
-            ),
-            (
-                Language::En,
-                "read_file",
-                ToolState::Success,
-                "done",
-                "Read",
-            ),
-            (
-                Language::En,
-                "read_skill",
-                ToolState::Success,
-                "done",
-                "Read skill",
-            ),
-            (
-                Language::En,
-                "spawn_agent",
-                ToolState::Failed,
-                "failed",
-                "Agent launch",
-            ),
-            (
-                Language::Ru,
-                "view_image",
-                ToolState::Success,
-                "готово",
-                "Просмотрено изображение",
-            ),
-            (
-                Language::En,
-                "mcp__test__custom",
-                ToolState::Success,
-                "done",
-                "mcp__test__custom",
-            ),
+        for (tool, state) in [
+            ("custom_tool_with_a_long_name", ToolState::Running),
+            ("custom_tool_with_a_long_name", ToolState::Success),
+            ("read_file", ToolState::Success),
+            ("custom_tool_with_a_long_name", ToolState::Failed),
         ] {
-            let mut app = App {
-                language,
-                ..Default::default()
-            };
-            let header = format!("{tool} · laptop — {status}");
             app.messages.push(AppMessage {
                 role: AppMessageRole::Tool(state),
-                content: format!("{header}\n│ Details"),
+                content: format!("{tool} — status\nprivate result"),
             });
-            app.full_tools.insert(0, "│ Details".into());
-            let mut rows = app.display_messages();
-            app.compact_tools(&mut rows);
-            let expected = if state == ToolState::Failed {
-                format!("{label} · laptop — {status}\n│ Details")
-            } else {
-                format!("{label} · laptop  · Ctrl+T")
-            };
-            assert_eq!(rows[0].content, expected);
-
-            app.tools_expanded = true;
-            let mut rows = app.display_messages();
-            app.compact_tools(&mut rows);
-            assert_eq!(rows[0].content, format!("{header}\n│ Details"));
         }
+        app.push_kodrik_message("Divider".into());
+        app.push_tool_message("custom_tool_with_a_long_name — running\nother result".into());
+        let mut terminal = Terminal::new(TestBackend::new(20, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let rows = screen_lines(&terminal).collect::<Vec<_>>();
+        let before_divider = rows.iter().position(|row| row.contains("Divider")).unwrap();
+        let first_group = rows
+            .iter()
+            .position(|row| row.contains("custom_tool"))
+            .unwrap();
+        let groups = rows[first_group..before_divider]
+            .iter()
+            .map(|row| row.trim())
+            .take_while(|row| !row.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(groups.len(), 3, "{groups:?}");
+        assert_eq!(groups[1], "▸ read_file  ×1");
+        assert!(groups[2].contains("custom_tool"));
+        assert_eq!(
+            rows[before_divider..]
+                .iter()
+                .filter(|row| row.contains("custom_tool"))
+                .count(),
+            1
+        );
+        assert!(!rows.iter().any(|row| row.contains("result")));
     }
 
     #[test]
-    fn ungrouped_patch_keeps_diff_colors_after_relabeling() {
-        let mut app = App::default();
+    fn expanded_patch_keeps_diff_colors() {
+        let mut app = App {
+            tools_expanded: true,
+            ..Default::default()
+        };
         app.messages.push(AppMessage {
             role: AppMessageRole::Tool(ToolState::Success),
             content: "apply_patch — Edited warning.rs\n│ +new\n│ -old".into(),
         });
         app.full_tools.insert(0, "│ +new\n│ -old".into());
-        let mut rows = app.display_messages();
-        app.compact_tools(&mut rows);
-        assert!(rows[0].content.starts_with("File changes —"));
-        let text = message_text(&rows[0]);
+        let text = message_text(&app.display_messages()[0]);
         assert_eq!(text.lines[1].spans[1].style.fg, Some(Color::Green));
         assert_eq!(text.lines[2].spans[1].style.fg, Some(Color::Red));
-    }
-
-    #[test]
-    fn compact_search_shows_query_instead_of_result_metadata() {
-        let mut app = App::default();
-        for truncated in [false, true] {
-            super::super::show_progress(
-                &mut app,
-                crate::agent::AgentEvent::ToolStarted {
-                    call_id: "search".into(),
-                    name: "search_files · laptop".into(),
-                    arguments: serde_json::json!({"path":"src", "query":"привет"}),
-                },
-            );
-            super::super::show_progress(
-                &mut app,
-                crate::agent::AgentEvent::ToolFinished {
-                    call_id: "search".into(),
-                    failed: false,
-                    output: serde_json::json!({"matches":[], "truncated":truncated}),
-                },
-            );
-        }
-        let mut rows = app.display_messages();
-        app.compact_tools(&mut rows);
-        assert_eq!(rows[0].content, "Searched files · laptop  привет  · Ctrl+T");
-        assert!(rows[1].content.contains(r#""truncated": true"#));
-    }
-
-    #[test]
-    fn compact_reads_preserve_devices_warnings_and_message_indices() {
-        let mut app = App::default();
-        for (index, (device, result)) in [
-            ("local", "alpha"),
-            ("local", "beta"),
-            ("server", "gamma"),
-            ("server", "warning: truncated"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            app.messages.push(AppMessage {
-                role: AppMessageRole::Tool(ToolState::Success),
-                content: format!("read_file · {device} — done\n≡ path: file{index}\n│ {result}"),
-            });
-            app.full_tools.insert(index, result.into());
-        }
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for expanded in [false, true] {
-            app.tools_expanded = expanded;
-            terminal.draw(|frame| render(&mut app, frame)).unwrap();
-            let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
-            assert_eq!(text.contains("×2"), !expanded, "{text}");
-            assert!(
-                text.contains("local")
-                    && text.contains("server")
-                    && text.contains("warning: truncated")
-            );
-            assert_eq!(text.contains("beta"), expanded);
-            assert_eq!(app.messages.len(), 4);
-        }
     }
 
     #[test]
@@ -2058,7 +1894,7 @@ mod tests {
                 })
             };
             let y = find("example_tool").unwrap();
-            assert_eq!(buffer[(1, y)].symbol(), "●");
+            assert_eq!(buffer[(1, y)].symbol(), if expanded { "●" } else { "▸" });
             assert_eq!(buffer[(1, y)].fg, theme::color(Color::Green));
             assert_eq!(find("│ first line").is_some(), expanded);
             assert_eq!(find("│ last line").is_some(), expanded);
@@ -2068,7 +1904,7 @@ mod tests {
                 assert_eq!(buffer[(5, y + 1)].fg, theme::muted());
                 assert!(!buffer[(5, y + 1)].modifier.contains(Modifier::DIM));
             } else {
-                assert!(find("example_tool  · Ctrl+T").is_some());
+                assert!(find("example_tool  ×1").is_some());
             }
             app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
         }
@@ -2152,11 +1988,11 @@ mod tests {
         let mut app = App::default();
         app.push_kodrik_message("Last reply".into());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for (status, label) in [(Status::Working, "Working"), (Status::Done, "● Done")] {
-            app.status = status;
+        {
+            app.status = Status::Working;
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let rows = screen_lines(&terminal).collect::<Vec<_>>();
-            let y = rows.iter().position(|row| row.contains(label)).unwrap();
+            let y = rows.iter().position(|row| row.contains("Working")).unwrap();
             assert!(rows[y - 2].contains("Last reply"));
             assert!(rows[y - 1].trim().is_empty());
             assert!(rows[y + 1].trim().is_empty());
@@ -2173,7 +2009,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_status_shows_live_background_count_next_to_elapsed_time() {
+    fn agent_status_keeps_live_background_count_without_done_or_elapsed_time() {
         let mut app = App {
             language: crate::i18n::Language::Ru,
             model: "provider/model".into(),
@@ -2191,21 +2027,13 @@ mod tests {
                 .collect::<String>();
             assert!(row.contains("provider/model"), "{row}");
             assert!(!row.contains("В фоне"), "{row}");
-            let status = terminal
-                .backend()
-                .buffer()
-                .content
-                .chunks(80)
-                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
-                .find(|row| row.contains("Готово · 0:05"))
-                .unwrap();
+            let screen = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+            assert!(!screen.contains("Готово"), "{screen}");
+            assert!(!screen.contains("0:05"), "{screen}");
             if count > 0 {
-                assert!(
-                    status.contains(&format!("0:05 · В фоне: {count}")),
-                    "{status}"
-                );
+                assert!(screen.contains(&format!("В фоне: {count}")), "{screen}");
             } else {
-                assert!(!status.contains("В фоне"), "{status}");
+                assert!(!screen.contains("В фоне"), "{screen}");
             }
         }
     }
@@ -2749,7 +2577,6 @@ mod tests {
     fn total_task_time_follows_each_status() {
         for (phase, busy, label) in [
             (serde_json::json!("NeedModel"), true, "Working"),
-            (serde_json::json!("Completed"), false, "Done"),
             (serde_json::json!("Cancelled"), false, "Stopped"),
             (
                 serde_json::json!({"Failed":{"reason":"test"}}),
@@ -3109,7 +2936,10 @@ mod tests {
 
     #[test]
     fn plan_stays_between_status_and_input_when_history_grows_and_scrolls() {
-        let mut app = App::default();
+        let mut app = App {
+            session_cost: Some((0.13, false)),
+            ..Default::default()
+        };
         app.update_plan(
             crate::agent::tools::TaskPlan::parse(serde_json::json!({
                 "plan": [
@@ -3122,10 +2952,9 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let output = (0..90).map(|index| format!("Output {index}\n")).collect::<String>();
+        app.push_kodrik_message(format!("```text\n{output}```"));
         for scroll in [0, 15] {
-            for index in 0..30 {
-                app.push_kodrik_message(format!("Output {index}"));
-            }
             app.scroll = scroll;
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -3143,7 +2972,11 @@ mod tests {
                 .unwrap();
             assert!(plan < input);
             if scroll > 0 {
-                assert!(rows[plan - 1].contains("Esc to latest"));
+                assert!(rows[plan - 1].trim().is_empty(), "{:?}", rows[plan - 1]);
+                assert!(rows[23].trim_end().ends_with("$0.13 · Esc to latest"), "{:?}", rows[23]);
+                assert!(!rows[..23].iter().any(|row| row.contains("Esc to latest")));
+            } else {
+                assert!(!rows.iter().any(|row| row.contains("Esc to latest")));
             }
             assert!(rows[plan + 1].trim().is_empty());
             assert!(

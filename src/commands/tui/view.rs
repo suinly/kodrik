@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     ops::Range,
     sync::{
         Arc,
@@ -17,7 +18,9 @@ use ratatui::{
 
 use super::{
     app::{AppMessage, AppMessageRole},
-    theme, ui,
+    theme,
+    transcript::ToolRow,
+    ui,
 };
 
 #[derive(Clone)]
@@ -115,14 +118,33 @@ struct Block {
     role: Option<AppMessageRole>,
     rows: Vec<Row>,
     previews: Vec<(usize, u16, u16)>,
+    tool: Option<ToolRow>,
 }
 
 // Tool output may exceed u16::MAX rows. Build semantic rows directly, never a full buffer.
 fn tool_block(message: &AppMessage, width: u16) -> Block {
+    Block {
+        content: message.content.clone(),
+        role: Some(message.role),
+        rows: tool_rows(message, width, 3, "●", false),
+        previews: Vec::new(),
+        tool: None,
+    }
+}
+
+fn tool_rows(
+    message: &AppMessage,
+    width: u16,
+    indent: u16,
+    marker: &str,
+    single: bool,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     if width > 0 && !message.content.is_empty() {
-        rows.push(Row::blank(width, Color::Reset));
-        let x = 3.min(width.saturating_sub(1));
+        if marker == "●" {
+            rows.push(Row::blank(width, Color::Reset));
+        }
+        let x = indent.min(width.saturating_sub(1));
         let available = (width - x) as usize;
         let color = match message.role {
             AppMessageRole::Tool(state) => ui::tool_status_color(state),
@@ -150,6 +172,7 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                 available - first_margin,
                 available - next_margin,
             )
+            .take(if single { 1 } else { usize::MAX })
             .enumerate()
             {
                 let margin = if row == 0 { first_margin } else { next_margin };
@@ -163,9 +186,9 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
                         ),
                         Style::default().fg(theme::accent()),
                     )
-                } else if rows.len() == 1 && x >= 2 {
+                } else if index == 0 && row == 0 && x >= 2 {
                     Span::styled(
-                        format!(" ●{}", " ".repeat(x as usize - 2)),
+                        format!("{}{marker} ", " ".repeat(x as usize - 2)),
                         Style::default().fg(color),
                     )
                 } else {
@@ -204,16 +227,70 @@ fn tool_block(message: &AppMessage, width: u16) -> Block {
             }
         }
     }
+    rows
+}
+
+fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block {
+    let mut rows = Vec::new();
+    if tool.leading_gap {
+        rows.push(Row::blank(width, Color::Reset));
+    }
+    if let Some((label, disclosure)) = &tool.work {
+        rows.extend(tool_rows(
+            &AppMessage {
+                role: AppMessageRole::Tool(super::app::ToolState::Success),
+                content: label.clone(),
+            },
+            width,
+            3,
+            match disclosure {
+                Some((true, _)) => "▾",
+                Some((false, _)) => "▸",
+                None => "·",
+            },
+            true,
+        ));
+    }
+    if let Some((state, summary, opened)) = &tool.summary {
+        rows.extend(tool_rows(
+            &AppMessage {
+                role: AppMessageRole::Tool(*state),
+                content: summary.clone(),
+            },
+            width,
+            3 + 2 * u16::from(tool.nested),
+            if *opened { "▾" } else { "▸" },
+            true,
+        ));
+    }
+    if matches!(
+        message.role,
+        AppMessageRole::Tool(_) | AppMessageRole::Reasoning
+    ) {
+        rows.extend(tool_rows(
+            message,
+            width,
+            5 + 2 * u16::from(tool.nested && matches!(message.role, AppMessageRole::Tool(_))),
+            if tool.details { "▾" } else { "▸" },
+            !tool.details,
+        ));
+    } else {
+        rows.extend(message_block(message, width).rows);
+    }
     Block {
         content: message.content.clone(),
         role: Some(message.role),
         rows,
         previews: Vec::new(),
+        tool: Some(tool.clone()),
     }
 }
 
 fn message_block(message: &AppMessage, width: u16) -> Block {
-    if matches!(message.role, AppMessageRole::Tool(_)) {
+    if matches!(
+        message.role,
+        AppMessageRole::Tool(_) | AppMessageRole::Reasoning
+    ) {
         return tool_block(message, width);
     }
     let text = if message.role == AppMessageRole::QuestionReply {
@@ -276,6 +353,7 @@ fn message_block(message: &AppMessage, width: u16) -> Block {
         role: Some(message.role),
         rows,
         previews: Vec::new(),
+        tool: None,
     }
 }
 
@@ -327,10 +405,14 @@ pub struct InputRows<'a> {
 
 #[derive(Default)]
 pub struct View {
+    pub(super) completed_work: Vec<super::transcript::CompletedWork>,
+    pub(super) open_work: HashSet<chrono::DateTime<chrono::Utc>>,
     pub plan_expanded: bool,
     pub(super) tool_overrides: std::collections::HashMap<usize, ()>,
-    pub(super) second_targets: std::collections::HashMap<usize, Range<usize>>,
+    pub(super) tool_groups: std::collections::HashMap<usize, ()>,
+    pub(super) tool_rows: std::collections::HashMap<usize, ToolRow>,
     focus_tool: Option<usize>,
+    pointer: Option<Position>,
     pub plan_area: Rect,
     document: Document,
     selection: Option<Selection>,
@@ -360,6 +442,10 @@ impl View {
 
     pub fn clear_selection(&mut self) -> bool {
         self.selection.take().is_some()
+    }
+
+    pub(super) fn clear_pointer(&mut self) {
+        self.pointer = None;
     }
 
     pub fn prepare(
@@ -434,6 +520,7 @@ impl View {
                         role: None,
                         rows: (0..rows).map(|y| Row::capture(&logo, y)).collect(),
                         previews: Vec::new(),
+                        tool: None,
                     });
                     if let Some(first) = self.document.blocks.first_mut() {
                         *first = block;
@@ -442,19 +529,29 @@ impl View {
                     }
                 }
                 for (index, message) in messages.iter().enumerate() {
-                    let previews = self
-                        .preview_sizes
-                        .get(&index)
-                        .map_or(&[][..], Vec::as_slice);
+                    let tool = self.tool_rows.get(&index);
+                    let previews = if tool
+                        .is_none_or(|tool| tool.details || matches!(tool.work, Some((_, None))))
+                    {
+                        self.preview_sizes
+                            .get(&index)
+                            .map_or(&[][..], Vec::as_slice)
+                    } else {
+                        &[]
+                    };
                     let cached = self.document.blocks.get(index + 1);
                     if cached.is_some_and(|entry| {
                         entry.role == Some(message.role)
                             && entry.content == message.content
                             && entry.previews == previews
+                            && entry.tool.as_ref() == tool
                     }) {
                         continue;
                     }
-                    let mut entry = message_block(message, area.width);
+                    let mut entry = match tool {
+                        Some(tool) => grouped_tool_block(message, area.width, tool),
+                        None => message_block(message, area.width),
+                    };
                     entry.previews.extend_from_slice(previews);
                     for &(_, _, height) in previews {
                         entry
@@ -543,7 +640,7 @@ impl View {
         else {
             return;
         };
-        let start = start.saturating_add(1);
+        let start = start + usize::from(self.document.blocks[index + 1].tool.is_none());
         let height = usize::from(self.history_height);
         let len = self.document.history_len();
         if end.saturating_sub(start) > height || start < self.top {
@@ -555,6 +652,16 @@ impl View {
     }
 
     pub fn render_history(&self, buffer: &mut Buffer, selected: Option<usize>) {
+        let hovered = self
+            .pointer
+            .filter(|&pointer| {
+                !self.picker && self.selection.is_none() && self.area.contains(pointer)
+            })
+            .and_then(|pointer| {
+                let point = self.point(pointer)?;
+                self.tool_target(self.active_document(), point)?;
+                Some(point.row)
+            });
         let selected = selected
             .and_then(|index| {
                 self.document
@@ -572,9 +679,12 @@ impl View {
                     Rect::new(self.area.x, self.area.y + y, self.area.width, 1),
                     buffer,
                 );
-                if selected.as_ref().is_some_and(|range| {
-                    range.contains(&(self.top + usize::from(y - self.padding)))
-                }) {
+                let index = self.top + usize::from(y - self.padding);
+                if hovered == Some(index)
+                    || selected
+                        .as_ref()
+                        .is_some_and(|range| range.contains(&index))
+                {
                     buffer.set_style(
                         Rect::new(self.area.x, self.area.y + y, self.area.width, 1),
                         Style::default().bg(theme::focus()),
@@ -718,33 +828,42 @@ impl View {
         (!text.is_empty()).then_some(text)
     }
 
-    fn clicked_tool(&self) -> Option<usize> {
+    fn clicked_tool(&self) -> Option<(usize, Disclosure)> {
         let selection = self.selection.as_ref()?;
         if self.picker || !selection.dragging || selection.moved {
             return None;
         }
-        let point = selection.anchor;
-        let document = &selection.document;
+        self.tool_target(&selection.document, selection.anchor)
+    }
+
+    fn tool_target(&self, document: &Document, point: Point) -> Option<(usize, Disclosure)> {
         let block = document.ends.partition_point(|end| *end <= point.row);
         let entry = document.blocks.get(block)?;
         let row = document.row(point.row)?;
-        if !matches!(entry.role, Some(AppMessageRole::Tool(_)))
-            || !row.semantic
-            || point.column >= row.display.width() as u16
-        {
+        if !row.semantic || point.column >= row.display.width() as u16 {
             return None;
         }
         // Block zero is reserved for the startup banner.
         let index = block.checked_sub(1)?;
-        let second = self
-            .second_targets
-            .get(&index)
-            .is_some_and(|range| range.contains(&row.byte_at(point.column, false)));
-        Some(index + usize::from(second))
+        let mut header = document.ends[index];
+        if let Some(tool) = &entry.tool {
+            header += usize::from(tool.leading_gap);
+            if let Some((_, disclosure)) = tool.work {
+                if point.row == header {
+                    return disclosure.map(|(_, finish)| (index, Disclosure::Work(finish)));
+                }
+                header += 1;
+            }
+            if tool.summary.is_some() && point.row == header {
+                return Some((index, Disclosure::Group));
+            }
+        }
+        matches!(entry.role, Some(AppMessageRole::Tool(_))).then_some((index, Disclosure::Call))
     }
 
     pub fn mouse(&mut self, event: MouseEvent, scroll: &mut usize) -> Option<String> {
         let pointer = Position::new(event.column, event.row);
+        self.pointer = Some(pointer);
         if !self.picker
             && self.plan_area.contains(pointer)
             && event.kind == MouseEventKind::Down(MouseButton::Left)
@@ -783,9 +902,23 @@ impl View {
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(pointer),
             MouseEventKind::Up(MouseButton::Left) => {
                 self.drag_to(pointer);
-                if let Some(index) = self.clicked_tool() {
-                    if self.tool_overrides.insert(index, ()).is_some() {
-                        self.tool_overrides.remove(&index);
+                if let Some((index, target)) = self.clicked_tool() {
+                    match target {
+                        Disclosure::Work(finish) => {
+                            if !self.open_work.remove(&finish) {
+                                self.open_work.insert(finish);
+                            }
+                        }
+                        Disclosure::Group | Disclosure::Call => {
+                            let opened = if matches!(target, Disclosure::Group) {
+                                &mut self.tool_groups
+                            } else {
+                                &mut self.tool_overrides
+                            };
+                            if opened.remove(&index).is_none() {
+                                opened.insert(index, ());
+                            }
+                        }
                     }
                     self.focus_tool = Some(index);
                 }
@@ -844,6 +977,12 @@ impl View {
         self.drag_to(pointer);
         *scroll != before
     }
+}
+
+enum Disclosure {
+    Work(chrono::DateTime<chrono::Utc>),
+    Group,
+    Call,
 }
 
 fn ordered(a: Point, b: Point) -> (Point, Point) {
@@ -1206,13 +1345,108 @@ mod tests {
     }
 
     #[test]
-    fn click_toggles_only_the_targeted_command_and_drag_still_copies() {
+    fn completed_work_collapses_under_finished_before_the_answer() {
+        use chrono::TimeZone;
+        let start = chrono::Local
+            .with_ymd_and_hms(2026, 12, 25, 14, 0, 0)
+            .single()
+            .unwrap()
+            .to_utc();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            task_started_at: Some(start),
+            ..Default::default()
+        };
+        app.push_user_message("question".into());
+        super::super::show_progress(
+            &mut app,
+            crate::agent::AgentEvent::ReasoningDelta("Checking the inputs".into()),
+        );
+        app.push_tool_message("read_file — done\nresult".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let question_bottom = find(&terminal, "question").1 + 1;
+        let reasoning = find(&terminal, "Reasoning").1;
+        assert!(reasoning > question_bottom + 1);
+        assert_eq!(terminal.backend().buffer()[(0, reasoning - 1)].bg, Color::Reset);
+
+        app.push_kodrik_message("final answer".into());
+        app.task_finished_at = Some(start + chrono::TimeDelta::seconds(73));
+        app.status = super::super::app::Status::Done;
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let text = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        assert!(!text(&terminal).contains("read_file"));
+        assert!(!text(&terminal).contains("Reasoning"));
+        assert!(text(&terminal).contains("final answer"));
+        let (x, y) = find(&terminal, "Finished");
+        assert_eq!(y, find(&terminal, "question").1 + 3);
+        assert_eq!(terminal.backend().buffer()[(0, y - 1)].bg, Color::Reset);
+        assert!(y < find(&terminal, "final answer").1);
+        assert!(!text(&terminal).contains("Activity"));
+        assert_eq!(text(&terminal).matches("Finished").count(), 1);
+        assert!(!text(&terminal).contains("Done"));
+        assert!(!text(&terminal).contains("1:13"));
+        assert_eq!(find(&terminal, "1 min 13 sec").1, y);
+        assert_eq!(find(&terminal, "December 25, 2026 at 14:01").1, y);
+        let before = terminal.backend().buffer()[(x, y)].bg;
+        mouse(&mut app, MouseEventKind::Moved, x, y);
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert_ne!(terminal.backend().buffer()[(x, y)].bg, before);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(find(&terminal, "Finished").1 < find(&terminal, "Reasoning").1);
+        assert!(find(&terminal, "Reasoning").1 < find(&terminal, "read_file").1);
+        assert!(find(&terminal, "Reasoning").0 > x);
+        assert!(find(&terminal, "read_file").0 > x);
+        assert!(find(&terminal, "read_file").1 < find(&terminal, "final answer").1);
+        app.start_pending_input("next question");
+        app.push_user_message("next question".into());
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(find(&terminal, "Finished").1 < find(&terminal, "next question").1);
+        let (x, y) = find(&terminal, "Finished");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(!text(&terminal).contains("read_file"));
+        assert!(find(&terminal, "Finished").1 < find(&terminal, "next question").1);
+        app.language = crate::i18n::Language::Ru;
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert_eq!(
+            find(&terminal, "Завершено · 1 мин 13 с").1,
+            find(&terminal, "25 декабря 2026 в 14:01").1,
+        );
+    }
+
+    #[test]
+    fn click_opens_tool_group_then_only_the_targeted_call() {
+        use super::super::app::ToolState;
         let mut app = App::default();
-        for (index, cmd) in ["echo привет", "pwd"].into_iter().enumerate() {
-            let full = format!("$ {cmd}\n│ result-{index}");
+        for (index, (tool, arg, state, status)) in [
+            (
+                "exec_command",
+                "$ echo привет",
+                ToolState::Success,
+                "exit 0",
+            ),
+            ("exec_command", "$ pwd", ToolState::Failed, "exit 1"),
+            ("read_file", "≡ path: source.rs", ToolState::Success, "done"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let full = format!("{arg}\n│ result-{index}");
             app.messages.push(AppMessage {
-                role: AppMessageRole::Tool(super::super::app::ToolState::Success),
-                content: format!("exec_command — exit 0\n{full}"),
+                role: AppMessageRole::Tool(state),
+                content: format!("{tool} — {status}\n{full}"),
             });
             app.full_tools.insert(index, full);
         }
@@ -1226,29 +1460,43 @@ mod tests {
             }
         };
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        click(&mut app, find(&terminal, "pwd"));
+        let header = find(&terminal, "exec_command  ×2");
+        let text = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        assert!(text(&terminal).contains("1 failed"));
+        assert!(!text(&terminal).contains("pwd"));
+        click(&mut app, header);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert!(!app.view.document.blocks[1].content.contains("result-0"));
-        assert!(app.view.document.blocks[2].content.contains("result-1"));
         let (x, y) = find(&terminal, "$ pwd");
+        assert!(find(&terminal, "$ echo привет").1 < y);
+        assert!(y < find(&terminal, "read_file").1);
+        assert!(!text(&terminal).contains("result-"));
         assert_eq!(
             select(&mut app, (x, y), (x + 4, y)).as_deref(),
             Some("$ pwd")
         );
-        assert!(app.view.tool_overrides.contains_key(&1));
         click(&mut app, (x, y));
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        find(&terminal, "×2");
-        assert!(app.view.tool_overrides.is_empty());
-        click(&mut app, find(&terminal, "привет"));
+        assert!(text(&terminal).contains("result-1"));
+        assert!(!text(&terminal).contains("result-0"));
+        click(&mut app, find(&terminal, "exec_command  ×2"));
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert!(app.view.document.blocks[1].content.contains("result-0"));
-        assert!(!app.view.document.blocks[2].content.contains("result-1"));
+        assert!(!text(&terminal).contains("pwd"));
         app.update(crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Char('t'),
             KeyModifiers::CONTROL,
         ));
-        assert!(app.tools_expanded && app.view.tool_overrides.is_empty());
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        for index in 0..3 {
+            assert!(text(&terminal).contains(&format!("result-{index}")));
+        }
     }
 
     #[test]

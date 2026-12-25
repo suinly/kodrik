@@ -20,7 +20,7 @@ pub(crate) use runtime::ExecutionOwnership;
 pub(crate) use sqlite::save as save_in_transaction;
 pub(crate) use sqlite::{DATABASE, ownership_lock, select as select_active};
 
-pub(crate) use core::{CompactionBlock, TokenUsage};
+pub(crate) use core::{CompactionBlock, FinishedWork, TokenUsage};
 pub use core::{Session, SessionId};
 #[cfg(test)]
 pub use json::JsonSessionStore;

@@ -2384,6 +2384,46 @@ async fn native_snapshot_retains_total_run_time_after_completion() {
 }
 
 #[tokio::test]
+async fn native_history_keeps_finished_marks_for_two_runs() {
+    use crate::agent::run_state::{Checkpoint, RunPhase};
+    let (_dir, chat, _, id) = fixture().await;
+    let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
+    for (text, legacy) in [("first", true), ("second", false)] {
+        let mut checkpoint = Checkpoint::new(&chat.sessions, &id, &session);
+        if legacy {
+            checkpoint.record.history_start = None;
+        }
+        session.push(Message::User(crate::agent::UserMessage {
+            content: format!("request for {text}"),
+            browser_client_id: None,
+            browser_context: None,
+            files: vec![],
+            images: vec![],
+        }));
+        session.push(Message::Assistant(AssistantMessage {
+            content: text.into(),
+        }));
+        checkpoint
+            .save(&session, RunPhase::Completed, None)
+            .await
+            .unwrap();
+    }
+    for snapshot in [
+        chat.remote_snapshot(&id).await.unwrap(),
+        chat.remote_complete_snapshot(&id).await.unwrap(),
+    ] {
+        let marks = snapshot
+            .messages
+            .iter()
+            .flat_map(|row| row["parts"].as_array().unwrap())
+            .filter(|part| part["type"] == "text" && part["finished_work"].is_object())
+            .map(|part| part["text"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(marks, ["first", "second"]);
+    }
+}
+
+#[tokio::test]
 async fn native_image_send_preserves_vision_payload_and_deduplicates() {
     let (_dir, chat, _state, id) = fixture().await;
     let command = ChatCommand::SendImages {

@@ -1172,6 +1172,7 @@ pub enum AppMessageRole {
     PendingUser,
     QuestionReply,
     Approval,
+    Reasoning,
     Tool(ToolState),
 }
 

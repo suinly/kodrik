@@ -105,7 +105,7 @@ fn remote_history_skips_the_wakeup_group_and_counts_only_visible_turns() {
 }
 
 pub(super) fn history_group(session: &Session, start: usize, end: usize) -> Value {
-    let mut rows = super::super::chat_stream::history_range(session, start, end);
+    let mut rows = super::super::chat_stream::project_history_range(session, start, end, true);
     let row = rows.first_mut().expect("Nonempty message group");
     if row["role"] == "user" {
         row["user_turn"] = json!(
@@ -180,6 +180,11 @@ pub(super) fn project_group(row: &mut Value, id: &str) {
                 }
                 if part["call_message"].is_u64() {
                     projection["call_message"] = part["call_message"].clone();
+                }
+                for key in ["message_index", "finished_work"] {
+                    if let Some(value) = part.get(key) {
+                        projection[key] = value.clone();
+                    }
                 }
                 if part["origin"].is_object() {
                     projection["origin"] = part["origin"].clone();

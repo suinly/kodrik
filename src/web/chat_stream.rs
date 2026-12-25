@@ -56,6 +56,15 @@ pub(super) fn history(session: &Session) -> Vec<Value> {
 }
 
 pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<Value> {
+    project_history_range(session, start, end, false)
+}
+
+pub(super) fn project_history_range(
+    session: &Session,
+    start: usize,
+    end: usize,
+    native: bool,
+) -> Vec<Value> {
     let mut messages: Vec<Value> = vec![];
     let mut assistant = false;
     for (index, message) in session.messages().iter().enumerate().take(end).skip(start) {
@@ -105,7 +114,14 @@ pub(super) fn history_range(session: &Session, start: usize, end: usize) -> Vec<
             .unwrap();
         match message {
             Message::Assistant(message) => {
-                parts.push(json!({"type":"text", "text":message.content}))
+                let mut part = json!({"type":"text", "text":message.content});
+                if native {
+                    part["message_index"] = json!(index);
+                    if let Some(work) = session.finished_work(index) {
+                        part["finished_work"] = json!(work);
+                    }
+                }
+                parts.push(part);
             }
             Message::ToolCall(call) => parts
                 .push(json!({"type":"dynamic-tool", "toolCallId":call.call_id,

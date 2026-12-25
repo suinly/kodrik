@@ -1687,7 +1687,7 @@ async fn event_loop(
                 Event::Mouse(mouse)=>{
                     if let Some(text)=app.view.mouse(mouse,&mut app.scroll){let id=app.view.selection_id();copies.spawn(async move{(id,clipboard::copy(text).await)});}
                 }
-                Event::Resize(..)|Event::FocusLost=>{app.view.clear_selection();},
+                Event::Resize(..)|Event::FocusLost=>{app.view.clear_selection();app.view.clear_pointer();},
                 _=>(),
                 }
             }
@@ -2937,6 +2937,7 @@ fn projected_history(
     let mut versions = Versions::new();
     let mut user_turn = 0;
     let mut seen = HashSet::new();
+    let mut source_rows = std::collections::BTreeMap::new();
     let cache = previews
         .filter(|previews| {
             !previews.cache.is_empty()
@@ -3025,6 +3026,9 @@ fn projected_history(
             continue;
         }
         for (position, part) in parts.iter().enumerate() {
+            if let Some(index) = part["message_index"].as_u64().or_else(|| part["call_message"].as_u64()) {
+                source_rows.insert(index, session.messages().len());
+            }
             match part["type"].as_str() {
                 Some("text") => {
                     let mut text = part["text"].as_str().unwrap_or("").to_owned();
@@ -3035,6 +3039,12 @@ fn projected_history(
                         ));
                     }
                     session.push(Message::Assistant(AssistantMessage { content: text }));
+                    if let Ok(mut work) = serde_json::from_value::<crate::agent::session::FinishedWork>(part["finished_work"].clone())
+                        && let Some((_, first)) = source_rows.range(work.first as u64..).next()
+                    {
+                        work.first = *first;
+                        session.record_finished_work(session.messages().len() - 1, work);
+                    }
                 }
                 Some("dynamic-tool") => {
                     let mut name = part["toolName"].as_str().unwrap_or("tool").to_owned();
@@ -3162,6 +3172,7 @@ fn project_snapshot(
     };
     app.task_started_at = serde_json::from_value(run["started_at"].clone()).ok();
     app.task_finished_at = serde_json::from_value(run["finished_at"].clone()).ok();
+    app.remember_completed_work();
     app.compaction_progress = serde_json::from_value(run["compaction"]["progress"].clone()).ok();
     app.compacting = run["compaction"]["status"] == "preparing"
         && run["compaction"]["progress"]["finished_at"].is_null();

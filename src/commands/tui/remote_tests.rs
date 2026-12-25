@@ -14,6 +14,55 @@ fn snapshot() -> RemoteChatSnapshot {
 }
 
 #[test]
+fn remote_finished_history_restores_without_run_metadata() {
+    let mut snapshot = snapshot();
+    snapshot.run = None;
+    let parts = snapshot.messages[1]["parts"].as_array_mut().unwrap();
+    parts[0]["call_message"] = json!(101);
+    parts[1]["message_index"] = json!(103);
+    parts[1]["finished_work"] = json!({
+        "first":100,"started_at":"2026-12-25T14:00:00Z","finished_at":"2026-12-25T14:01:13Z"
+    });
+    let mut app = App::default();
+    super::remote::project(&mut app, &snapshot).unwrap();
+    let [work] = app.view.completed_work.as_slice() else {
+        panic!("Expected one completed run from remote history");
+    };
+    assert_eq!((work.finish - work.start).num_seconds(), 73);
+    assert!(matches!(app.messages[work.first].role, AppMessageRole::Tool(_)));
+    assert_eq!(app.messages[work.last].content, "server answer");
+}
+
+#[test]
+fn remote_finished_mark_survives_next_request_without_saved_metadata() {
+    let mut snapshot = snapshot();
+    snapshot.run = Some(json!({
+        "phase":"Completed", "started_at":"2026-12-25T14:00:00Z",
+        "finished_at":"2026-12-25T14:01:13Z"
+    }));
+    let mut app = App::default();
+    super::remote::project(&mut app, &snapshot).unwrap();
+    let work = app.view.completed_work[0];
+    app.view.open_work.insert(work.finish);
+
+    snapshot.messages.push(json!({
+        "id":"server-session:4","role":"user","parts":[{"type":"text","text":"next request"}]
+    }));
+    snapshot.run = Some(json!({"busy":true,"phase":"NeedModel"}));
+    super::remote::project(&mut app, &snapshot).unwrap();
+    assert!(
+        app.view.completed_work == [work],
+        "Finished disappeared after the next request"
+    );
+    assert!(app.view.open_work.contains(&work.finish));
+
+    snapshot.messages[1]["parts"][1]["text"] = json!("different answer");
+    super::remote::project(&mut app, &snapshot).unwrap();
+    assert!(app.view.completed_work.is_empty());
+    assert!(app.view.open_work.is_empty());
+}
+
+#[test]
 fn remote_live_tool_output_survives_refresh_and_is_replaced_by_final() {
     use super::remote::project;
 

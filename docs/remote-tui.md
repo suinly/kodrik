@@ -168,8 +168,15 @@ the first message saves the conversation; attaching alone does not save it.
 | `/older` | Load another server history page; PageUp also requests older history |
 | `/audit`, `/audit allow-all`, `/audit review`, `/audit ask`, `/audit read-only`, `/audit status` | Inspect/change the current server session's command audit mode (`/audit trusted` still works) |
 | `/approvals`, `/approve <id>`, `/deny <id>` | Refresh pending approvals or decide one for this session |
+| Click a tool group, then a call | Show the group's calls, then open the selected call's arguments and result inline |
 | Ctrl+T | Expand/collapse complete received tool arguments and results inline; keep the normal editor and scrolling |
 | Esc while working, with no menu/editor open | Stop the current server request |
+
+Only consecutive calls to the same tool share a group, so the transcript keeps the original call order.
+When a run finishes, its **Finished** row shows the duration and local completion
+date and time before the final answer. Click it to reveal or hide the indented
+tool calls and reasoning markers, which are collapsed by default.
+Newly completed runs keep their **Finished** rows when you reopen the conversation.
 
 Worktree choices survive conversation switches and reconnects within the running
 TUI, not a TUI restart. Paths may be absolute or relative to the launch directory.
