@@ -9,7 +9,9 @@ import { chromium, expect } from '@playwright/test';
 
 let server, base, cookie, storage;
 async function start(listen) {
-  ({ server, url: base } = await startFixture({ storage, listen }));
+  const binary = process.env.CHAT_TEST_BINARY;
+  const fixture = binary ? { command: binary, args: ['web::chat_tests::browser_fixture', '--ignored', '--nocapture'] } : {};
+  ({ server, url: base } = await startFixture({ storage, listen, ...fixture }));
 }
 before(async () => {
   storage=await mkdtemp(join(tmpdir(),'kodrik-web-test-'));
@@ -904,7 +906,7 @@ test('pages catalog searches published titles and addresses without losing the c
     await expect(composer).toHaveText('Несохранённый черновик');
     await page.route('**/api/pages',route=>route.fulfill({status:503,body:''}));
     await pages.click();
-    await expect(page.getByRole('alert')).toContainText('Не удалось загрузить страницы.');
+    await expect(page.getByRole('alert').filter({hasText:'Не удалось загрузить страницы.'})).toBeVisible();
     await page.unroute('**/api/pages');
     await page.getByRole('button',{name:'Повторить загрузку',exact:true}).click();
     await expect(link).toBeVisible();
@@ -3993,7 +3995,8 @@ test('chat UX returns to latest message without forcing readers down on updates'
     const page=await signedPage(browser);await page.setViewportSize({width:390,height:844});
     await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     await page.getByRole('heading',{name:'Дневник питания',exact:true}).waitFor();
-    const transcript=page.getByRole('region',{name:'Разговор с Кодриком'}).locator('.overflow-y-auto').first();
+    const transcript=page.getByTestId('chat-transcript');
+    await expect.poll(()=>transcript.evaluate(el=>el.scrollTop)).toBeGreaterThan(100);
     await transcript.evaluate(el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'));});
     await expect(page.getByRole('button',{name:'К последнему сообщению',exact:true})).toBeVisible();
     const overlay=page.getByRole('button',{name:'К последнему сообщению',exact:true}).locator('..');
@@ -4039,7 +4042,9 @@ for(const returnBeforeReply of [false,true]) test(`chat UX clears submitted atta
     const types=[];
     await page.route('**/api/chat/send',async route=>{
       types.push(route.request().headers()['content-type']);
-      const response=await route.fetch();admitted();await gate;await route.fulfill({response});
+      const response=await route.fetch();
+      if(types.length===1) {admitted();await gate;}
+      await route.fulfill({response});
     });
     await page.goto(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     const input=page.getByRole('textbox',{name:'Сообщение',exact:true});
@@ -4054,6 +4059,7 @@ for(const returnBeforeReply of [false,true]) test(`chat UX clears submitted atta
       await expect.poll(()=>page.evaluate(id=>sessionStorage.getItem(`kodrik.pending.${id}`),id)).toBe(null);
     }
     await page.getByRole('navigation',{name:'История диалогов'}).locator(`[data-conversation-id="${id}"]`).click();
+    await expect(page).toHaveURL(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     await expect(page.getByRole('button',{name:/once\.txt/})).toHaveCount(0);
     if(!returnBeforeReply) await page.reload();
     await expect(page.getByText('Повторно выберите вложения: once.txt',{exact:false})).toHaveCount(0);
@@ -4158,6 +4164,7 @@ test('chat UX keeps a newer same-text draft when an older send reply arrives lat
     await page.getByRole('button',{name:'Новый диалог',exact:true}).first().click();
     await expect(page.getByRole('heading',{name:'С чего начнём?',exact:true})).toBeVisible();
     await page.getByRole('navigation',{name:'История диалогов'}).locator(`[data-conversation-id="${id}"]`).click();
+    await expect(page).toHaveURL(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     await expect(input).toBeEditable();
     await input.fill('different question');await input.press('Enter');
     await expect(page.locator('.message').getByText('different question',{exact:true})).toHaveCount(1);
@@ -4230,6 +4237,7 @@ test('browser login, text, tools, stop, history and mobile layout', { timeout: 6
     await page.getByRole('button', { name: 'Отправить' }).click();
     await page.getByText('Привет!', { exact: true }).waitFor();
     const toolsId=decodeURIComponent(new URL(page.url()).pathname.split('/').at(-1));
+    await page.getByRole('button',{name:'Вызовы инструментов (1)',exact:true}).click();
     await page.getByRole('button',{name:/^update_plan · /}).click();
     await page.locator('pre').getByText('Проверить чат', { exact: false }).waitFor();
     await input.fill('wait');
@@ -4392,6 +4400,7 @@ test('blocked accepted request allows a new input to resume the queue', { timeou
     await page.goto(new URL('app/chat',base).href);
     await page.getByRole('navigation',{name:'История диалогов'}).locator(`[data-conversation-id="${id}"]`).click();
     const input=page.getByRole('textbox',{name:'Сообщение'});
+    await expect(page).toHaveURL(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     await input.fill('continue please');await input.press('Enter');
     await expect.poll(()=>submissions).toBe(1);
     await expect(page.getByText('Привет!',{exact:true})).toHaveCount(2);
@@ -4523,6 +4532,7 @@ test('webhook events live beside webhook settings and preserve processing histor
     await page.reload();
     await expect(events).toHaveAttribute('aria-selected','true');
     await navigation.locator(`[data-conversation-id="${id}"]`).click();
+    await expect(page).toHaveURL(new URL(`app/chat/${encodeURIComponent(id)}`,base).href);
     assert.equal((await fetch(hook.url,{method:'DELETE',headers:{Cookie:cookie,Origin:new URL(base).origin}})).status,204);
     hook=undefined;
     await page.reload();
@@ -4604,7 +4614,7 @@ test('webhook form works in the mobile sidebar and English interface', {timeout:
     const page=await signedPage(browser,{locale:'en-US',viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     await page.goto(new URL('app/chat',base).href);
     await page.getByRole('button',{name:'Show conversations',exact:true}).click();
-    await page.getByRole('button',{name:'Webhooks',exact:true}).click();
+    await page.getByRole('button',{name:/^Webhooks(?: · Unread: \d+)?$/}).click();
     await page.getByRole('button',{name:'Create webhook',exact:true}).click();
     await page.getByLabel('Webhook name',{exact:true}).fill('Mobile errors');
     await page.getByLabel('Agent instruction',{exact:true}).fill('Investigate the event.');
@@ -4683,6 +4693,7 @@ test('language and theme icon menus preserve manual choices and follow system se
     await expect(page.locator('html')).toHaveAttribute('lang','en');
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('lang','ru');
+    await expect(page.getByRole('textbox',{name:'Сообщение',exact:true})).toBeFocused();
     await chooseLanguage(page,'en');
 
     await openAccountItem(page,'Theme');
@@ -4693,6 +4704,8 @@ test('language and theme icon menus preserve manual choices and follow system se
     await expect(page.locator('html')).toHaveClass(/dark/);
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/dark/);
+    // The home composer takes focus on mount, closing an already open menu.
+    await expect(page.getByRole('textbox',{name:'Message',exact:true})).toBeFocused();
     await openAccountItem(page,'Theme');
     await expect(page.getByRole('menuitemcheckbox',{name:'Dark',exact:true})).toBeChecked();
     await page.getByRole('menu',{name:'Theme',exact:true}).getByRole('menuitemcheckbox',{name:'System',exact:true}).click();
@@ -4701,6 +4714,7 @@ test('language and theme icon menus preserve manual choices and follow system se
     await expect(page.locator('html')).toHaveClass(/dark/);
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/dark/);
+    await expect(page.getByRole('textbox',{name:'Message',exact:true})).toBeFocused();
     await page.emulateMedia({colorScheme:'light'});
     await expect(page.locator('html')).not.toHaveClass(/dark/);
     await openAccountItem(page,'Theme');
@@ -4765,7 +4779,7 @@ test('English fallback, locale persistence, localized API errors and timestamps 
     await chooseLanguage(other,'en');
     await expect(other.getByRole('heading',{name:'Sign in to Kodrik',exact:true})).toBeVisible();
     await other.goto(base);
-    await expect(other.getByRole('heading',{name:/From conversation/})).toBeVisible();
+    await expect(other.getByRole('heading',{level:1,name:'An open-source local AI agent',exact:true})).toBeVisible();
     await other.getByRole('button',{name:'Language',exact:true}).click();
     await expect(other.getByRole('menuitemcheckbox',{name:'English',exact:true})).toBeChecked();
     await other.keyboard.press('Escape');

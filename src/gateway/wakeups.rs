@@ -560,9 +560,13 @@ mod tests {
     }
 
     fn create(store: &ReminderStore, source: &str) -> String {
+        create_at(store, source, Utc::now())
+    }
+
+    fn create_at(store: &ReminderStore, source: &str, now: DateTime<Utc>) -> String {
         store.execute_wakeup(&Recipient { interface:"telegram:test".into(), chat:"42".into() }, source,
-            serde_json::from_value::<ReminderRequest>(json!({"action":"create", "text":"Check build", "due_at":(Utc::now() - chrono::Duration::minutes(1)).to_rfc3339()})).unwrap(),
-            Utc::now() - chrono::Duration::minutes(2)).unwrap()["wakeup"]["id"].as_str().unwrap().into()
+            serde_json::from_value::<ReminderRequest>(json!({"action":"create", "text":"Check build", "due_at":(now - chrono::Duration::minutes(1)).to_rfc3339()})).unwrap(),
+            now - chrono::Duration::minutes(2)).unwrap()["wakeup"]["id"].as_str().unwrap().into()
     }
 
     #[tokio::test]
@@ -1209,15 +1213,15 @@ mod tests {
         let (scheduler, model) = setup(root.path(), "{\"message\":\"Build passed\"}");
         let conversation = SessionId::new("telegram:test:42");
         let source = scheduler.runner.new_session(&conversation).await.unwrap();
-        let id = create(&scheduler.store, source.id().as_str());
-        let current = scheduler.runner.new_session(&conversation).await.unwrap();
-        let chat = Arc::new(Chat::new(true));
-        let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
         let quiet = Utc::now()
             .date_naive()
             .and_hms_opt(23, 0, 0)
             .unwrap()
             .and_utc();
+        let id = create_at(&scheduler.store, source.id().as_str(), quiet);
+        let current = scheduler.runner.new_session(&conversation).await.unwrap();
+        let chat = Arc::new(Chat::new(true));
+        let interfaces: Vec<Arc<dyn Interface>> = vec![chat.clone()];
         scheduler.check(&interfaces, quiet).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(root.path().join("marker")).unwrap(),

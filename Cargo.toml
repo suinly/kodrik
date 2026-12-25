@@ -4,7 +4,7 @@ default-members = [".", "crates/agent-core", "crates/agent-tools"]
 
 [package]
 name = "kodrik"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/suinly/kodrik"
