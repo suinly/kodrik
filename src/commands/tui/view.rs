@@ -236,10 +236,30 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
         rows.push(Row::blank(width, Color::Reset));
     }
     if let Some((label, disclosure)) = &tool.work {
+        let available = usize::from(width - 3.min(width.saturating_sub(1)));
+        let label = if Span::raw(label.as_str()).width() > available {
+            let span = Span::raw(label.as_str());
+            let mut remaining = available.saturating_sub(1);
+            let prefix: String = span
+                .styled_graphemes(Style::default())
+                .take_while(|g| {
+                    let cells = super::wrap::cell_width(g);
+                    if cells > remaining {
+                        return false;
+                    }
+                    remaining -= cells;
+                    true
+                })
+                .map(|g| g.symbol)
+                .collect();
+            format!("{}…", prefix.trim_end())
+        } else {
+            label.clone()
+        };
         rows.extend(tool_rows(
             &AppMessage {
                 role: AppMessageRole::Tool(super::app::ToolState::Success),
-                content: label.clone(),
+                content: label,
             },
             width,
             3,
@@ -1345,6 +1365,123 @@ mod tests {
     }
 
     #[test]
+    fn work_rows_omit_zero_calls() {
+        use super::super::app::Status;
+        let start = chrono::Utc::now();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            status: Status::Working,
+            task_started_at: Some(start),
+            ..Default::default()
+        };
+        app.push_user_message("question".into());
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        for title in ["Working", "Finished"] {
+            if title == "Finished" {
+                app.push_kodrik_message("answer".into());
+                app.task_finished_at = Some(start + chrono::TimeDelta::seconds(2));
+                app.status = Status::Done;
+            }
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let (_, y) = find(&terminal, title);
+            let row: String = (0..100)
+                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                .collect();
+            assert!(!row.contains("0 calls"), "{row}");
+        }
+    }
+
+    #[test]
+    fn working_row_counts_calls_truncates_and_stays_open_when_finished() {
+        use super::super::{app::Status, show_progress};
+        use crate::agent::AgentEvent;
+
+        let start = chrono::Utc::now();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            task_started_at: Some(start),
+            status: Status::Working,
+            ..Default::default()
+        };
+        app.push_user_message("question".into());
+        for (id, cmd) in [
+            ("first", "pwd"),
+            ("second", "echo 界界界界界界界界界界界界界界界界界界界界"),
+        ] {
+            show_progress(
+                &mut app,
+                AgentEvent::ToolStarted {
+                    call_id: id.into(),
+                    name: "exec_command".into(),
+                    arguments: serde_json::json!({"cmd": cmd}),
+                },
+            );
+        }
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        let lines = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(60)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let screen = lines(&terminal);
+        let row = screen
+            .iter()
+            .find(|row| row.contains("2 calls · exec_command: echo"));
+        assert!(
+            row.is_some_and(|row| row.trim_end().ends_with('…')),
+            "{screen:?}"
+        );
+        assert!(!screen.iter().any(|row| row.contains("×2")));
+        let (x, y) = find(&terminal, "2 calls");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "second".into(),
+                failed: false,
+                output: serde_json::json!("done"),
+            },
+        );
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(
+            lines(&terminal)
+                .iter()
+                .any(|row| row.contains("2 calls · exec_command: pwd"))
+        );
+        assert!(lines(&terminal).iter().any(|row| row.contains("×2")));
+        show_progress(
+            &mut app,
+            AgentEvent::ToolFinished {
+                call_id: "first".into(),
+                failed: false,
+                output: serde_json::json!("done"),
+            },
+        );
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(
+            lines(&terminal)
+                .iter()
+                .any(|row| row.trim_end().ends_with("2 calls"))
+        );
+        app.push_kodrik_message("final answer".into());
+        app.task_finished_at = Some(start + chrono::TimeDelta::seconds(8));
+        app.status = Status::Done;
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(
+            lines(&terminal)
+                .iter()
+                .any(|row| row.contains("Finished") && row.contains("2 calls"))
+        );
+        assert!(find(&terminal, "×2").1 < find(&terminal, "final answer").1);
+    }
+
+    #[test]
     fn completed_work_collapses_under_finished_before_the_answer() {
         use chrono::TimeZone;
         let start = chrono::Local
@@ -1368,7 +1505,10 @@ mod tests {
         let question_bottom = find(&terminal, "question").1 + 1;
         let reasoning = find(&terminal, "Reasoning").1;
         assert!(reasoning > question_bottom + 1);
-        assert_eq!(terminal.backend().buffer()[(0, reasoning - 1)].bg, Color::Reset);
+        assert_eq!(
+            terminal.backend().buffer()[(0, reasoning - 1)].bg,
+            Color::Reset
+        );
 
         app.push_kodrik_message("final answer".into());
         app.task_finished_at = Some(start + chrono::TimeDelta::seconds(73));

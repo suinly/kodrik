@@ -1586,14 +1586,19 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
             .count();
         for work in &app.view.completed_work {
             if work.last < unchanged
-                && !saved.view.completed_work.iter().any(|saved| {
-                    saved.first <= work.last && work.first <= saved.last
-                })
+                && !saved
+                    .view
+                    .completed_work
+                    .iter()
+                    .any(|saved| saved.first <= work.last && work.first <= saved.last)
             {
                 saved.view.completed_work.push(*work);
             }
         }
-        saved.view.completed_work.sort_unstable_by_key(|work| work.last);
+        saved
+            .view
+            .completed_work
+            .sort_unstable_by_key(|work| work.last);
     }
     app.session_generation = saved.session_generation;
     app.shown_async_answers = saved.shown_async_answers;
@@ -1659,9 +1664,26 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     app.view.tool_overrides.retain(same_call);
     app.view.tool_groups.retain(same_call);
     app.messages = saved.messages;
+    if let Some(start) = app.task_started_at
+        && !app
+            .view
+            .completed_work
+            .iter()
+            .any(|work| work.start == start)
+        && let Some(work) = saved.view.completed_work.last()
+        && !app.view.completed_work.contains(work)
+        && app.view.open_work.remove(&start)
+    {
+        app.view.open_work.insert(work.start);
+    }
     app.view.completed_work = saved.view.completed_work;
-    app.view.open_work.retain(|finish| {
-        app.view.completed_work.iter().any(|work| work.finish == *finish)
+    app.view.open_work.retain(|start| {
+        Some(*start) == app.task_started_at
+            || app
+                .view
+                .completed_work
+                .iter()
+                .any(|work| work.start == *start)
     });
     app.history_images = saved.history_images;
     app.full_tools = saved.full_tools;

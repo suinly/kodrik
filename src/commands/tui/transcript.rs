@@ -1,10 +1,25 @@
-use super::app::{App, AppMessage, AppMessageRole, ToolState};
+use super::app::{App, AppMessage, AppMessageRole, Status, ToolState};
 use crate::agent::Image;
 use chrono::Datelike;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashMap;
 
 type Timestamp = chrono::DateTime<chrono::Utc>;
+
+fn call_count(count: usize, language: crate::i18n::Language) -> String {
+    let unit = match count % 100 {
+        11..=14 => "вызовов",
+        _ => match count % 10 {
+            1 => "вызов",
+            2..=4 => "вызова",
+            _ => "вызовов",
+        },
+    };
+    format!(
+        "{count} {}",
+        language.pick(if count == 1 { "call" } else { "calls" }, unit)
+    )
+}
 
 fn finished_duration(seconds: i64, language: crate::i18n::Language) -> String {
     let seconds = seconds.max(0);
@@ -277,82 +292,167 @@ impl App {
         }
     }
 
-    pub(super) fn fold_completed_work(
+    pub(super) fn fold_work(
         &self,
-        messages: &mut [AppMessage],
+        messages: &mut Vec<AppMessage>,
         tool_rows: &mut HashMap<usize, ToolRow>,
+    ) -> bool {
+        let end = self.messages.len();
+        for work in &self.view.completed_work {
+            if work.last < messages.len() {
+                self.fold_work_range(
+                    messages,
+                    tool_rows,
+                    work.first..work.last + 1,
+                    work.start,
+                    Some(work.finish),
+                );
+            }
+        }
+        let Some(start) = self.task_started_at.filter(|_| {
+            matches!(self.status, Status::Working)
+                && self.task_finished_at.is_none()
+                && self.navigation.editing.is_none()
+        }) else {
+            return false;
+        };
+        let after_completed = self
+            .view
+            .completed_work
+            .last()
+            .map_or(0, |work| work.last + 1);
+        let Some(tail) = self.messages.get(after_completed..) else {
+            return false;
+        };
+        let first = tail
+            .iter()
+            .rposition(|row| row.role == AppMessageRole::User)
+            .map(|index| after_completed + index + 1)
+            .unwrap_or(after_completed);
+        if messages
+            .get(end)
+            .is_some_and(|row| row.role == AppMessageRole::PendingUser)
+            && self.messages[first..]
+                .last()
+                .is_none_or(|row| row.role == AppMessageRole::Kodrik)
+            && self.streaming_message.is_none()
+        {
+            self.fold_work_range(messages, tool_rows, end..end, start, None);
+        } else if first < end || !tail.is_empty() {
+            self.fold_work_range(messages, tool_rows, first..end, start, None);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn fold_work_range(
+        &self,
+        messages: &mut Vec<AppMessage>,
+        tool_rows: &mut HashMap<usize, ToolRow>,
+        range: std::ops::Range<usize>,
+        start: Timestamp,
+        finish: Option<Timestamp>,
     ) {
-        let mut finish_work = |work: CompletedWork| {
-            let CompletedWork {
-                start,
-                finish,
-                first,
-                last,
-            } = work;
-            let Some(source) = self
-                .messages
-                .get(first..=last)
-                .filter(|_| last < messages.len())
-            else {
-                return;
-            };
-            let seconds = (finish - start).num_seconds();
-            let mut label = format!(
-                "{} · {} · {}",
-                self.language.pick("Finished", "Завершено"),
-                finished_duration(seconds, self.language),
-                finished_time(finish, self.language),
-            );
-            let is_activity = |row: &AppMessage| {
-                matches!(
-                    row.role,
-                    AppMessageRole::Tool(_) | AppMessageRole::Reasoning
-                )
-            };
-            let mut activity = source
+        let Some(source) = self.messages.get(range.clone()) else {
+            return;
+        };
+        let lang = self.language;
+        let duration = finished_duration(
+            (finish.unwrap_or_else(chrono::Utc::now) - start).num_seconds(),
+            lang,
+        );
+        let calls = source
+            .iter()
+            .filter(|row| matches!(row.role, AppMessageRole::Tool(_)))
+            .count();
+        let title = if finish.is_some() {
+            lang.pick("Finished", "Завершено")
+        } else {
+            lang.pick("Working", "Работаю")
+        };
+        let mut label = format!("{title} · {duration}");
+        if calls > 0 {
+            label.push_str(" · ");
+            label.push_str(&call_count(calls, lang));
+        }
+        if let Some(finish) = finish {
+            label.push_str(" · ");
+            label.push_str(&finished_time(finish, lang));
+            let failed = source
                 .iter()
-                .zip(first..=last)
-                .filter(|(row, _)| is_activity(row));
-            let Some((first_row, first)) = activity.next() else {
-                let index = source
-                    .iter()
-                    .rposition(|row| row.role == AppMessageRole::Kodrik)
-                    .map_or(first, |offset| first + offset);
-                tool_rows.entry(index).or_default().work = Some((label, None));
-                return;
-            };
-            let opened = self.tools_expanded || self.view.open_work.contains(&finish);
-            let failed = std::iter::once((first_row, first))
-                .chain(activity.clone())
-                .filter(|(row, _)| row.role == AppMessageRole::Tool(ToolState::Failed))
+                .filter(|row| row.role == AppMessageRole::Tool(ToolState::Failed))
                 .count();
             if failed > 0 {
-                label.push_str(&format!(
-                    " · {failed} {}",
-                    self.language.pick("failed", "с ошибкой"),
-                ));
+                label.push_str(&format!(" · {failed} {}", lang.pick("failed", "с ошибкой")));
             }
-            for (_, index) in std::iter::once((first_row, first)).chain(activity) {
-                if !opened {
-                    messages[index].content.clear();
-                    tool_rows.insert(index, ToolRow::default());
-                } else {
-                    tool_rows
-                        .entry(index)
-                        .or_insert_with(|| ToolRow {
-                            details: true,
-                            ..Default::default()
-                        })
-                        .nested = true;
-                }
+        }
+        if finish.is_none()
+            && let Some(&index) = self
+                .pending_tools
+                .values()
+                .filter(|index| range.contains(index))
+                .max()
+        {
+            let content = &self.messages[index].content;
+            let tool = super::tool_call_name(content);
+            label.push_str(&format!(" · {tool}"));
+            if let Some(arg) = content
+                .lines()
+                .nth(1)
+                .and_then(|line| line.strip_prefix(super::tool_argument_icon(tool)))
+            {
+                label.push_str(": ");
+                label.push_str(arg.trim());
             }
-            tool_rows.entry(first).or_default().work = Some((label, Some((opened, finish))));
-        };
-        self.view
-            .completed_work
-            .iter()
-            .copied()
-            .for_each(&mut finish_work);
+        }
+        let opened = self.tools_expanded || self.view.open_work.contains(&start);
+        let mut first_activity = None;
+        for (index, row) in range.clone().zip(source) {
+            if !matches!(
+                row.role,
+                AppMessageRole::Tool(_) | AppMessageRole::Reasoning
+            ) {
+                continue;
+            }
+            first_activity.get_or_insert(index);
+            if opened {
+                tool_rows
+                    .entry(index)
+                    .or_insert_with(|| ToolRow {
+                        details: true,
+                        ..Default::default()
+                    })
+                    .nested = true;
+            } else {
+                messages[index].content.clear();
+                tool_rows.insert(index, ToolRow::default());
+            }
+        }
+        let index = first_activity.unwrap_or_else(|| {
+            if finish.is_none()
+                && range.is_empty()
+                && messages
+                    .get(range.end)
+                    .is_some_and(|row| row.role == AppMessageRole::PendingUser)
+            {
+                return range.end + 1;
+            }
+            source
+                .iter()
+                .position(|row| row.role == AppMessageRole::Kodrik)
+                .map_or(range.end, |offset| range.start + offset)
+        });
+        if index == messages.len() {
+            messages.push(AppMessage {
+                role: AppMessageRole::Reasoning,
+                content: String::new(),
+            });
+        }
+        tool_rows.entry(index).or_default().work = Some((
+            label,
+            (finish.is_none() || first_activity.is_some()).then_some((opened, start)),
+        ));
     }
 
     pub fn remove_full_tool(&mut self, index: usize) {

@@ -380,18 +380,18 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         }
     }
     let mut tool_rows = app.compact_tools(&mut messages);
-    app.fold_completed_work(&mut messages, &mut tool_rows);
+    let history_messages = messages.len();
+    messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
+        role: AppMessageRole::PendingUser,
+        content: text.clone(),
+    }));
+    let live_work = app.fold_work(&mut messages, &mut tool_rows);
     for (&index, tool) in &mut tool_rows {
         tool.leading_gap = (tool.work.is_some() || tool.summary.is_some())
             && index > 0
             && uses_user_background(messages[index - 1].role);
     }
     app.view.tool_rows = tool_rows;
-    let history_messages = messages.len();
-    messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
-        role: AppMessageRole::PendingUser,
-        content: text.clone(),
-    }));
     let history = &messages;
     app.view.preview_sizes.clear();
     if let Some(cell) = app.view.image_cell {
@@ -558,8 +558,12 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         )
     };
 
-    let mut working_state = language.pick("Working", "Работаю").to_owned();
-    if !app.generation_preview.is_empty() {
+    let mut working_state = if live_work {
+        String::new()
+    } else {
+        language.pick("Working", "Работаю").to_owned()
+    };
+    if !live_work && !app.generation_preview.is_empty() {
         let tail: String = app
             .generation_preview
             .chars()
@@ -589,7 +593,10 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         }
     }
     if app.scroll == 0 && app.stats_report.is_none() {
-        working_state.push_str(language.pick(" · Esc to stop", " · Esc для остановки"));
+        if !working_state.is_empty() {
+            working_state.push_str(" · ");
+        }
+        working_state.push_str(language.pick("Esc to stop", "Esc для остановки"));
         if app.navigation.editing.is_none()
             && (!app.input.trim().is_empty() || !app.input_images.is_empty())
         {
@@ -693,7 +700,15 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 Status::Working => {
                     let (star, color) = theme::working_star(app.animation_frame);
                     icon_color = color;
-                    (star, working_state.as_str(), String::new())
+                    (
+                        if live_work && !app.compacting {
+                            ""
+                        } else {
+                            star
+                        },
+                        working_state.as_str(),
+                        String::new(),
+                    )
                 }
                 Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
             }
@@ -716,6 +731,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         .filter(|_| {
             !question_visible
                 && !app.compacting
+                && !live_work
                 && !matches!(app.status, Status::Done)
                 && (app.task_finished_at.is_some()
                     || matches!(
@@ -3000,7 +3016,9 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        let output = (0..90).map(|index| format!("Output {index}\n")).collect::<String>();
+        let output = (0..90)
+            .map(|index| format!("Output {index}\n"))
+            .collect::<String>();
         app.push_kodrik_message(format!("```text\n{output}```"));
         for scroll in [0, 15] {
             app.scroll = scroll;
@@ -3021,7 +3039,11 @@ mod tests {
             assert!(plan < input);
             if scroll > 0 {
                 assert!(rows[plan - 1].trim().is_empty(), "{:?}", rows[plan - 1]);
-                assert!(rows[23].trim_end().ends_with("$0.13 · Esc to latest"), "{:?}", rows[23]);
+                assert!(
+                    rows[23].trim_end().ends_with("$0.13 · Esc to latest"),
+                    "{:?}",
+                    rows[23]
+                );
                 assert!(!rows[..23].iter().any(|row| row.contains("Esc to latest")));
             } else {
                 assert!(!rows.iter().any(|row| row.contains("Esc to latest")));

@@ -29,7 +29,10 @@ fn remote_finished_history_restores_without_run_metadata() {
         panic!("Expected one completed run from remote history");
     };
     assert_eq!((work.finish - work.start).num_seconds(), 73);
-    assert!(matches!(app.messages[work.first].role, AppMessageRole::Tool(_)));
+    assert!(matches!(
+        app.messages[work.first].role,
+        AppMessageRole::Tool(_)
+    ));
     assert_eq!(app.messages[work.last].content, "server answer");
 }
 
@@ -43,7 +46,7 @@ fn remote_finished_mark_survives_next_request_without_saved_metadata() {
     let mut app = App::default();
     super::remote::project(&mut app, &snapshot).unwrap();
     let work = app.view.completed_work[0];
-    app.view.open_work.insert(work.finish);
+    app.view.open_work.insert(work.start);
 
     snapshot.messages.push(json!({
         "id":"server-session:4","role":"user","parts":[{"type":"text","text":"next request"}]
@@ -54,7 +57,7 @@ fn remote_finished_mark_survives_next_request_without_saved_metadata() {
         app.view.completed_work == [work],
         "Finished disappeared after the next request"
     );
-    assert!(app.view.open_work.contains(&work.finish));
+    assert!(app.view.open_work.contains(&work.start));
 
     snapshot.messages[1]["parts"][1]["text"] = json!("different answer");
     super::remote::project(&mut app, &snapshot).unwrap();
