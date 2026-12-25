@@ -31,9 +31,12 @@ struct Args {
     title: String,
     body: String,
     sources: Vec<crate::web::documents::UiSource>,
+    // Keep deserialization defaults out of the strict tool schema.
     #[serde(default)]
+    #[schemars(!default)]
     views: Vec<crate::web::views::UiView>,
     #[serde(default)]
+    #[schemars(!default)]
     actions: Vec<crate::web::documents::UiAction>,
     slug: Option<String>,
     visibility: Option<Visibility>,
@@ -111,6 +114,27 @@ impl Tool for ShowUiTool {
 mod tests {
     use crate::agent::{datasets::DatasetStore, tools::Tool};
     use serde_json::json;
+
+    #[test]
+    fn strict_ui_schema_does_not_advertise_defaults_for_required_arrays() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = super::ShowUiTool::new(DatasetStore::open(dir.path().into()).unwrap(), None);
+        assert!(tool.strict_schema());
+        let schema = tool.parameters();
+        for name in ["views", "actions"] {
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(name))
+            );
+            assert_eq!(schema["properties"][name]["type"], "array");
+            assert!(
+                schema["properties"][name].get("default").is_none(),
+                "{name}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn view_errors_prevent_replacing_a_published_release() {
