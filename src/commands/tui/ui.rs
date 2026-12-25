@@ -783,7 +783,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else if command_height > 0 {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {animation_frame} "), icon_color),
+                Span::styled(format!(" {animation_frame:1} "), icon_color),
                 Span::raw(state),
                 Span::styled(
                     format!(
@@ -2757,15 +2757,17 @@ mod tests {
         let mut app = App {
             language: crate::i18n::Language::En,
             status: Status::Working,
+            task_started_at: Some(chrono::Utc::now()),
             ..Default::default()
         };
+        app.push_user_message("question".into());
         let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
         for (draft, expected) in [("", false), ("  ", false), ("Follow-up", true), ("", false)] {
             app.input = draft.into();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             assert_eq!(
-                screen_lines(&terminal).any(|line| line.contains("Tab to queue")),
-                expected
+                screen_lines(&terminal).find_map(|line| line.find("Tab to queue")),
+                expected.then_some(3)
             );
         }
     }
