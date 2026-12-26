@@ -85,6 +85,7 @@ pub struct App {
     pub animation_frame: usize,
     pub status: Status,
     pub task_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) task_first_row: Option<usize>,
     pub task_finished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -687,6 +688,7 @@ impl App {
         if !matches!(self.status, Status::Working) {
             self.task_started_at = Some(chrono::Utc::now());
             self.task_finished_at = None;
+            self.task_first_row = Some(self.messages.len());
         }
         self.status = Status::Working;
         self.animation_frame = 0;

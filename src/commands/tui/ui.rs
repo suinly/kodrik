@@ -330,17 +330,13 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         || question_visible
         || app.navigation.selected.is_some()
         || app.navigation.editing.is_some()
-        || app.background_jobs > 0
         || !app.async_questions.is_empty()
         || !app.input_images.is_empty()
-        || app.can_show_recall_hint()
-        || app.stats_report.is_some()
         || app.near_compaction();
-    let idle = matches!(app.status, Status::Ready | Status::Done) && !needs_status;
-    let status_in_history = live_work
-        && !app.compacting
-        && !needs_status
-        && (app.scroll > 0 || app.input.trim().is_empty());
+    let stopped_in_history = app.has_stopped_work();
+    let idle =
+        (matches!(app.status, Status::Ready | Status::Done) || stopped_in_history) && !needs_status;
+    let status_in_history = live_work && !app.compacting && !needs_status;
     let command_height = if !suggestions.is_empty() {
         suggestions.len() as u16
     } else if idle || status_in_history {
@@ -596,138 +592,116 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             ));
         }
     }
-    if app.scroll == 0
-        && app.stats_report.is_none()
-        && app.navigation.editing.is_none()
-        && (!app.input.trim().is_empty() || !app.input_images.is_empty())
-    {
-        if !working_state.is_empty() {
-            working_state.push_str(" · ");
-        }
-        working_state.push_str(language.pick("Tab to queue", "Tab в очередь"));
-    }
-
     let mut icon_color = Color::Gray;
-    let (animation_frame, state, mut versions) =
-        if question_visible && app.pending_question.is_some() {
-            (
-                "?",
-                language.pick("Waiting for an answer", "Жду ответа"),
-                String::new(),
-            )
-        } else if app.model_picker.is_some() {
-            (
-                "◇",
+    let (animation_frame, state, versions) = if question_visible && app.pending_question.is_some() {
+        (
+            "?",
+            language.pick("Waiting for an answer", "Жду ответа"),
+            String::new(),
+        )
+    } else if app.model_picker.is_some() {
+        (
+            "◇",
+            language.pick(
+                "Model · type to search · ↑/↓ select · Enter apply · Esc close",
+                "Модель · ввод для поиска · ↑/↓ выбор · Enter применить · Esc закрыть",
+            ),
+            String::new(),
+        )
+    } else if app.audit_picker.is_some() {
+        (
+            "◇",
+            language.pick(
+                "Tool mode · ↑/↓ or j/k select · Enter apply · Esc close",
+                "Режим проверок · ↑/↓ или j/k выбор · Enter применить · Esc закрыть",
+            ),
+            String::new(),
+        )
+    } else if app.language_choice.is_some() {
+        (
+            "◇",
+            language.pick(
+                "Interface language · ↑/↓ select · Enter apply · Esc close",
+                "Язык интерфейса · ↑/↓ выбор · Enter применить · Esc закрыть",
+            ),
+            String::new(),
+        )
+    } else if app.approval.is_some() {
+        (
+            "!",
+            language.pick(
+                "Approve command · ↑/↓ or j/k select · Enter confirm · Esc reject",
+                "Подтверждение · ↑/↓ или j/k выбор · Enter подтвердить · Esc отклонить",
+            ),
+            String::new(),
+        )
+    } else if app.navigation.selected.is_some() {
+        (
+            "↶",
+            if app.selected_versions().is_some() {
                 language.pick(
-                    "Model · type to search · ↑/↓ select · Enter apply · Esc close",
-                    "Модель · ввод для поиска · ↑/↓ выбор · Enter применить · Esc закрыть",
-                ),
-                String::new(),
-            )
-        } else if app.audit_picker.is_some() {
-            (
-                "◇",
+                    "Message · ↑/↓ j/k · ←/→ h/l versions · Enter edit · Esc close",
+                    "Сообщение · ↑/↓ j/k · ←/→ h/l версии · Enter изменить · Esc закрыть",
+                )
+            } else {
                 language.pick(
-                    "Tool mode · ↑/↓ or j/k select · Enter apply · Esc close",
-                    "Режим проверок · ↑/↓ или j/k выбор · Enter применить · Esc закрыть",
-                ),
+                    "Message · ↑/↓ or j/k select · Enter edit · Esc close",
+                    "Сообщение · ↑/↓ или j/k выбор · Enter изменить · Esc закрыть",
+                )
+            },
+            app.selected_versions()
+                .map_or_else(String::new, |versions| {
+                    format!(" · {}/{}", versions.current + 1, versions.ids.len())
+                }),
+        )
+    } else if app.navigation.editing.is_some() {
+        (
+            "✎",
+            language.pick(
+                "Editing message · Enter create branch · Esc cancel",
+                "Редактирование · Enter создать ветвь · Esc отменить",
+            ),
+            String::new(),
+        )
+    } else {
+        match &app.status {
+            Status::Ready | Status::Done => ("", "", String::new()),
+            Status::Stopped if stopped_in_history => ("", "", String::new()),
+            Status::Recovering => (
+                FRAMES[app.animation_frame % FRAMES.len()],
+                language.pick("Recovering session", "Восстанавливаю сеанс"),
                 String::new(),
-            )
-        } else if app.language_choice.is_some() {
-            (
-                "◇",
-                language.pick(
-                    "Interface language · ↑/↓ select · Enter apply · Esc close",
-                    "Язык интерфейса · ↑/↓ выбор · Enter применить · Esc закрыть",
-                ),
+            ),
+            Status::Stopping => (
+                FRAMES[app.animation_frame % FRAMES.len()],
+                language.pick("Stopping", "Остановка"),
                 String::new(),
-            )
-        } else if app.approval.is_some() {
-            (
-                "!",
-                language.pick(
-                    "Approve command · ↑/↓ or j/k select · Enter confirm · Esc reject",
-                    "Подтверждение · ↑/↓ или j/k выбор · Enter подтвердить · Esc отклонить",
-                ),
-                String::new(),
-            )
-        } else if app.navigation.selected.is_some() {
-            (
-                "↶",
-                if app.selected_versions().is_some() {
-                    language.pick(
-                        "Message · ↑/↓ j/k · ←/→ h/l versions · Enter edit · Esc close",
-                        "Сообщение · ↑/↓ j/k · ←/→ h/l версии · Enter изменить · Esc закрыть",
-                    )
-                } else {
-                    language.pick(
-                        "Message · ↑/↓ or j/k select · Enter edit · Esc close",
-                        "Сообщение · ↑/↓ или j/k выбор · Enter изменить · Esc закрыть",
-                    )
-                },
-                app.selected_versions()
-                    .map_or_else(String::new, |versions| {
-                        format!(" · {}/{}", versions.current + 1, versions.ids.len())
-                    }),
-            )
-        } else if app.navigation.editing.is_some() {
-            (
-                "✎",
-                language.pick(
-                    "Editing message · Enter create branch · Esc cancel",
-                    "Редактирование · Enter создать ветвь · Esc отменить",
-                ),
-                String::new(),
-            )
-        } else {
-            match &app.status {
-                Status::Ready | Status::Done => ("", "", String::new()),
-                Status::Recovering => (
-                    FRAMES[app.animation_frame % FRAMES.len()],
-                    language.pick("Recovering session", "Восстанавливаю сеанс"),
+            ),
+            Status::Stopped => ("■", language.pick("Stopped", "Остановлено"), String::new()),
+            Status::Working => {
+                let (star, color) = theme::working_star(app.animation_frame);
+                icon_color = color;
+                (
+                    if live_work && !app.compacting {
+                        ""
+                    } else {
+                        star
+                    },
+                    working_state.as_str(),
                     String::new(),
-                ),
-                Status::Stopping => (
-                    FRAMES[app.animation_frame % FRAMES.len()],
-                    language.pick("Stopping", "Остановка"),
-                    String::new(),
-                ),
-                Status::Stopped => ("■", language.pick("Stopped", "Остановлено"), String::new()),
-                Status::Working => {
-                    let (star, color) = theme::working_star(app.animation_frame);
-                    icon_color = color;
-                    (
-                        if live_work && !app.compacting {
-                            ""
-                        } else {
-                            star
-                        },
-                        working_state.as_str(),
-                        String::new(),
-                    )
-                }
-                Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
+                )
             }
-        };
-
-    if app.stats_report.is_some()
-        && app.scroll == 0
-        && !has_picker
-        && !question_visible
-        && app.navigation.selected.is_none()
-        && app.navigation.editing.is_none()
-    {
-        if !state.is_empty() {
-            versions.push_str(" · ");
+            Status::Error => ("✗", language.pick("Error", "Ошибка"), String::new()),
         }
-        versions.push_str(language.pick("Esc close stats", "Esc закрыть статистику"));
-    }
+    };
+
     let elapsed = app
         .task_started_at
         .filter(|_| {
             !question_visible
                 && !app.compacting
                 && !live_work
+                && !stopped_in_history
                 && !matches!(app.status, Status::Done)
                 && (app.task_finished_at.is_some()
                     || matches!(
@@ -746,31 +720,21 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         String::new()
     } else {
         format!(
-            " · {}: {} (F4)",
+            " · {}: {}",
             language.pick("Questions", "Вопросы"),
             app.async_questions.len()
         )
     };
-    let background = if app.background_jobs == 0 {
-        String::new()
-    } else {
-        format!(
-            " · {}: {}",
-            language.pick("Background", "В фоне"),
-            app.background_jobs
-        )
-    };
-    let esc_hint = if suggestions.is_empty()
-        && !has_picker
+    let composer_hints = !has_picker
         && !question_visible
         && app.navigation.selected.is_none()
-        && app.navigation.editing.is_none()
-    {
+        && app.navigation.editing.is_none();
+    let esc_hint = if composer_hints && suggestions.is_empty() {
         if app.scroll > 0 {
             Some(language.pick("Esc to latest", "Esc в конец"))
-        } else if app.stats_report.is_none()
-            && matches!(app.status, Status::Working | Status::Recovering)
-        {
+        } else if app.stats_report.is_some() {
+            Some(language.pick("Esc close stats", "Esc закрыть статистику"))
+        } else if matches!(app.status, Status::Working | Status::Recovering) {
             Some(language.pick("Esc to stop", "Esc для остановки"))
         } else {
             None
@@ -778,6 +742,32 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else {
         None
     };
+    let mut hints = Vec::new();
+    if composer_hints {
+        if suggestions.is_empty()
+            && app.scroll == 0
+            && app.stats_report.is_none()
+            && matches!(app.status, Status::Working)
+            && !app.input.trim_start().starts_with('/')
+            && (!app.input.trim().is_empty() || !app.input_images.is_empty())
+        {
+            hints.push(language.pick("Tab to queue", "Tab в очередь"));
+        }
+        if app.can_show_recall_hint() {
+            hints.push(language.pick("Ctrl+U to recall", "Ctrl+U вернуть из очереди"));
+        }
+        if !app.input_images.is_empty() {
+            hints.push(language.pick("Ctrl+C clear", "Ctrl+C очистить"));
+        }
+        if !app.async_questions.is_empty() {
+            hints.push(language.pick("F4 questions", "F4 вопросы"));
+        }
+    }
+    let empty_hint = (composer_hints
+        && app.messages.is_empty()
+        && app.waiting_messages.is_empty()
+        && app.input.is_empty())
+    .then(|| language.pick("/ commands  @ files", "/ команды  @ файлы"));
     if !suggestions.is_empty() {
         frame.render_widget(Paragraph::new(suggestions), layout[0]);
     } else if command_height > 0 {
@@ -787,17 +777,12 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 Span::raw(state),
                 Span::styled(
                     format!(
-                        "{versions}{elapsed}{background}{questions}{}{}{}",
-                        if !question_visible && app.can_show_recall_hint() {
-                            language.pick(" · Ctrl+U to recall", " · Ctrl+U вернуть из очереди")
-                        } else {
-                            ""
-                        },
+                        "{versions}{elapsed}{questions}{}{}",
                         if question_visible || app.input_images.is_empty() {
                             String::new()
                         } else {
                             format!(
-                                " · ▧ {} · Ctrl+C {}",
+                                " · ▧ {}",
                                 app.input_images
                                     .iter()
                                     .enumerate()
@@ -810,8 +795,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                                             |name| literal_text(name).replace('\n', " ")
                                         ))
                                     .collect::<Vec<_>>()
-                                    .join("  ▧ "),
-                                language.pick("clear", "очистить")
+                                    .join("  ▧ ")
                             )
                         },
                         if context_warning {
@@ -1005,7 +989,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         layout[2].width.saturating_sub(1),
         layout[2].height,
     );
-    super::footer::render(app, frame, footer, esc_hint);
+    super::footer::render(app, frame, footer, esc_hint, &hints, empty_hint);
 
     app.view.restore_footer(frame.buffer_mut());
     app.view.finish_frame(
@@ -1113,6 +1097,8 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
             layout[4].width.saturating_sub(1),
             layout[4].height,
         ),
+        None,
+        &[],
         None,
     );
     app.view.finish_frame(frame.buffer_mut(), None);
@@ -1361,12 +1347,12 @@ mod tests {
         });
         let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
+        let rows: Vec<_> = screen_lines(&terminal).collect();
+        let text = rows[..15].join("\n");
         assert!(text.contains("Your own answer"), "{text}");
-        assert!(
-            text.contains("Waiting for an answer · Background: 1"),
-            "{text}"
-        );
+        assert!(text.contains("Waiting for an answer"), "{text}");
+        assert!(!text.contains("Background"), "{text}");
+        assert!(rows[15].contains("Background: 1"), "{}", rows[15]);
         assert!(!text.contains("/answer"), "{text}");
     }
 
@@ -2071,7 +2057,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_status_keeps_live_background_count_without_done_or_elapsed_time() {
+    fn footer_shows_live_background_count_without_a_status_row() {
         let mut app = App {
             language: crate::i18n::Language::Ru,
             model: "provider/model".into(),
@@ -2081,6 +2067,8 @@ mod tests {
             ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        app.push_kodrik_message("Last reply".into());
+        let mut reply_row = None;
         for count in [2, 1, 0] {
             app.background_jobs = count;
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -2088,14 +2076,19 @@ mod tests {
                 .map(|x| terminal.backend().buffer()[(x, 23)].symbol())
                 .collect::<String>();
             assert!(row.contains("provider/model"), "{row}");
-            assert!(!row.contains("В фоне"), "{row}");
-            let screen = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
-            assert!(!screen.contains("Готово"), "{screen}");
-            assert!(!screen.contains("0:05"), "{screen}");
+            let rows: Vec<_> = screen_lines(&terminal).collect();
+            let y = rows
+                .iter()
+                .position(|line| line.contains("Last reply"))
+                .unwrap();
+            assert_eq!(*reply_row.get_or_insert(y), y);
+            let screen = rows[..23].join("\n");
+            assert!(!screen.contains("В фоне"), "{screen}");
+            assert!(!row.contains("Готово") && !row.contains("0:05"), "{row}");
             if count > 0 {
-                assert!(screen.contains(&format!("В фоне: {count}")), "{screen}");
+                assert!(row.contains(&format!("В фоне: {count}")), "{row}");
             } else {
-                assert!(!screen.contains("В фоне"), "{screen}");
+                assert!(!row.contains("В фоне"), "{row}");
             }
         }
     }
@@ -2218,6 +2211,47 @@ mod tests {
             } else {
                 assert!(!row.contains('%'), "{row}");
             }
+        }
+    }
+
+    #[test]
+    fn footer_places_metadata_on_the_left_and_keys_on_the_right() {
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            status: Status::Working,
+            model: "anthropic/short-model".into(),
+            remote_environment: Some("test-project".into()),
+            context_tokens: Some(25),
+            context_limit: Some(100),
+            session_cost: Some((0.12, false)),
+            background_jobs: 2,
+            wakeup_countdown: Some("Wakeup in 1m".into()),
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let row = screen_lines(&terminal).last().unwrap();
+        assert!(row.starts_with(" ◇ AI review · anthropic/short-model · ↗ test-project · 25% · $0.12 · Background: 2 · Wakeup in 1m"), "{row}");
+        assert!(row.ends_with("Esc to stop"), "{row}");
+    }
+
+    #[test]
+    fn footer_shortens_then_hides_model_before_remote_project() {
+        for (width, show_short_model) in [(58, true), (45, false)] {
+            let mut app = App {
+                language: crate::i18n::Language::En,
+                status: Status::Working,
+                model: "anthropic/short-model".into(),
+                remote_environment: Some("test-project".into()),
+                ..Default::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let row = screen_lines(&terminal).last().unwrap();
+            assert!(row.contains("↗ test-project"), "{row}");
+            assert!(!row.contains("anthropic/"), "{row}");
+            assert_eq!(row.contains("short-model · ↗"), show_short_model, "{row}");
+            assert!(row.ends_with("Esc to stop"), "{row}");
         }
     }
 
@@ -2762,13 +2796,19 @@ mod tests {
         };
         app.push_user_message("question".into());
         let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        let mut working_row = None;
         for (draft, expected) in [("", false), ("  ", false), ("Follow-up", true), ("", false)] {
             app.input = draft.into();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
-            assert_eq!(
-                screen_lines(&terminal).find_map(|line| line.find("Tab to queue")),
-                expected.then_some(3)
-            );
+            let rows: Vec<_> = screen_lines(&terminal).collect();
+            let y = rows
+                .iter()
+                .position(|line| line.contains("Working"))
+                .unwrap();
+            assert_eq!(*working_row.get_or_insert(y), y);
+            assert!(!rows[..23].iter().any(|line| line.contains("Tab to queue")));
+            assert_eq!(rows[23].contains("Tab to queue"), expected, "{}", rows[23]);
+            assert!(rows[23].ends_with("Esc to stop"), "{}", rows[23]);
         }
     }
 
@@ -3061,8 +3101,11 @@ mod tests {
             assert!(plan < input);
             if scroll > 0 {
                 assert!(rows[plan - 1].trim().is_empty(), "{:?}", rows[plan - 1]);
+                let (metadata, gap) = rows[23].split_once("$0.13").expect(&rows[23]);
+                assert!(metadata.contains("AI review"), "{:?}", rows[23]);
+                let spacing = gap.strip_suffix("Esc to latest").expect(&rows[23]);
                 assert!(
-                    rows[23].trim_end().ends_with("$0.13 · Esc to latest"),
+                    spacing.len() > 1 && spacing.trim().is_empty(),
                     "{:?}",
                     rows[23]
                 );

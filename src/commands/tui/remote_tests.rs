@@ -46,7 +46,7 @@ fn remote_finished_mark_survives_next_request_without_saved_metadata() {
     let mut app = App::default();
     super::remote::project(&mut app, &snapshot).unwrap();
     let work = app.view.completed_work[0];
-    app.view.open_work.insert(work.start);
+    app.view.open_work.insert((work.start, None));
 
     snapshot.messages.push(json!({
         "id":"server-session:4","role":"user","parts":[{"type":"text","text":"next request"}]
@@ -57,7 +57,7 @@ fn remote_finished_mark_survives_next_request_without_saved_metadata() {
         app.view.completed_work == [work],
         "Finished disappeared after the next request"
     );
-    assert!(app.view.open_work.contains(&work.start));
+    assert!(app.view.open_work.contains(&(work.start, None)));
 
     snapshot.messages[1]["parts"][1]["text"] = json!("different answer");
     super::remote::project(&mut app, &snapshot).unwrap();
@@ -101,6 +101,42 @@ fn remote_live_tool_output_survives_refresh_and_is_replaced_by_final() {
     assert!(shown[1].content.contains("remote final"));
     assert!(!shown[1].content.contains("remote live"));
     assert!(app.tools_expanded);
+}
+
+#[test]
+fn remote_stop_shows_only_the_yellow_work_summary() {
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    let mut view = snapshot();
+    view.messages[1]["parts"].as_array_mut().unwrap().pop();
+    view.run = Some(json!({
+        "phase":"Cancelled", "started_at":"2026-12-25T14:00:00Z",
+        "finished_at":"2026-12-25T14:00:07Z",
+        "blocked_reason":"Stopped by user; queued follow-ups require new input"
+    }));
+    let mut app = App {
+        language: crate::i18n::Language::En,
+        ..Default::default()
+    };
+    remote::project(&mut app, &view).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+    let rows: Vec<_> = terminal.backend().buffer().content.chunks(100).collect();
+    let stopped: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            let text: String = row.iter().map(|cell| cell.symbol()).collect();
+            text.contains("Stopped").then_some(text)
+        })
+        .collect();
+    assert_eq!(stopped.len(), 1, "{stopped:?}");
+    assert!(stopped[0].contains("Stopped · 7 sec · 1 call"));
+    let marker = rows
+        .iter()
+        .flat_map(|row| row.iter())
+        .find(|cell| cell.symbol() == "▸")
+        .unwrap();
+    assert_eq!(marker.fg, theme::color(Color::Yellow));
 }
 
 #[test]

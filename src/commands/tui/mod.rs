@@ -243,6 +243,7 @@ async fn run_session_inner(
             app.status = Status::Working;
             app.task_started_at = Some(chrono::Utc::now());
             app.task_finished_at = None;
+            app.task_first_row = Some(app.messages.len());
             redraw = true;
             requests.spawn(async move {
                 let message = input;
@@ -373,6 +374,7 @@ async fn run_session_inner(
                             app.status = Status::Working;
                             app.task_started_at = Some(chrono::Utc::now());
                             app.task_finished_at = None;
+                            app.task_first_row = Some(app.messages.len());
                             requests.spawn(async move {
                                 let result = async {
                                     let report = runner.recover(crate::agent::recovery::RecoveryTarget::Conversation(id)).await?;
@@ -726,7 +728,9 @@ async fn run_session_inner(
                     }
                     app.pending_tools.clear();
                     app.streaming_message = None;
+                    app.task_finished_at.get_or_insert_with(chrono::Utc::now);
                     app.status = Status::Stopped;
+                    app.remember_completed_work();
                     redraw = true;
                     continue;
                 }
@@ -1473,6 +1477,7 @@ fn restore_history(app: &mut App, session: &Session) {
                 {
                     app.view.completed_work.push(transcript::CompletedWork {
                         start: work.started_at,
+                        stopped: false,
                         finish: work.finished_at,
                         first,
                         last: app.messages.len() - 1,
@@ -1576,8 +1581,8 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     };
     restore_history(&mut saved, session);
     let source_changed = app.session != saved.session;
-    if !source_changed && app.remote_environment.is_some() {
-        // Older servers report timing for only the latest run, not in history.
+    if !source_changed {
+        // Stopped runs and older remote snapshots may not have work metadata in history.
         let unchanged = app
             .messages
             .iter()
@@ -1585,7 +1590,8 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
             .take_while(|(old, new)| old.role == new.role && old.content == new.content)
             .count();
         for work in &app.view.completed_work {
-            if work.last < unchanged
+            if (work.stopped || app.remote_environment.is_some())
+                && work.last < unchanged
                 && !saved
                     .view
                     .completed_work
@@ -1672,12 +1678,16 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
             .any(|work| work.start == start)
         && let Some(work) = saved.view.completed_work.last()
         && !app.view.completed_work.contains(work)
-        && app.view.open_work.remove(&start)
     {
-        app.view.open_work.insert(work.start);
+        app.view.open_work = app
+            .view
+            .open_work
+            .drain()
+            .map(|(time, segment)| (if time == start { work.start } else { time }, segment))
+            .collect();
     }
     app.view.completed_work = saved.view.completed_work;
-    app.view.open_work.retain(|start| {
+    app.view.open_work.retain(|(start, _)| {
         Some(*start) == app.task_started_at
             || app
                 .view
@@ -1946,6 +1956,7 @@ fn project_progress(
                 .map(|(i, _)| i)
                 .unwrap_or(app.messages.len());
             app.messages = app.messages.split_off(boundary);
+            app.task_first_row = Some(0);
             transcript::keep_suffix(&mut app.full_tools, boundary);
             transcript::keep_suffix(&mut app.job_rows, boundary);
             transcript::keep_suffix(&mut app.history_images, boundary);

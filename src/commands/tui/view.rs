@@ -258,7 +258,11 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
         };
         rows.extend(tool_rows(
             &AppMessage {
-                role: AppMessageRole::Tool(super::app::ToolState::Success),
+                role: AppMessageRole::Tool(if tool.stopped {
+                    super::app::ToolState::Running
+                } else {
+                    super::app::ToolState::Success
+                }),
                 content: label,
             },
             width,
@@ -426,7 +430,7 @@ pub struct InputRows<'a> {
 #[derive(Default)]
 pub struct View {
     pub(super) completed_work: Vec<super::transcript::CompletedWork>,
-    pub(super) open_work: HashSet<chrono::DateTime<chrono::Utc>>,
+    pub(super) open_work: HashSet<super::transcript::WorkKey>,
     pub plan_expanded: bool,
     pub(super) tool_overrides: std::collections::HashMap<usize, ()>,
     pub(super) tool_groups: std::collections::HashMap<usize, ()>,
@@ -1000,7 +1004,7 @@ impl View {
 }
 
 enum Disclosure {
-    Work(chrono::DateTime<chrono::Utc>),
+    Work(super::transcript::WorkKey),
     Group,
     Call,
 }
@@ -1385,6 +1389,98 @@ mod tests {
             assert_eq!(buffer[(x, working + 1)].bg, Color::Reset);
             assert_eq!(buffer[(x, working + 2)].bg, theme::surface());
         }
+    }
+
+    #[test]
+    fn steering_keeps_earlier_calls_folded_and_finishes_after_the_last_correction() {
+        use super::super::app::Status;
+        let start = chrono::Utc::now();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            ..Default::default()
+        };
+        app.start_pending_input("first question");
+        app.task_started_at = Some(start);
+        app.consume_pending_inputs();
+        app.push_tool_message("read_file — earlier call".into());
+        app.push_user_message("first correction".into());
+        app.push_tool_message("search_files — middle call".into());
+        app.push_user_message("last correction".into());
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        for title in ["Working", "Worked for 15s"] {
+            if title != "Working" {
+                app.push_kodrik_message("final answer".into());
+                app.task_finished_at = Some(start + chrono::TimeDelta::seconds(15));
+                app.status = Status::Done;
+            }
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let summaries = (0..24)
+                .filter(|&y| {
+                    Row::capture(terminal.backend().buffer(), y)
+                        .source
+                        .contains("Ran 1 call")
+                })
+                .collect::<Vec<_>>();
+            let [earlier, middle] = summaries[..] else {
+                panic!("expected two collapsed segments: {summaries:?}")
+            };
+            let first = find(&terminal, "first correction").1;
+            let last = find(&terminal, "last correction").1;
+            assert!(find(&terminal, "first question").1 < earlier && earlier < first);
+            assert!(first < middle && middle < last);
+            assert!(last < find(&terminal, title).1);
+            if title != "Working" {
+                assert!(find(&terminal, title).1 < find(&terminal, "final answer").1);
+            }
+            let x = find(&terminal, "Ran 1 call").0;
+            mouse(
+                &mut app,
+                MouseEventKind::Down(MouseButton::Left),
+                x,
+                earlier,
+            );
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, earlier);
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            assert!(find(&terminal, "read_file").1 < find(&terminal, "first correction").1);
+            assert!(!(0..24).any(|y| {
+                Row::capture(terminal.backend().buffer(), y)
+                    .source
+                    .contains("search_files")
+            }));
+            let (x, y) = find(&terminal, "Ran 1 call");
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        }
+    }
+
+    #[test]
+    fn stopped_work_hides_calls_and_can_be_reopened() {
+        use super::super::app::Status;
+        let mut app = App::default();
+        app.start_pending_input("question");
+        app.consume_pending_inputs();
+        app.push_tool_message("read_file — interrupted".into());
+        app.status = Status::Stopped;
+        app.task_finished_at = Some(chrono::Utc::now());
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let (x, y) = find(&terminal, "Stopped ·");
+        assert!(y > find(&terminal, "question").1);
+        let visible = |terminal: &Terminal<TestBackend>, text: &str| {
+            (0..24).any(|y| {
+                Row::capture(terminal.backend().buffer(), y)
+                    .source
+                    .contains(text)
+            })
+        };
+        assert!(!visible(&terminal, "read_file"));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(visible(&terminal, "read_file"));
+        app.start_pending_input("another question");
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(find(&terminal, "Stopped ·").1 < find(&terminal, "another question").1);
     }
 
     #[test]

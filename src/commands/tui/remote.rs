@@ -3026,7 +3026,10 @@ fn projected_history(
             continue;
         }
         for (position, part) in parts.iter().enumerate() {
-            if let Some(index) = part["message_index"].as_u64().or_else(|| part["call_message"].as_u64()) {
+            if let Some(index) = part["message_index"]
+                .as_u64()
+                .or_else(|| part["call_message"].as_u64())
+            {
                 source_rows.insert(index, session.messages().len());
             }
             match part["type"].as_str() {
@@ -3039,7 +3042,9 @@ fn projected_history(
                         ));
                     }
                     session.push(Message::Assistant(AssistantMessage { content: text }));
-                    if let Ok(mut work) = serde_json::from_value::<crate::agent::session::FinishedWork>(part["finished_work"].clone())
+                    if let Ok(mut work) = serde_json::from_value::<
+                        crate::agent::session::FinishedWork,
+                    >(part["finished_work"].clone())
                         && let Some((_, first)) = source_rows.range(work.first as u64..).next()
                     {
                         work.first = *first;
@@ -3226,7 +3231,15 @@ fn project_snapshot(
     if run["phase"].get("EnvironmentPaused").is_some() {
         app.push_kodrik_message(app.language.pick("Device disconnected. History is saved; reconnect and send a new message to continue.","Связь с устройством потеряна. История сохранена; подключите устройство и отправьте новое сообщение для продолжения.").into());
     }
-    if let Some(reason) = run["blocked_reason"].as_str() {
+    if let Some(reason) = run["blocked_reason"].as_str().filter(|reason| {
+        !app.has_stopped_work()
+            || !matches!(
+                *reason,
+                "Stopped by user"
+                    | "Stopped by user; queued follow-ups require new input"
+                    | "Stopped by user; queued follow-ups require new input or continue"
+            )
+    }) {
         let translated = match reason {
             "Stopped by user" => "Остановлено пользователем",
             "Stopped by user; queued follow-ups require new input" => {

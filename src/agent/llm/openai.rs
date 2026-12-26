@@ -1796,7 +1796,7 @@ mod tests {
             let (llm, finish, server) = streaming_server(Some(json!({
                 "type":"response.completed",
                 "response": {"output":[
-                    {"type":"message","content":[{"type":"output_text","text":"Привет!"}]},
+                    {"type":"message","phase":"commentary","content":[{"type":"output_text","text":"Привет!"}]},
                     {"type":"function_call","call_id":"call_1","name":"datetime","arguments":"{\"timezone\":null}"}
                 ], "usage":{"input_tokens":42}}
             }))).await;

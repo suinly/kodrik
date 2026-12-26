@@ -12,6 +12,12 @@ use crate::agent::{
     skills::{read_selection, render_catalog, selected_catalog},
 };
 
+const BUNDLED_PROMPT: &str = concat!(
+    include_str!("prompt.md"),
+    "\n## User-visible progress\n\n",
+    include_str!("progress_guidance.md"),
+);
+
 pub struct LlmContext<'a> {
     pub instructions: Cow<'a, str>,
     pub messages: Cow<'a, [Message]>,
@@ -52,6 +58,10 @@ impl ContextBuilder {
             companion: None,
             timezone: chrono_tz::UTC,
         }
+    }
+
+    pub(crate) fn bundled() -> Self {
+        Self::new(BUNDLED_PROMPT)
     }
 
     pub fn with_agents(mut self, path: &Path) -> Self {
@@ -573,6 +583,52 @@ mod tests {
     }
     use super::*;
     use crate::agent::session::SessionId;
+
+    #[test]
+    fn progress_guidance_only_updates_new_bundled_sessions() {
+        let builder = ContextBuilder::bundled();
+        let guidance = include_str!("progress_guidance.md").trim();
+        let mut fresh = Session::new(SessionId::new("cli:main"));
+        builder.initialize_session(&mut fresh).unwrap();
+        assert_eq!(
+            builder.build(&fresh).instructions.matches(guidance).count(),
+            1
+        );
+
+        let intro = BUNDLED_PROMPT.lines().next().unwrap();
+        let project = "\n\n## Project instructions (AGENTS.md)\nKeep frozen project instructions.";
+        const LEGACY_PROGRESS_GUIDANCE: [&str; 2] = [
+            "Keep user-facing updates brief and useful: acknowledge long-running work once, then report only meaningful changes or blockers. Do not narrate routine steps, tool calls, plan updates, or skill use.",
+            "On substantial work, you may send brief commentary before or between tool calls. Tell the user about a useful finding, a change of approach, or a blocker while there is still work to do. Group routine steps into one update if they matter at all; do not comment after each call or announce routine tool calls, plan updates, or skill use. Skip commentary for simple tasks, and give a self-contained final answer.",
+        ];
+        for legacy in LEGACY_PROGRESS_GUIDANCE {
+            let saved = format!("{intro}\n\n{legacy}\n\nOther base rules.{project}");
+            let mut resumed: Session = serde_json::from_value(serde_json::json!({
+                "id": "cli:main", "system_prompt": saved, "messages": []
+            }))
+            .unwrap();
+            builder.initialize_session(&mut resumed).unwrap();
+            let context = builder.build(&resumed);
+            assert!(!context.instructions.contains(guidance));
+            assert!(context.instructions.contains(legacy));
+            assert!(
+                context
+                    .instructions
+                    .contains(&format!("Other base rules.{project}"))
+            );
+            assert_eq!(resumed.system_prompt(), Some(saved.as_str()));
+            assert!(
+                ContextBuilder::new("configured prompt")
+                    .build(&resumed)
+                    .instructions
+                    .contains(legacy)
+            );
+
+            let mut custom = Session::new(SessionId::new("cli:main"));
+            custom.initialize_system_prompt(&format!("Custom prompt\n\n{legacy}\n\nOther rules."));
+            assert!(!builder.build(&custom).instructions.contains(guidance));
+        }
+    }
 
     #[test]
     fn agents_instructions_are_frozen_restored_and_inherited() {

@@ -23,7 +23,46 @@ fn format_session_cost((usd, partial): (f64, bool)) -> String {
     format!("{bound}${usd:.2}")
 }
 
-pub fn render(app: &App, frame: &mut Frame, area: Rect, esc_hint: Option<&str>) {
+const SEP: &str = " · ";
+const SEP_WIDTH: usize = 3;
+
+fn fit(remaining: &mut usize, span: &Span<'_>, gap: usize) -> bool {
+    let needed = span.width() + gap;
+    if needed > *remaining {
+        return false;
+    }
+    *remaining -= needed;
+    true
+}
+
+fn append<'a>(line: &mut Line<'a>, remaining: &mut usize, span: Span<'a>) {
+    let separated = !line.spans.is_empty();
+    if fit(remaining, &span, if separated { SEP_WIDTH } else { 0 }) {
+        if separated {
+            line.push_span(SEP);
+        }
+        line.push_span(span);
+    }
+}
+
+fn prepend<'a>(line: &mut Line<'a>, remaining: &mut usize, span: Span<'a>) {
+    let separated = !line.spans.is_empty();
+    if fit(remaining, &span, if separated { SEP_WIDTH } else { 0 }) {
+        if separated {
+            line.spans.insert(0, Span::raw(SEP));
+        }
+        line.spans.insert(0, span);
+    }
+}
+
+pub(super) fn render(
+    app: &App,
+    frame: &mut Frame,
+    area: Rect,
+    esc_hint: Option<&str>,
+    hints: &[&str],
+    empty_hint: Option<&str>,
+) {
     if area.is_empty() {
         return;
     }
@@ -70,26 +109,43 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, esc_hint: Option<&str>) 
                 format!("{percent:.0}%")
             }
         });
-    let model = app.model.strip_prefix("openai:").unwrap_or(&app.model);
     let notice = app.copy_notice.as_ref().map(|(s, _)| literal_text(s));
-    let notice = notice.filter(|text| Span::raw(text).width() <= remaining);
-    if let Some(text) = &notice {
-        remaining = remaining.saturating_sub(Span::raw(text).width() + 3);
+    let has_notice = notice.is_some();
+    if let Some(text) = notice {
+        append(
+            &mut right,
+            &mut remaining,
+            Span::styled(text, theme::accent()),
+        );
     }
-    let esc_hint = esc_hint.filter(|text| Span::raw(*text).width() <= remaining);
     if let Some(text) = esc_hint {
-        remaining = remaining.saturating_sub(Span::raw(text).width() + 3);
+        append(&mut right, &mut remaining, Span::styled(text, muted));
     }
-    for (text, color, on_left) in [
-        (
-            app.remote_environment
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .map(|name| format!("↗ {}", literal_text(name))),
-            theme::accent(),
-            false,
-        ),
-        (app.wakeup_countdown.clone(), muted, false),
+
+    // Allocate project space before model space, even though model is drawn first.
+    let model_position = left.spans.len();
+    if let Some(project) = app
+        .remote_environment
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        append(
+            &mut left,
+            &mut remaining,
+            Span::styled(format!("↗ {}", literal_text(project)), theme::accent()),
+        );
+    }
+    for text in hints {
+        prepend(&mut right, &mut remaining, Span::styled(*text, muted));
+    }
+    let background = (app.background_jobs > 0).then(|| {
+        format!(
+            "{}: {}",
+            lang.pick("Background", "В фоне"),
+            app.background_jobs
+        )
+    });
+    for (text, color) in [
         (
             context,
             if app.near_compaction() {
@@ -97,55 +153,32 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, esc_hint: Option<&str>) 
             } else {
                 muted
             },
-            false,
         ),
-        (
-            (!model.is_empty()).then(|| literal_text(model)),
-            muted,
-            true,
-        ),
-        (app.session_cost.map(format_session_cost), muted, false),
-        (
-            (app.messages.is_empty()
-                && app.waiting_messages.is_empty()
-                && app.input.is_empty()
-                && notice.is_none()
-                && app.approval.is_none()
-                && app.remote_grant.is_none())
-            .then(|| {
-                lang.pick("/ commands  @ files", "/ команды  @ файлы")
-                    .into()
-            }),
-            muted,
-            false,
-        ),
+        (app.session_cost.map(format_session_cost), muted),
+        (background, muted),
     ] {
-        let Some(text) = text else { continue };
-        let line = if on_left { &mut left } else { &mut right };
-        let span = Span::styled(
-            if line.width() == 0 {
-                text
-            } else {
-                format!(" · {text}")
-            },
-            color,
-        );
-        if span.width() <= remaining {
-            remaining -= span.width();
-            line.push_span(span);
+        if let Some(text) = text {
+            append(&mut left, &mut remaining, Span::styled(text, color));
         }
     }
-    if let Some(text) = notice {
-        if right.width() > 0 {
-            right.push_span("   ");
+    let model = app.model.strip_prefix("openai:").unwrap_or(&app.model);
+    let short_model = model.rsplit(['/', ':']).next().unwrap_or(model);
+    for text in [model, short_model] {
+        if text.is_empty() {
+            continue;
         }
-        right.push_span(Span::styled(text, theme::accent()));
+        let span = Span::styled(literal_text(text), muted);
+        if fit(&mut remaining, &span, SEP_WIDTH) {
+            left.spans.insert(model_position, span);
+            left.spans.insert(model_position, Span::raw(SEP));
+            break;
+        }
     }
-    if let Some(text) = esc_hint {
-        if right.width() > 0 {
-            right.push_span(" · ");
-        }
-        right.push_span(Span::styled(text, muted));
+    if let Some(text) = &app.wakeup_countdown {
+        append(&mut left, &mut remaining, Span::styled(text, muted));
+    }
+    if !has_notice && let Some(text) = empty_hint {
+        prepend(&mut right, &mut remaining, Span::styled(text, muted));
     }
     frame.render_widget(left, area);
     frame.render_widget(right.right_aligned(), area);

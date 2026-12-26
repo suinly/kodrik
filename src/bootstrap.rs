@@ -429,16 +429,14 @@ pub(crate) async fn build_app_with_access(
             tools = tools.register(Arc::new(PublishPageTool::new(&data_dir()?, settings)));
         }
     }
-    let mut context = ContextBuilder::new(
-        (!isolated)
-            .then_some(config)
-            .and_then(|config| config.system_prompt.as_deref())
-            .unwrap_or(include_str!("agent/prompt.md")),
-    )
-    .with_timezone(timezone)
-    .with_memory(&data.join("memories"))
-    .with_soul(&data.join("SOUL.md"))
-    .with_companion(data);
+    let mut context = (!isolated)
+        .then_some(config)
+        .and_then(|config| config.system_prompt.as_deref())
+        .map_or_else(ContextBuilder::bundled, ContextBuilder::new)
+        .with_timezone(timezone)
+        .with_memory(&data.join("memories"))
+        .with_soul(&data.join("SOUL.md"))
+        .with_companion(data);
     if !isolated {
         context = context
             .with_agents(&std::env::current_dir()?.join("AGENTS.md"))

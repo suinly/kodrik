@@ -69,16 +69,29 @@ fn finished_time(time: Timestamp, language: crate::i18n::Language) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct CompletedWork {
+    pub stopped: bool,
     pub start: Timestamp,
     pub finish: Timestamp,
     pub first: usize,
     pub last: usize,
 }
 
+pub(super) type WorkKey = (Timestamp, Option<usize>);
+
+#[derive(Clone, Copy)]
+enum WorkState {
+    Earlier(usize),
+    Working,
+    Finished(Timestamp),
+    Worked(Timestamp),
+    Stopped(Timestamp),
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct ToolRow {
     pub leading_gap: bool,
-    pub work: Option<(String, Option<(bool, Timestamp)>)>,
+    pub work: Option<(String, Option<(bool, WorkKey)>)>,
+    pub stopped: bool,
     pub summary: Option<(ToolState, String, bool)>,
     pub details: bool,
     pub nested: bool,
@@ -251,7 +264,8 @@ impl App {
     }
 
     pub(super) fn remember_completed_work(&mut self) {
-        if !matches!(self.status, super::app::Status::Done) {
+        let stopped = matches!(self.status, Status::Stopped);
+        if !stopped && !matches!(self.status, Status::Done) {
             return;
         }
         let Some((start, finish)) = self.task_started_at.zip(self.task_finished_at) else {
@@ -268,28 +282,74 @@ impl App {
         let Some(last) = self.messages.len().checked_sub(1) else {
             return;
         };
-        if self.messages[last].role != AppMessageRole::Kodrik {
+        if !stopped && self.messages[last].role != AppMessageRole::Kodrik {
             return;
         }
-        let first = self
-            .messages
-            .iter()
-            .rposition(|row| row.role == AppMessageRole::User)
-            .map_or(0, |index| index + 1)
-            .max(
-                self.view
-                    .completed_work
-                    .last()
-                    .map_or(0, |work| work.last + 1),
-            );
+        let first = self.work_start();
         if first <= last {
             self.view.completed_work.push(CompletedWork {
                 start,
                 finish,
                 first,
                 last,
+                stopped,
             });
         }
+    }
+
+    pub(super) fn has_stopped_work(&self) -> bool {
+        matches!(self.status, Status::Stopped)
+            && self.view.completed_work.iter().any(|work| {
+                work.stopped
+                    && Some(work.finish) == self.task_finished_at
+                    && work.last < self.messages.len()
+            })
+    }
+
+    fn work_start(&self) -> usize {
+        let after_completed = self
+            .view
+            .completed_work
+            .last()
+            .map_or(0, |work| work.last + 1);
+        self.task_first_row
+            .unwrap_or_else(|| {
+                self.messages
+                    .get(after_completed..)
+                    .unwrap_or_default()
+                    .iter()
+                    .rposition(|row| row.role == AppMessageRole::User)
+                    .map_or(after_completed, |index| after_completed + index + 1)
+            })
+            .max(after_completed)
+            .min(self.messages.len())
+    }
+
+    fn fold_earlier_work(
+        &self,
+        messages: &mut Vec<AppMessage>,
+        tool_rows: &mut HashMap<usize, ToolRow>,
+        range: std::ops::Range<usize>,
+        start: Timestamp,
+    ) -> (usize, bool) {
+        let mut first = range.start;
+        let mut steered = false;
+        for index in range {
+            if self.messages[index].role == AppMessageRole::User {
+                if first < index {
+                    steered = true;
+                    self.fold_work_range(
+                        messages,
+                        tool_rows,
+                        first..index,
+                        start,
+                        WorkState::Earlier(index),
+                    );
+                }
+                first = index + 1;
+            }
+        }
+        (first, steered)
     }
 
     pub(super) fn fold_work(
@@ -299,36 +359,31 @@ impl App {
     ) -> bool {
         let end = self.messages.len();
         for work in &self.view.completed_work {
-            if work.last < messages.len() {
-                self.fold_work_range(
+            if work.last < messages.len() && work.last < end {
+                let (first, steered) = self.fold_earlier_work(
                     messages,
                     tool_rows,
                     work.first..work.last + 1,
                     work.start,
-                    Some(work.finish),
                 );
+                let state = if work.stopped {
+                    WorkState::Stopped(work.finish)
+                } else if steered {
+                    WorkState::Worked(work.finish)
+                } else {
+                    WorkState::Finished(work.finish)
+                };
+                self.fold_work_range(messages, tool_rows, first..work.last + 1, work.start, state);
             }
         }
         let Some(start) = self.task_started_at.filter(|_| {
-            matches!(self.status, Status::Working)
+            matches!(self.status, Status::Working | Status::Stopping)
                 && self.task_finished_at.is_none()
                 && self.navigation.editing.is_none()
         }) else {
             return false;
         };
-        let after_completed = self
-            .view
-            .completed_work
-            .last()
-            .map_or(0, |work| work.last + 1);
-        let Some(tail) = self.messages.get(after_completed..) else {
-            return false;
-        };
-        let first = tail
-            .iter()
-            .rposition(|row| row.role == AppMessageRole::User)
-            .map(|index| after_completed + index + 1)
-            .unwrap_or(after_completed);
+        let (first, _) = self.fold_earlier_work(messages, tool_rows, self.work_start()..end, start);
         if messages
             .get(end)
             .is_some_and(|row| row.role == AppMessageRole::PendingUser)
@@ -337,9 +392,9 @@ impl App {
                 .is_none_or(|row| row.role == AppMessageRole::Kodrik)
             && self.streaming_message.is_none()
         {
-            self.fold_work_range(messages, tool_rows, end..end, start, None);
-        } else if first < end || !tail.is_empty() {
-            self.fold_work_range(messages, tool_rows, first..end, start, None);
+            self.fold_work_range(messages, tool_rows, end..end, start, WorkState::Working);
+        } else if !self.messages.is_empty() {
+            self.fold_work_range(messages, tool_rows, first..end, start, WorkState::Working);
         } else {
             return false;
         }
@@ -352,42 +407,73 @@ impl App {
         tool_rows: &mut HashMap<usize, ToolRow>,
         range: std::ops::Range<usize>,
         start: Timestamp,
-        finish: Option<Timestamp>,
+        state: WorkState,
     ) {
         let Some(source) = self.messages.get(range.clone()) else {
             return;
         };
         let lang = self.language;
-        let duration = finished_duration(
-            (finish.unwrap_or_else(chrono::Utc::now) - start).num_seconds(),
-            lang,
-        );
         let calls = source
             .iter()
             .filter(|row| matches!(row.role, AppMessageRole::Tool(_)))
             .count();
-        let title = if finish.is_some() {
-            lang.pick("Finished", "Завершено")
-        } else {
-            lang.pick("Working", "Работаю")
+        let earlier = match state {
+            WorkState::Earlier(index) => Some(index),
+            _ => None,
         };
-        let mut label = format!("{title} · {duration}");
-        if calls > 0 {
-            label.push_str(" · ");
-            label.push_str(&call_count(calls, lang));
-        }
-        if let Some(finish) = finish {
-            label.push_str(" · ");
-            label.push_str(&finished_time(finish, lang));
-            let failed = source
-                .iter()
-                .filter(|row| row.role == AppMessageRole::Tool(ToolState::Failed))
-                .count();
-            if failed > 0 {
-                label.push_str(&format!(" · {failed} {}", lang.pick("failed", "с ошибкой")));
+        let key = (start, earlier);
+        let working = matches!(state, WorkState::Working);
+        let finish = match state {
+            WorkState::Finished(time) | WorkState::Worked(time) | WorkState::Stopped(time) => {
+                Some(time)
+            }
+            _ => None,
+        };
+        let seconds = (finish.unwrap_or_else(chrono::Utc::now) - start).num_seconds();
+        let duration = finished_duration(seconds, lang);
+        let mut label = match state {
+            WorkState::Earlier(_) => format!(
+                "{} {}",
+                lang.pick("Ran", "Выполнено:"),
+                call_count(calls, lang)
+            ),
+            WorkState::Working => format!("{} · {duration}", lang.pick("Working", "Работаю")),
+            WorkState::Finished(_) => {
+                format!("{} · {duration}", lang.pick("Finished", "Завершено"))
+            }
+            WorkState::Stopped(_) => {
+                format!("{} · {duration}", lang.pick("Stopped", "Остановлено"))
+            }
+            WorkState::Worked(time) => {
+                let duration = duration
+                    .replace(" sec", "s")
+                    .replace(" min", "m")
+                    .replace(" hr", "h");
+                format!(
+                    "{} {duration} • {}",
+                    lang.pick("Worked for", "Работал"),
+                    time.with_timezone(&chrono::Local).format("%H:%M")
+                )
+            }
+        };
+        if earlier.is_none() && !matches!(state, WorkState::Worked(_)) {
+            if calls > 0 {
+                label.push_str(" · ");
+                label.push_str(&call_count(calls, lang));
+            }
+            if let Some(finish) = finish {
+                label.push_str(" · ");
+                label.push_str(&finished_time(finish, lang));
+                let failed = source
+                    .iter()
+                    .filter(|row| row.role == AppMessageRole::Tool(ToolState::Failed))
+                    .count();
+                if failed > 0 && !matches!(state, WorkState::Stopped(_)) {
+                    label.push_str(&format!(" · {failed} {}", lang.pick("failed", "с ошибкой")));
+                }
             }
         }
-        if finish.is_none()
+        if working
             && let Some(&index) = self
                 .pending_tools
                 .values()
@@ -406,7 +492,7 @@ impl App {
                 label.push_str(arg.trim());
             }
         }
-        let opened = self.tools_expanded || self.view.open_work.contains(&start);
+        let opened = self.tools_expanded || self.view.open_work.contains(&key);
         let mut first_activity = None;
         for (index, row) in range.clone().zip(source) {
             if !matches!(
@@ -429,8 +515,11 @@ impl App {
                 tool_rows.insert(index, ToolRow::default());
             }
         }
+        if earlier.is_some() && first_activity.is_none() {
+            return;
+        }
         let index = first_activity.unwrap_or_else(|| {
-            if finish.is_none()
+            if working
                 && range.is_empty()
                 && messages
                     .get(range.end)
@@ -449,9 +538,11 @@ impl App {
                 content: String::new(),
             });
         }
-        tool_rows.entry(index).or_default().work = Some((
+        let row = tool_rows.entry(index).or_default();
+        row.stopped = matches!(state, WorkState::Stopped(_));
+        row.work = Some((
             label,
-            (finish.is_none() || first_activity.is_some()).then_some((opened, start)),
+            (working || first_activity.is_some()).then_some((opened, key)),
         ));
     }
 
