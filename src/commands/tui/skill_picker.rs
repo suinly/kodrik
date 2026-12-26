@@ -230,7 +230,7 @@ impl SkillPicker {
             Constraint::Length(2),
             Constraint::Length(if self.searching { 1 } else { 2 }),
         ])
-        .split(frame.area());
+        .split(super::ui::content_area(frame.area()));
         let visible: Vec<_> = self.visible_rows().collect();
         let search = if self.searching || !self.query.is_empty() {
             format!(" / {}{}", self.query, if self.searching { "▏" } else { "" })

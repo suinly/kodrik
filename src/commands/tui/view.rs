@@ -25,6 +25,7 @@ use super::{
 
 #[derive(Clone)]
 struct Row {
+    working_title: u16,
     display: Line<'static>,
     source: Arc<str>,
     range: Range<usize>,
@@ -51,6 +52,7 @@ impl Row {
         }
         let source: Arc<str> = Arc::from(text.trim_end_matches(' '));
         Self {
+            working_title: 0,
             display: Line::from(spans),
             range: 0..source.len(),
             source,
@@ -104,6 +106,7 @@ impl Row {
 
     fn blank(width: u16, bg: Color) -> Self {
         Self {
+            working_title: 0,
             display: Line::styled(" ".repeat(width as usize), Style::default().bg(bg)),
             source: Arc::from(""),
             range: 0..0,
@@ -218,6 +221,7 @@ fn tool_rows(
                     }
                 }
                 rows.push(Row {
+                    working_title: 0,
                     display: Line::from(std::iter::once(prefix).chain(display).collect::<Vec<_>>()),
                     source: source.clone(),
                     range: start..offset,
@@ -236,6 +240,7 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
         rows.push(Row::blank(width, Color::Reset));
     }
     if let Some((label, disclosure)) = &tool.work {
+        let title_width = label.split(' ').next().unwrap_or_default().chars().count() as u16;
         let available = usize::from(width - 3.min(width.saturating_sub(1)));
         let label = if Span::raw(label.as_str()).width() > available {
             let span = Span::raw(label.as_str());
@@ -274,6 +279,11 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
             },
             true,
         ));
+        if tool.working
+            && let Some(row) = rows.last_mut()
+        {
+            row.working_title = title_width.min(width.saturating_sub(row.x));
+        }
     }
     if let Some((state, summary, opened)) = &tool.summary {
         rows.extend(tool_rows(
@@ -675,7 +685,7 @@ impl View {
         self.position(scroll);
     }
 
-    pub fn render_history(&self, buffer: &mut Buffer, selected: Option<usize>) {
+    pub fn render_history(&self, buffer: &mut Buffer, selected: Option<usize>, frame: usize) {
         let hovered = self
             .pointer
             .filter(|&pointer| {
@@ -703,6 +713,10 @@ impl View {
                     Rect::new(self.area.x, self.area.y + y, self.area.width, 1),
                     buffer,
                 );
+                for i in 0..row.working_title {
+                    buffer[(self.area.x + row.x + i, self.area.y + y)].fg =
+                        theme::working_shimmer(frame, i);
+                }
                 let index = self.top + usize::from(y - self.padding);
                 if hovered == Some(index)
                     || selected
@@ -1369,6 +1383,43 @@ mod tests {
     }
 
     #[test]
+    fn working_shimmer_moves_only_across_the_active_title() {
+        use super::super::app::Status;
+        use crate::i18n::Language;
+
+        for (language, title) in [(Language::En, "Working"), (Language::Ru, "Работаю")] {
+            let mut app = App {
+                language,
+                status: Status::Working,
+                task_started_at: Some(chrono::Utc::now()),
+                ..Default::default()
+            };
+            app.push_user_message("question".into());
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let mut colors = |frame_index| {
+                app.animation_frame = frame_index;
+                terminal.draw(|frame| render(&mut app, frame)).unwrap();
+                let (x, y) = find(&terminal, title);
+                let buffer = terminal.backend().buffer();
+                let end = x + title.chars().count() as u16;
+                assert_eq!(buffer[(x - 2, y)].symbol(), "▸");
+                assert_eq!(buffer[(end + 1, y)].symbol(), "·");
+                (
+                    (x..end).map(|i| buffer[(i, y)].fg).collect::<Vec<_>>(),
+                    [buffer[(x - 2, y)].fg, buffer[(end + 1, y)].fg],
+                )
+            };
+            let (left, fixed) = colors(2);
+            let (right, unchanged) = colors(8);
+            assert_ne!(left[0], left[6]);
+            assert_eq!(left[0], right[6]);
+            assert_eq!(left[6], right[0]);
+            assert_eq!(left[6], theme::muted());
+            assert_eq!(fixed, unchanged);
+        }
+    }
+
+    #[test]
     fn working_row_has_one_background_line_before_the_editor() {
         use super::super::app::Status;
         let mut app = App {
@@ -1823,8 +1874,8 @@ mod tests {
         app.insert_input(input);
         let mut terminal = Terminal::new(TestBackend::new(11, 30)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        let from = find(&terminal, "abcdefgh");
-        assert_eq!(find(&terminal, "слово"), (3, from.1 + 1));
+        let from = find(&terminal, "abcdefg");
+        assert_eq!(find(&terminal, "слово"), (3, from.1 + 2));
         let (x, y) = find(&terminal, "last");
         assert_eq!(select(&mut app, from, (x + 3, y)).as_deref(), Some(input));
         assert_eq!(app.input, input);
@@ -2145,7 +2196,7 @@ mod tests {
                 .collect::<String>()
         };
         assert!(row(&terminal).starts_with(" ◇ AI review · test-model"));
-        assert!(row(&terminal).ends_with("Copied"));
+        assert!(row(&terminal).ends_with("Copied "));
         assert_eq!(app.view.selected_text().as_deref(), Some("test-model"));
         app.view.clear_selection();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();

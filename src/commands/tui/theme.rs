@@ -26,6 +26,14 @@ pub fn selection() -> Color {
 pub fn accent() -> Color {
     pair(0x89b4fa, 0x1e66f5)
 }
+pub fn working_shimmer(frame: usize, column: u16) -> Color {
+    match (frame % 16).abs_diff(usize::from(column) + 2) {
+        0 => pair(0xffffff, 0x333333),
+        1 => pair(0xe0e0e0, 0x444444),
+        2 => pair(0xc4c4c4, 0x555555),
+        _ => muted(),
+    }
+}
 pub fn working_star(frame: usize) -> (&'static str, Color) {
     match (frame % 12).abs_diff(6) {
         0 => ("·", pair(0x6076a0, 0x879bd0)),

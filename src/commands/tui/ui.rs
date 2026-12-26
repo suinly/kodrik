@@ -131,7 +131,20 @@ pub(super) fn picker<'a>(items: impl IntoIterator<Item = ListItem<'a>>) -> List<
 pub fn render(app: &mut App, frame: &mut Frame) {
     app.remember_completed_work();
     render_content(app, frame);
+    // The last column belongs to the background, not the text layout.
+    let buffer = frame.buffer_mut();
+    if buffer.area.width >= 2 {
+        let x = buffer.area.right() - 1;
+        for y in buffer.area.top()..buffer.area.bottom() {
+            buffer[(x, y)].bg = buffer[(x - 1, y)].bg;
+        }
+    }
     theme::apply(frame);
+}
+
+pub(super) fn content_area(mut area: Rect) -> Rect {
+    area.width = area.width.saturating_sub(1);
+    area
 }
 
 fn render_content(app: &mut App, frame: &mut Frame) {
@@ -139,7 +152,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     if app.plan.is_none() {
         app.view.plan_expanded = false;
     }
-    let area = frame.area();
+    let area = content_area(frame.area());
     let language = app.language;
     if app.remote_grant.is_some() {
         render_remote_grant(app, frame);
@@ -458,8 +471,11 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     if let Some(index) = app.navigation.focus.take() {
         app.view.focus_message(index, &mut app.scroll);
     }
-    app.view
-        .render_history(frame.buffer_mut(), app.navigation.selected);
+    app.view.render_history(
+        frame.buffer_mut(),
+        app.navigation.selected,
+        app.animation_frame,
+    );
     let footer = Rect::new(
         area.x,
         area.y + history_height,
@@ -1032,7 +1048,7 @@ pub(super) fn literal_text(text: &str) -> String {
 }
 
 fn render_remote_grant(app: &mut App, frame: &mut Frame) {
-    let area = frame.area();
+    let area = content_area(frame.area());
     app.view.clear_selection();
     app.view
         .prepare(&app.messages, area, 0, &mut app.scroll, true);
@@ -1697,7 +1713,7 @@ mod tests {
             let row = |terminal: &Terminal<TestBackend>| screen_lines(terminal).last().unwrap();
             super::super::update::notify(&mut app, "v1.2.3");
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
-            assert!(row(&terminal).ends_with("Update available: v1.2.3"));
+            assert!(row(&terminal).ends_with("Update available: v1.2.3 "));
             assert!(row(&terminal).contains("test-model"));
             assert!(
                 app.expire_copy_notice(
@@ -2232,7 +2248,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let row = screen_lines(&terminal).last().unwrap();
         assert!(row.starts_with(" ◇ AI review · anthropic/short-model · ↗ test-project · 25% · $0.12 · Background: 2 · Wakeup in 1m"), "{row}");
-        assert!(row.ends_with("Esc to stop"), "{row}");
+        assert!(row.ends_with("Esc to stop "), "{row}");
     }
 
     #[test]
@@ -2251,7 +2267,7 @@ mod tests {
             assert!(row.contains("↗ test-project"), "{row}");
             assert!(!row.contains("anthropic/"), "{row}");
             assert_eq!(row.contains("short-model · ↗"), show_short_model, "{row}");
-            assert!(row.ends_with("Esc to stop"), "{row}");
+            assert!(row.ends_with("Esc to stop "), "{row}");
         }
     }
 
@@ -2294,7 +2310,7 @@ mod tests {
             .collect::<String>();
         assert!(row.contains("AI review"), "{row}");
         assert!(!row.contains("connected"), "{row}");
-        assert!(row.ends_with("Copy requested from terminal"), "{row}");
+        assert!(row.ends_with("Copy requested from terminal "), "{row}");
     }
 
     #[test]
@@ -2606,10 +2622,11 @@ mod tests {
         assert!(row(23).starts_with(" ◈ Allow all · test-model"));
         assert_eq!(buffer[(1, 23)].fg, theme::color(Color::Yellow));
         assert!(row(0).trim().is_empty());
-        let notice = (74..80)
+        let notice = (73..79)
             .map(|x| buffer[(x, 23)].symbol())
             .collect::<String>();
         assert_eq!(notice, "Copied");
+        assert_eq!(buffer[(79, 23)].symbol(), " ");
         assert!(!row(22).contains("Copied"));
         for (mode, label, color) in [
             (
@@ -2808,7 +2825,7 @@ mod tests {
             assert_eq!(*working_row.get_or_insert(y), y);
             assert!(!rows[..23].iter().any(|line| line.contains("Tab to queue")));
             assert_eq!(rows[23].contains("Tab to queue"), expected, "{}", rows[23]);
-            assert!(rows[23].ends_with("Esc to stop"), "{}", rows[23]);
+            assert!(rows[23].ends_with("Esc to stop "), "{}", rows[23]);
         }
     }
 
@@ -3103,7 +3120,7 @@ mod tests {
                 assert!(rows[plan - 1].trim().is_empty(), "{:?}", rows[plan - 1]);
                 let (metadata, gap) = rows[23].split_once("$0.13").expect(&rows[23]);
                 assert!(metadata.contains("AI review"), "{:?}", rows[23]);
-                let spacing = gap.strip_suffix("Esc to latest").expect(&rows[23]);
+                let spacing = gap.strip_suffix("Esc to latest ").expect(&rows[23]);
                 assert!(
                     spacing.len() > 1 && spacing.trim().is_empty(),
                     "{:?}",
@@ -3398,19 +3415,36 @@ mod tests {
     }
 
     #[test]
+    fn history_reserves_a_column_without_cutting_off_the_panel_background() {
+        let mut app = App::default();
+        app.push_user_message("12345678901234567".into());
+        let mut terminal = Terminal::new(TestBackend::new(20, 20)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let y = screen_lines(&terminal)
+            .position(|line| line.contains("1234567890123456"))
+            .unwrap() as u16;
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(19, y)].symbol(), " ");
+        assert_eq!(buffer[(19, y)].bg, theme::surface());
+        assert_eq!(buffer[(3, y + 1)].symbol(), "7");
+    }
+
+    #[test]
     fn input_wraps_to_available_width_without_changing_text() {
         let mut app = App::default();
         let text = "0123456789abcdefXYZ";
         app.insert_input(text);
         for (width, expected) in [
-            (11, vec!["01234567", "89abcdef", "XYZ"]),
-            (20, vec!["0123456789abcdefX", "YZ"]),
+            (11, vec!["0123456", "789abcd", "efXYZ"]),
+            (20, vec!["0123456789abcdef", "XYZ"]),
         ] {
             let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let buffer = terminal.backend().buffer();
             for (index, line) in expected.iter().enumerate() {
                 let y = 18 - expected.len() as u16 + index as u16;
+                assert_eq!(buffer[(width - 1, y)].bg, theme::surface());
+                assert_eq!(buffer[(width - 1, y)].symbol(), " ");
                 let rendered = (3..width)
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>();
@@ -3442,7 +3476,7 @@ mod tests {
 
         app.insert_input("\na\nb\nc\nd\ne\nf\n012345678901234567890");
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert_eq!(terminal.get_cursor_position().unwrap(), (7, 17).into());
+        assert_eq!(terminal.get_cursor_position().unwrap(), (8, 17).into());
         for (width, height) in [(1, 1), (3, 3), (8, 5)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();

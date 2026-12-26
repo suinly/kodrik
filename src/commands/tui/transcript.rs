@@ -91,6 +91,7 @@ enum WorkState {
 pub(super) struct ToolRow {
     pub leading_gap: bool,
     pub work: Option<(String, Option<(bool, WorkKey)>)>,
+    pub working: bool,
     pub stopped: bool,
     pub summary: Option<(ToolState, String, bool)>,
     pub details: bool,
@@ -540,6 +541,7 @@ impl App {
         }
         let row = tool_rows.entry(index).or_default();
         row.stopped = matches!(state, WorkState::Stopped(_));
+        row.working = working;
         row.work = Some((
             label,
             (working || first_activity.is_some()).then_some((opened, key)),
