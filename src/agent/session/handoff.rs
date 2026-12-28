@@ -182,7 +182,7 @@ impl Checkpoint {
         context: &crate::agent::ContextBuilder,
     ) -> anyhow::Result<Option<Session>> {
         ensure!(
-            !self.storage_uncertain,
+            !self.commit_guard.is_uncertain(),
             "Unconfirmed checkpoint requires recovery"
         );
         let request = self
@@ -209,18 +209,16 @@ impl Checkpoint {
             locks.push(owner.clone());
         }
         let ownership = ExecutionOwnership::join(locks);
-        self.storage_uncertain = true;
         let (record, target) = self
-            .store
-            .commit_handoff(
+            .commit_guard
+            .commit(self.store.commit_handoff(
                 self.record.clone(),
                 source.clone(),
                 ownership.clone(),
                 context.clone(),
-            )
+            ))
             .await?;
         self.record = record;
-        self.storage_uncertain = false;
         let target = target.context("Handoff transaction returned no session")?;
         if target.id() == source.id() {
             *source = target;
@@ -369,7 +367,7 @@ mod durable_tests {
             .unwrap()
             .is_none()
         );
-        assert!(!cp.storage_uncertain);
+        assert!(!cp.commit_guard.is_uncertain());
         assert!(cp.record.pending_handoff.is_none());
         assert_eq!(store.active_id(source.id()).await.unwrap(), *source.id());
         drop(lock);
@@ -389,7 +387,7 @@ mod durable_tests {
             .unwrap()
             .is_none()
         );
-        assert!(!cp.storage_uncertain);
+        assert!(!cp.commit_guard.is_uncertain());
         assert!(cp.record.pending_handoff.is_none());
     }
 

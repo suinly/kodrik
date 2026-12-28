@@ -259,7 +259,10 @@ impl AgentRunner {
                 .await?;
             return Err(anyhow::anyhow!("Stopped by user"));
         }
-        if checkpoint.as_ref().is_some_and(|cp| cp.storage_uncertain) {
+        if checkpoint
+            .as_ref()
+            .is_some_and(|cp| cp.commit_guard.is_uncertain())
+        {
             return response.and_then(|_| {
                 Err(anyhow::anyhow!(
                     "Durable commit unconfirmed; recovery required"

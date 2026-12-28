@@ -1916,7 +1916,7 @@ async fn execution_intent_rechecks_permission_and_rolls_back_when_it_changed() {
         assert!(error.is::<AuditChanged>());
         assert_eq!(cp.record.revision, revision);
         assert!(matches!(cp.record.phase, RunPhase::NeedTool { .. }));
-        assert!(!cp.storage_uncertain);
+        assert!(!cp.commit_guard.is_uncertain());
         assert!(
             store
                 .tool_execution(&cp.record.id, &call.call_id)

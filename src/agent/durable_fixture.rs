@@ -723,7 +723,7 @@ async fn durable_storage_readonly_and_full_leave_confirmed_checkpoint() {
                 rusqlite::ErrorCode::ReadOnly
             }
         );
-        assert!(cp.storage_uncertain);
+        assert!(cp.commit_guard.is_uncertain());
         assert!(cp.save(&session, RunPhase::NeedModel, None).await.is_err());
         let (saved, history) = store.load_run(&cp.record.id).await.unwrap().unwrap();
         assert_eq!(saved.revision, 1);

@@ -174,7 +174,7 @@ impl AgentRunner {
         } else {
             cp.record.revision = 0;
         }
-        cp.storage_uncertain = false;
+        cp.commit_guard.reconciled();
         cp.record.cancel_requested = true;
         session.finish_interrupted_tools();
         if let Some(incoming) = incoming {

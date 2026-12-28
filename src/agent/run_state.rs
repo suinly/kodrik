@@ -119,14 +119,14 @@ pub(crate) struct StoredCheckpoint<S> {
     pub(super) ownership: Option<std::sync::Arc<super::session::ExecutionOwnership>>,
     pub record: RunRecord,
     // Set before awaiting: cancellation cannot turn an unconfirmed commit into a blind overwrite.
-    pub storage_uncertain: bool,
+    pub commit_guard: agent_runtime::CommitGuard,
 }
 impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> {
     pub fn new(store: &S, conversation: &SessionId, session: &Session) -> Self {
         Self {
             store: store.clone(),
             ownership: None,
-            storage_uncertain: false,
+            commit_guard: Default::default(),
             record: RunRecord {
                 id: uuid::Uuid::new_v4().to_string(),
                 conversation_id: conversation.as_str().into(),
@@ -178,7 +178,7 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
             store: store.clone(),
             record,
             ownership: Some(ownership),
-            storage_uncertain: false,
+            commit_guard: Default::default(),
         }
     }
     pub(super) async fn prepare_recovery(
@@ -220,7 +220,7 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
     pub(super) async fn clean_suspend(&mut self) -> anyhow::Result<()> {
         if let Some((record, session)) = self.store.load_run(&self.record.id).await? {
             self.record = record;
-            self.storage_uncertain = false;
+            self.commit_guard.reconciled();
             if !self.record.phase.terminal() && !self.record.cancel_requested {
                 self.record.attempt_active = false;
                 self.persist(&session, None).await?;
@@ -236,7 +236,7 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
     ) -> anyhow::Result<()> {
         let previous = self.record.clone();
         anyhow::ensure!(
-            !self.storage_uncertain,
+            !self.commit_guard.is_uncertain(),
             "Previous durable commit is unconfirmed; recovery required"
         );
         if self.record.phase.resets_attempts_on(&phase) {
@@ -253,7 +253,7 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
         {
             // The permission guard rejected before committing any execution intent.
             self.record = previous;
-            self.storage_uncertain = false;
+            self.commit_guard.reconciled();
         }
         result
     }
@@ -263,7 +263,7 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
         tool: Option<ToolExecution>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.storage_uncertain,
+            !self.commit_guard.is_uncertain(),
             "Previous durable commit is unconfirmed; recovery required"
         );
         if !matches!(
@@ -277,17 +277,15 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
         }
         let expected = self.record.revision;
         self.record.revision += 1;
-        self.storage_uncertain = true;
-        self.store
-            .commit_owned_step(
+        self.commit_guard
+            .commit(self.store.commit_owned_step(
                 expected,
                 session,
                 &self.record,
                 tool.as_ref(),
                 self.ownership.clone(),
-            )
+            ))
             .await?;
-        self.storage_uncertain = false;
         Ok(())
     }
 }

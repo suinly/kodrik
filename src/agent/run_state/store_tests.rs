@@ -57,7 +57,7 @@ async fn unconfirmed_commit_blocks_blind_overwrite() {
     let mut checkpoint = StoredCheckpoint::new(&store, &id, &session);
     store.0.lock().unwrap().lose_ack = true;
     assert!(checkpoint.persist(&session, None).await.is_err());
-    assert!(checkpoint.storage_uncertain);
+    assert!(checkpoint.commit_guard.is_uncertain());
     let retry = checkpoint.save(&session, RunPhase::Cancelled, None).await;
     assert!(retry.unwrap_err().to_string().contains("unconfirmed"));
     let (saved, _) = store

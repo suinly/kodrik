@@ -351,10 +351,9 @@ impl Agent {
                         .is_some_and(|call| call.call_id == call_id),
                 "Inconsistent interrupted tool checkpoint"
             );
-            if replay != super::tools::ReplayPolicy::Safe
-                || self.tools.replay_policy(&execution.call.name)
-                    != super::tools::ReplayPolicy::Safe
-            {
+            if !agent_runtime::may_replay(replay == super::tools::ReplayPolicy::Safe, || {
+                self.tools.replay_policy(&execution.call.name) == super::tools::ReplayPolicy::Safe
+            }) {
                 let output: super::message::ToolOutput = serde_json::json!({
                     "interrupted":true, "outcome":"unknown",
                     "error":"This action may have partially executed before the process stopped. Do not repeat it blindly. First verify the external state; ask the user for clarification if it cannot be verified."

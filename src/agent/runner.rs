@@ -410,21 +410,19 @@ impl AgentRunner {
     ) -> anyhow::Result<()> {
         if let Some(cp) = checkpoint {
             anyhow::ensure!(
-                !cp.storage_uncertain,
+                !cp.commit_guard.is_uncertain(),
                 "Durable commit unconfirmed; recovery required"
             );
             if response
                 .as_ref()
                 .is_err_and(|error| error.is::<crate::remote::tools::EnvironmentUnavailable>())
             {
-                cp.storage_uncertain = true;
-                super::run_state::CURRENT_EXECUTION
-                    .scope(
+                cp.commit_guard
+                    .commit(super::run_state::CURRENT_EXECUTION.scope(
                         cp.ownership.clone(),
                         cp.store.yield_environment_run(&cp.record.id, session),
-                    )
+                    ))
                     .await?;
-                cp.storage_uncertain = false;
                 let (record, _) = cp
                     .store
                     .load_run(&cp.record.id)
