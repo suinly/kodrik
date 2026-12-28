@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/agent-core", "crates/agent-protocol", "crates/agent-tools"]
-default-members = [".", "crates/agent-core", "crates/agent-protocol", "crates/agent-tools"]
+members = ["crates/agent-core", "crates/agent-messages", "crates/agent-protocol", "crates/agent-tools"]
+default-members = [".", "crates/agent-core", "crates/agent-messages", "crates/agent-protocol", "crates/agent-tools"]
 
 [package]
 name = "kodrik"
@@ -11,6 +11,7 @@ repository = "https://github.com/suinly/kodrik"
 
 [dependencies]
 agent-core = { path = "crates/agent-core" }
+agent-messages = { path = "crates/agent-messages" }
 agent-protocol = { path = "crates/agent-protocol", features = ["image-input"] }
 agent-tools = { path = "crates/agent-tools" }
 anyhow = "1.0.104"

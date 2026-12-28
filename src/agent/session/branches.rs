@@ -1,4 +1,5 @@
 use super::{Session, SessionId, SqliteSessionStore, sqlite};
+use crate::agent::message::MessageVisibility;
 use crate::{
     agent::{
         AgentRunner,

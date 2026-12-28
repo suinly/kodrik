@@ -28,6 +28,7 @@ mod update;
 mod view;
 mod wrap;
 
+use crate::agent::message::{MessageVisibility, WakeupInput};
 use std::{
     collections::HashMap,
     io::{self, IsTerminal, Write},

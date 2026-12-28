@@ -23,6 +23,15 @@ Kodrik's [ClassicRun](../src/agent/core.rs) implements this interface for
 ordinary conversations, wakeups and recovery. Keep product-specific tools,
 permissions, billing and checkpoints on that side of the interface.
 
+## Conversation history
+
+[agent-messages](../crates/agent-messages/src/lib.rs) uses `agent-protocol`
+for tool exchanges and images. `Message<File>` takes the host's attachment
+reference, not a storage backend. Kodrik supplies `FileAttachment` in
+[message.rs](../src/agent/message.rs) and keeps wakeup visibility and context
+truncation there. Use `tool_boundaries` to avoid splitting a group of calls
+and results. Run `cargo test --locked -p agent-messages` independently.
+
 ## Tool data and execution
 
 Use [agent-protocol](../crates/agent-protocol/src/lib.rs) directly for `ToolCall`,

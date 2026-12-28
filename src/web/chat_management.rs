@@ -1,4 +1,5 @@
 use super::{Chat, WebState, error, internal};
+use crate::agent::message::{MessageVisibility, WakeupInput};
 use crate::agent::{
     inbox::{BusyMode, SubmissionRequest, admit_submission},
     message::Message,

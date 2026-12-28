@@ -1,4 +1,5 @@
 use super::SqliteSessionStore;
+use crate::agent::message::MessageVisibility;
 use rusqlite::OptionalExtension;
 
 impl SqliteSessionStore {

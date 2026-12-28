@@ -1,4 +1,5 @@
 //! Derived, store-local index. SQLite session history remains the only source of excerpts.
+use crate::agent::message::{MessageVisibility, WakeupInput};
 use std::{
     collections::{HashMap, HashSet},
     net::IpAddr,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::message::MessageVisibility;
 use crate::{
     agent::message::Message,
     remote::protocol::{ChatCommand, RemoteChatSnapshot},

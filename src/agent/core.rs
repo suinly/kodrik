@@ -1,5 +1,6 @@
 use super::llm::charge::{self, Charge};
 use super::run_state::{Checkpoint, RunPhase, ToolExecution};
+use crate::agent::message::MessageVisibility;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
