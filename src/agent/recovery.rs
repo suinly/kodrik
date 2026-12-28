@@ -159,7 +159,9 @@ impl AgentRunner {
     }
     pub(super) async fn finish_cancelled(
         &self,
-        cp: &mut StoredCheckpoint<impl CheckpointStore>,
+        cp: &mut StoredCheckpoint<
+            impl CheckpointStore<Session, RunRecord, super::run_state::ToolExecution>,
+        >,
         session: &mut Session,
         incoming: Option<&mut tokio::sync::mpsc::UnboundedReceiver<super::UserMessage>>,
     ) -> anyhow::Result<()> {

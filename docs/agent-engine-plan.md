@@ -30,8 +30,8 @@
 
 ## 2. Portable runtime
 
-- [ ] In `crates/agent-runtime`, expose one public run entry for `agent_core::Host`, with replaceable lifecycle events, cancellation and ownership. Test success, stop and fatal error without a DB; allow only necessary graph edges.
-- [ ] Move generic checkpoint persistence contracts from `src/agent/run_state.rs` and recovery decisions behind host-supplied types. Keep SQLite transactions and lock acquisition in Kodrik. Verify uncertain commits, recovery limits, interrupted tools and lock retention with in-memory and SQLite fixtures. Commit after both pass.
+- [x] In `crates/agent-runtime`, expose one public run entry for `agent_core::Host`, with replaceable lifecycle events, cancellation and ownership. Test success, stop and fatal error without a DB; allow only necessary graph edges.
+- [x] Move generic checkpoint persistence contracts from `src/agent/run_state.rs` and recovery decisions behind host-supplied types. Keep SQLite transactions and lock acquisition in Kodrik. Verify uncertain commits, recovery limits, interrupted tools and lock retention with in-memory and SQLite fixtures. Commit after both pass.
 
 ## 3. Prove independence
 

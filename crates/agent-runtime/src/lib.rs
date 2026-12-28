@@ -127,3 +127,44 @@ pub async fn run_until_stop<T, E>(
         reply = work => Ok(Some(reply)),
     }
 }
+
+mod checkpoint;
+pub use checkpoint::CheckpointStore;
+
+/// Loop events, not durable commit acknowledgements. A dropped future may
+/// mean suspension, cancellation or shutdown; only the host knows which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifecycle {
+    Started,
+    Completed,
+    Failed,
+    Dropped,
+}
+
+struct Observer<F: FnMut(Lifecycle)>(Option<F>);
+impl<F: FnMut(Lifecycle)> Drop for Observer<F> {
+    fn drop(&mut self) {
+        if let Some(notify) = &mut self.0 {
+            notify(Lifecycle::Dropped);
+        }
+    }
+}
+
+/// Run the classic driver. Compose with `run_until_stop` for biased cancellation.
+/// The event sink must be nonblocking and must not panic, including on drop.
+pub async fn run<H: agent_core::Host>(
+    host: &mut H,
+    mut notify: impl FnMut(Lifecycle),
+) -> anyhow::Result<H::Answer> {
+    notify(Lifecycle::Started);
+    let mut observer = Observer(Some(notify));
+    let result = agent_core::run(host).await;
+    if let Some(mut notify) = observer.0.take() {
+        notify(if result.is_ok() {
+            Lifecycle::Completed
+        } else {
+            Lifecycle::Failed
+        });
+    }
+    result
+}

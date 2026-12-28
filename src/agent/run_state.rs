@@ -110,21 +110,7 @@ mod services;
 #[cfg(test)]
 mod store_tests;
 
-pub(crate) trait CheckpointStore: Clone + Send + Sync {
-    async fn guard_compaction_storage(&self, run: &str) -> anyhow::Result<()>;
-    /// Commit history, run and tool atomically at the expected revision. Keep
-    /// ownership until the write finishes even if the caller drops the future.
-    async fn commit_owned_step(
-        &self,
-        expected_revision: i64,
-        session: &Session,
-        run: &RunRecord,
-        tool: Option<&ToolExecution>,
-        ownership: Option<std::sync::Arc<super::session::ExecutionOwnership>>,
-    ) -> anyhow::Result<()>;
-    async fn load_run(&self, id: &str) -> anyhow::Result<Option<(RunRecord, Session)>>;
-    async fn audit_run(&self, run: &RunRecord, category: &'static str) -> anyhow::Result<()>;
-}
+pub(crate) use agent_runtime::CheckpointStore;
 
 pub(crate) type Checkpoint = StoredCheckpoint<SqliteSessionStore>;
 
@@ -135,7 +121,7 @@ pub(crate) struct StoredCheckpoint<S> {
     // Set before awaiting: cancellation cannot turn an unconfirmed commit into a blind overwrite.
     pub storage_uncertain: bool,
 }
-impl<S: CheckpointStore> StoredCheckpoint<S> {
+impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> {
     pub fn new(store: &S, conversation: &SessionId, session: &Session) -> Self {
         Self {
             store: store.clone(),

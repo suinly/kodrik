@@ -11,7 +11,9 @@ use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-impl crate::agent::run_state::CheckpointStore for SqliteSessionStore {
+impl crate::agent::run_state::CheckpointStore<Session, RunRecord, ToolExecution>
+    for SqliteSessionStore
+{
     async fn guard_compaction_storage(&self, run: &str) -> anyhow::Result<()> {
         self.guard_compaction_storage(run).await
     }

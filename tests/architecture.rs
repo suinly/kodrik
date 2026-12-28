@@ -24,7 +24,8 @@ fn agent_crates_only_depend_on_their_lower_layers() {
             "{name} missing from default tests"
         );
         let allowed: &[&str] = match name {
-            "agent-protocol" | "agent-core" | "agent-llm" | "agent-runtime" => &[],
+            "agent-protocol" | "agent-core" | "agent-llm" => &[],
+            "agent-runtime" => &["agent-core"],
             "agent-messages" | "agent-tools" => &["agent-protocol"],
             "agent-context" => &["agent-messages"],
             "agent-session" => &["agent-messages", "agent-protocol"],

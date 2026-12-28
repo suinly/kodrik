@@ -11,7 +11,7 @@ struct State {
 #[derive(Clone, Default)]
 struct MemoryStore(Arc<Mutex<State>>);
 
-impl CheckpointStore for MemoryStore {
+impl CheckpointStore<Session, RunRecord, ToolExecution> for MemoryStore {
     async fn guard_compaction_storage(&self, _run: &str) -> anyhow::Result<()> {
         Ok(())
     }
