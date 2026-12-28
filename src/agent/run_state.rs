@@ -186,36 +186,16 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
         session: &Session,
         limit: u32,
     ) -> anyhow::Result<bool> {
-        use agent_runtime::Recovery;
-        let record = &mut self.record;
-        let resume = match record.phase.recovery(
-            record.recovery_attempts,
-            record.attempt_active,
-            record.manual_retry,
+        agent_runtime::prepare_recovery(
+            &self.store,
+            &mut self.commit_guard,
+            &mut self.record,
+            session,
+            self.ownership.clone(),
             limit,
-        ) {
-            Recovery::Wait => return Ok(false),
-            Recovery::Terminal => anyhow::bail!("Cannot recover terminal run"),
-            Recovery::Park(attempts, reason) => {
-                record.recovery_attempts = attempts;
-                record.interrupted_phase = Some(record.phase.clone());
-                record.phase = RunPhase::Parked {
-                    reason: reason.into(),
-                };
-                false
-            }
-            Recovery::Resume(attempts) => {
-                record.recovery_attempts = attempts;
-                true
-            }
-        };
-        record.manual_retry = false;
-        record.attempt_active = resume;
-        self.persist(session, None).await?;
-        self.store
-            .audit_run(&self.record, if resume { "recovery" } else { "park" })
-            .await?;
-        Ok(resume)
+            RunRecord::cursor,
+        )
+        .await
     }
     pub(super) async fn clean_suspend(&mut self) -> anyhow::Result<()> {
         if let Some((record, session)) = self.store.load_run(&self.record.id).await? {
@@ -262,31 +242,31 @@ impl<S: CheckpointStore<Session, RunRecord, ToolExecution>> StoredCheckpoint<S> 
         session: &Session,
         tool: Option<ToolExecution>,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.commit_guard.is_uncertain(),
-            "Previous durable commit is unconfirmed; recovery required"
-        );
-        if !matches!(
-            self.record.phase,
-            RunPhase::Cancelled
-                | RunPhase::Failed { .. }
-                | RunPhase::Parked { .. }
-                | RunPhase::EnvironmentPaused { .. }
-        ) {
-            self.store.guard_compaction_storage(&self.record.id).await?;
+        agent_runtime::persist(
+            &self.store,
+            &mut self.commit_guard,
+            &mut self.record,
+            session,
+            self.ownership.clone(),
+            tool.as_ref(),
+            RunRecord::cursor,
+        )
+        .await
+    }
+}
+impl RunRecord {
+    fn cursor(
+        &mut self,
+    ) -> agent_runtime::Cursor<'_, super::tools::ask_user::PendingQuestion, ReplayPolicy> {
+        agent_runtime::Cursor {
+            id: &self.id,
+            revision: &mut self.revision,
+            phase: &mut self.phase,
+            interrupted: &mut self.interrupted_phase,
+            attempts: &mut self.recovery_attempts,
+            active: &mut self.attempt_active,
+            manual: &mut self.manual_retry,
         }
-        let expected = self.record.revision;
-        self.record.revision += 1;
-        self.commit_guard
-            .commit(self.store.commit_owned_step(
-                expected,
-                session,
-                &self.record,
-                tool.as_ref(),
-                self.ownership.clone(),
-            ))
-            .await?;
-        Ok(())
     }
 }
 

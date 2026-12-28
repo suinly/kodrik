@@ -60,3 +60,85 @@ impl CommitGuard {
 pub fn may_replay(saved_safe: bool, current_safe: impl FnOnce() -> bool) -> bool {
     saved_safe && current_safe()
 }
+
+use super::{Recovery, RunPhase};
+/// Borrow the durable fields in place; hosts retain their serialized record layout.
+pub struct Cursor<'a, Q, P> {
+    pub id: &'a str,
+    pub revision: &'a mut i64,
+    pub phase: &'a mut RunPhase<Q, P>,
+    pub interrupted: &'a mut Option<RunPhase<Q, P>>,
+    pub attempts: &'a mut u32,
+    pub active: &'a mut bool,
+    pub manual: &'a mut bool,
+}
+
+pub async fn persist<S, R, T, Q, P>(
+    store: &impl CheckpointStore<S, R, T>,
+    guard: &mut CommitGuard,
+    record: &mut R,
+    session: &S,
+    ownership: Option<Arc<ExecutionOwnership>>,
+    tool: Option<&T>,
+    cursor: fn(&mut R) -> Cursor<'_, Q, P>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !guard.is_uncertain(),
+        "Previous durable commit is unconfirmed; recovery required"
+    );
+    let c = cursor(record);
+    if !matches!(
+        c.phase,
+        RunPhase::Cancelled
+            | RunPhase::Failed { .. }
+            | RunPhase::Parked { .. }
+            | RunPhase::EnvironmentPaused { .. }
+    ) {
+        store.guard_compaction_storage(c.id).await?;
+    }
+    let expected = *c.revision;
+    *c.revision = expected
+        .checked_add(1)
+        .ok_or_else(|| anyhow::anyhow!("Checkpoint revision exhausted"))?;
+    guard
+        .commit(store.commit_owned_step(expected, session, record, tool, ownership))
+        .await
+}
+
+/// Record the recovery decision before auditing it or letting the host dispatch work.
+pub async fn prepare_recovery<S, R, T, Q, P>(
+    store: &impl CheckpointStore<S, R, T>,
+    guard: &mut CommitGuard,
+    record: &mut R,
+    session: &S,
+    ownership: Option<Arc<ExecutionOwnership>>,
+    limit: u32,
+    cursor: fn(&mut R) -> Cursor<'_, Q, P>,
+) -> anyhow::Result<bool> {
+    let c = cursor(record);
+    let resume = match c.phase.recovery(*c.attempts, *c.active, *c.manual, limit) {
+        Recovery::Wait => return Ok(false),
+        Recovery::Terminal => anyhow::bail!("Cannot recover terminal run"),
+        Recovery::Park(n, reason) => {
+            *c.attempts = n;
+            *c.interrupted = Some(std::mem::replace(
+                c.phase,
+                RunPhase::Parked {
+                    reason: reason.into(),
+                },
+            ));
+            false
+        }
+        Recovery::Resume(n) => {
+            *c.attempts = n;
+            true
+        }
+    };
+    *c.manual = false;
+    *c.active = resume;
+    persist(store, guard, record, session, ownership, None, cursor).await?;
+    store
+        .audit_run(record, if resume { "recovery" } else { "park" })
+        .await?;
+    Ok(resume)
+}

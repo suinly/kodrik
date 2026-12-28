@@ -129,7 +129,7 @@ pub async fn run_until_stop<T, E>(
 }
 
 mod checkpoint;
-pub use checkpoint::{CheckpointStore, CommitGuard, may_replay};
+pub use checkpoint::{CheckpointStore, CommitGuard, Cursor, may_replay, persist, prepare_recovery};
 
 /// Loop events, not durable commit acknowledgements. A dropped future may
 /// mean suspension, cancellation or shutdown; only the host knows which.
