@@ -232,9 +232,13 @@ to `0` only when that token category is free.
 
 ### Live voice sessions
 
-On macOS 14+, build with `scripts/build-live-macos.sh` and run
-`open "target/release/Kodrik Live.app"`. The app starts the bundled `kodrik live`
-loopback WebSocket bridge itself. Its stdout endpoint contains a private token;
+On macOS 14+, `kodrik live` opens Kodrik Live.app next to the executable,
+in `~/Applications` or in `/Applications`. Build with `scripts/build-live-macos.sh`
+and run `target/release/kodrik live`. For `cargo run --bin kodrik -- live`, first
+build with `KODRIK_BUILD_PROFILE=debug scripts/build-live-macos.sh`.
+An explicit `--data-dir` opens a new instance for that directory.
+The app starts the bundled `kodrik live --bridge` itself. On other platforms
+`kodrik live` still runs the loopback bridge. Its stdout endpoint contains a private token;
 do not share it. There is no standalone browser page. Voice in the TUI and
 Web Chat is not yet available.
 

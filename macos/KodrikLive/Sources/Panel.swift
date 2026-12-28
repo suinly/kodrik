@@ -372,6 +372,7 @@ final class KodrikApp: NSObject, NSApplicationDelegate {
             }
         } else {
             panel?.orderFrontRegardless()
+            panel?.show(true)
             if let panel {
                 let workspace = NSWorkspace.shared.notificationCenter
                 for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
@@ -504,7 +505,7 @@ final class KodrikApp: NSObject, NSApplicationDelegate {
         try config.write(to: root.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         let child = Process()
         child.executableURL = binary
-        child.arguments = ["--data-dir",root.path,"live"]
+        child.arguments = try Live.bridgeArguments(["--data-dir", root.path])
         child.environment = ["HOME":root.path]
         let pipe = Pipe()
         child.standardOutput = pipe
@@ -529,5 +530,11 @@ final class KodrikApp: NSObject, NSApplicationDelegate {
         throw URLError(.cannotConnectToHost)
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) { panel?.place() }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        panel?.orderFrontRegardless()
+        panel?.show(true)
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) { panel?.live.end() }
 }

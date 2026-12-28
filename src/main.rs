@@ -61,8 +61,11 @@ enum Commands {
     Invites(commands::invites::Args),
     /// Log in to or forget credentials for an HTTP MCP server
     Mcp(commands::mcp::Args),
-    /// Start the local WebSocket bridge for Kodrik Live (no browser UI)
-    Live,
+    /// Open Kodrik Live on macOS (local WebSocket bridge on other platforms)
+    Live {
+        #[arg(long, hide = true)]
+        bridge: bool,
+    },
     /// CLI mode
     Ask { prompt: String },
     /// Run gateway mode
@@ -82,8 +85,48 @@ enum WebCommands {
     SetPassword,
 }
 
+#[cfg(target_os = "macos")]
+fn open_live(data_dir: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut dirs = Vec::from_iter(exe.parent().map(std::path::Path::to_owned));
+    if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join("Applications"));
+    }
+    dirs.push("/Applications".into());
+    let Some(app) = dirs
+        .into_iter()
+        .map(|dir| dir.join("Kodrik Live.app"))
+        .find(|app| app.join("Contents/MacOS/KodrikLive").is_file())
+    else {
+        anyhow::bail!(
+            "Kodrik Live.app not found. Install it in Applications or build it with {}scripts/build-live-macos.sh",
+            if cfg!(debug_assertions) {
+                "KODRIK_BUILD_PROFILE=debug "
+            } else {
+                ""
+            }
+        );
+    };
+    let mut open = std::process::Command::new("/usr/bin/open");
+    if let Some(path) = data_dir {
+        // LaunchServices ignores new arguments when reusing an existing instance.
+        open.arg("-n")
+            .arg(app)
+            .args(["--args", "--data-dir"])
+            .arg(std::path::absolute(path)?);
+    } else {
+        open.arg(app);
+    }
+    anyhow::ensure!(open.status()?.success(), "Could not open Kodrik Live.app");
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse().validate().unwrap_or_else(|error| error.exit());
+    #[cfg(target_os = "macos")]
+    if matches!(cli.command, Some(Commands::Live { bridge: false })) {
+        return open_live(cli.data_dir.as_deref());
+    }
     if let Some(path) = &cli.data_dir {
         kodrik::config::set_data_dir(path)?;
     }
@@ -157,7 +200,9 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
         .map(|_| false);
     }
     let config = match &cli.command {
-        None | Some(Commands::Live | Commands::Ask { .. }) => commands::setup::load_local(false)?,
+        None | Some(Commands::Live { .. } | Commands::Ask { .. }) => {
+            commands::setup::load_local(false)?
+        }
         Some(Commands::Gateway) => commands::setup::load_local(true)?,
         _ => Config::load()?,
     };
@@ -169,7 +214,7 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
         Some(Commands::Mcp(_)) => unreachable!("MCP handled before provider config"),
         Some(Commands::Invites(_)) => unreachable!("Invitations handled before provider config"),
         None => commands::tui::run(&config, cli.tui_slot).await?,
-        Some(Commands::Live) => commands::live::run(&config).await?,
+        Some(Commands::Live { .. }) => commands::live::run(&config).await?,
         Some(Commands::Ask { prompt }) => commands::ask::run(&config, prompt).await?,
         Some(Commands::Gateway) => return commands::gateway::run(&config).await,
         Some(Commands::RequestRestart { pid }) => commands::request_restart::run(pid)?,
@@ -187,6 +232,24 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_bridge_is_explicit_and_hidden() {
+        let cli = Cli::try_parse_from(["kodrik", "live", "--bridge"]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Live { bridge: true })));
+        let cli = Cli::try_parse_from(["kodrik", "live"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Live { bridge: false })
+        ));
+        let mut cmd = Cli::command();
+        let help = cmd
+            .find_subcommand_mut("live")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(!help.contains("--bridge"));
+    }
 
     #[test]
     fn remote_cli_is_explicit_and_conflicts_with_standalone_commands() {

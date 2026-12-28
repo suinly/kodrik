@@ -118,11 +118,20 @@ struct Endpoint {
         }
     }
 
+    static func bridgeArguments(_ arguments: [String]) throws -> [String] {
+        var args = ["live", "--bridge"]
+        if let index = arguments.firstIndex(of: "--data-dir") {
+            guard let path = arguments.dropFirst(index + 1).first, !path.isEmpty else { throw URLError(.badURL) }
+            args += ["--data-dir", path]
+        }
+        return args
+    }
+
     private func launch() async throws -> Endpoint {
         let child = Process()
         guard let binary = Bundle.main.url(forAuxiliaryExecutable: "kodrik") else { throw URLError(.fileDoesNotExist) }
         child.executableURL = binary
-        child.arguments = ["live"]
+        child.arguments = try Self.bridgeArguments(CommandLine.arguments)
         let output = Pipe()
         child.standardOutput = output
         try child.run()
