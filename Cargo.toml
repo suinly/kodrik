@@ -15,6 +15,7 @@ agent-core = { path = "crates/agent-core" }
 agent-llm = { path = "crates/agent-llm" }
 agent-messages = { path = "crates/agent-messages" }
 agent-protocol = { path = "crates/agent-protocol", features = ["image-input"] }
+agent-realtime = { path = "crates/agent-realtime" }
 agent-runtime = { path = "crates/agent-runtime" }
 agent-session = { path = "crates/agent-session" }
 agent-tools = { path = "crates/agent-tools" }

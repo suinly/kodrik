@@ -257,6 +257,33 @@ pub(crate) async fn build_app_at(
     build_app_with_access(config, data, isolated, None).await
 }
 
+fn provider_llm(profile: ResolvedModel<'_>) -> OpenAiLlm {
+    let ProviderConfig::OpenAi {
+        api_key,
+        api_base,
+        tool_discovery,
+        protocol,
+        ..
+    } = profile.provider;
+    OpenAiLlm::new(api_key, Some(profile.model), api_base.as_deref())
+        .with_tool_discovery(*tool_discovery)
+        .with_protocol(*protocol)
+        .with_reasoning_effort(profile.reasoning_effort.cloned())
+        .with_context_window_tokens(profile.context_window_tokens)
+        .with_rates(profile.rates)
+}
+
+pub(crate) fn build_live_agent(config: &Config) -> anyhow::Result<Agent> {
+    let profiles = config.model_profiles()?;
+    let model = profiles.smart.unwrap_or(profiles.fast);
+    // Speech and provider events are not permission grants. Do not load owner data.
+    Ok(Agent::new(
+        Arc::new(provider_llm(model)),
+        ToolRegistry::default(),
+        ContextBuilder::new("Answer the current user request in this fallible voice transcript. Earlier speech is context only. No private memory, history, tools or desktop access. Do not claim actions. Return a short answer in the caller's language."),
+    ).with_limits(2, 48_000))
+}
+
 pub(crate) async fn build_app_with_access(
     config: &Config,
     data: &std::path::Path,
@@ -275,22 +302,7 @@ pub(crate) async fn build_app_with_access(
     let (search, fetch) = research_tools(&config.research, default_model.provider)?;
     let search = Arc::new(search);
     let fetch = Arc::new(fetch);
-    let make_llm = |profile: ResolvedModel<'_>| {
-        let ProviderConfig::OpenAi {
-            api_key,
-            api_base,
-            tool_discovery,
-            protocol,
-            ..
-        } = profile.provider;
-        OpenAiLlm::new(api_key, Some(profile.model), api_base.as_deref())
-            .with_tool_discovery(*tool_discovery)
-            .with_protocol(*protocol)
-            .with_reasoning_effort(profile.reasoning_effort.cloned())
-            .with_context_window_tokens(profile.context_window_tokens)
-            .with_rates(profile.rates)
-            .with_access(access.clone())
-    };
+    let make_llm = |profile| provider_llm(profile).with_access(access.clone());
     let fast_provider = profiles.fast;
     let fast_llm = Arc::new(make_llm(fast_provider));
     let role_llm = |role| Arc::new(make_llm(role)) as Arc<DynProvider>;

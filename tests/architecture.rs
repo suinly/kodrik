@@ -25,7 +25,7 @@ fn agent_crates_only_depend_on_their_lower_layers() {
         );
         let allowed: &[&str] = match name {
             "minimal-agent" => &["agent-runtime", "agent-llm", "agent-tools", "agent-core"],
-            "agent-protocol" | "agent-core" | "agent-llm" => &[],
+            "agent-protocol" | "agent-core" | "agent-llm" | "agent-realtime" => &[],
             "agent-runtime" => &["agent-core"],
             "agent-messages" | "agent-tools" => &["agent-protocol"],
             "agent-context" => &["agent-messages"],

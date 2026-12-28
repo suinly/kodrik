@@ -61,6 +61,8 @@ enum Commands {
     Invites(commands::invites::Args),
     /// Log in to or forget credentials for an HTTP MCP server
     Mcp(commands::mcp::Args),
+    /// Local voice session with reasoning-only delegation (OPENAI_API_KEY)
+    Live,
     /// CLI mode
     Ask { prompt: String },
     /// Run gateway mode
@@ -155,7 +157,7 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
         .map(|_| false);
     }
     let config = match &cli.command {
-        None | Some(Commands::Ask { .. }) => commands::setup::load_local(false)?,
+        None | Some(Commands::Live | Commands::Ask { .. }) => commands::setup::load_local(false)?,
         Some(Commands::Gateway) => commands::setup::load_local(true)?,
         _ => Config::load()?,
     };
@@ -167,6 +169,7 @@ async fn run(cli: Cli) -> anyhow::Result<bool> {
         Some(Commands::Mcp(_)) => unreachable!("MCP handled before provider config"),
         Some(Commands::Invites(_)) => unreachable!("Invitations handled before provider config"),
         None => commands::tui::run(&config, cli.tui_slot).await?,
+        Some(Commands::Live) => commands::live::run(&config).await?,
         Some(Commands::Ask { prompt }) => commands::ask::run(&config, prompt).await?,
         Some(Commands::Gateway) => return commands::gateway::run(&config).await,
         Some(Commands::RequestRestart { pid }) => commands::request_restart::run(pid)?,

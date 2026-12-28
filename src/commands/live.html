@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kodrik · Голос</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background:#111719;color:#f5f6ef;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100%,520px);padding:32px 24px}header{display:flex;align-items:center;justify-content:space-between;font-weight:650}
+time{font-variant-numeric:tabular-nums;color:#afbfbb}h1{font-size:clamp(28px,6vw,38px);letter-spacing:-.04em;margin:40px 0 24px}
+small{display:block;color:#aabbb9;font-size:14px}button{border:1px solid #485153;border-radius:12px;background:#1a2225;color:inherit;padding:14px;font:inherit;width:100%}
+#cancel{margin-top:12px;color:#ffbbb0}button{cursor:pointer;font-weight:600}button:disabled{opacity:.55;cursor:default}
+button:focus-visible{outline:3px solid #b5edce;outline-offset:3px}
+#start{color:#102a21;background:#a0e9c2;border-color:transparent}#stop{background:#ffbbb0;color:#3e1612;border-color:transparent}
+#status{display:flex;align-items:center;gap:12px;min-height:90px}#status:before{content:"";flex:none;width:10px;height:10px;background:#87918f;border-radius:50%}
+[data-state=on] #status:before{background:#93e5ba;box-shadow:0 0 0 5px #93e5ba18}
+[data-state=error] #status:before{background:#ffbbb0}
+.controls{display:flex;gap:12px}small{margin-top:22px;line-height:1.55}small+small{margin-top:10px}
+</style>
+<main>
+<header>Kodrik <time id="clock">00:00</time></header>
+<h1>Голосовой разговор</h1>
+<small>GPT-Live · Можно говорить одновременно. Kodrik подключается по запросу голосовой модели.</small>
+<div id="status" role="status">Микрофон выключен</div>
+<div class="controls">
+<button id="start">Начать разговор</button>
+<button id="mute" hidden disabled>Выключить микрофон</button>
+<button id="stop" hidden>Завершить</button>
+</div>
+<button id="cancel" hidden>Остановить задания Kodrik</button>
+<small>После запуска звук передаётся OpenAI. Отвечает ИИ. Сессия оплачивается с момента инициализации.</small>
+<small>Звук передаётся OpenAI. Личная память и история других разговоров недоступны. При делегировании недавние реплики получает настроенная модель Kodrik, а краткий результат получает GPT-Live. Доступа к экрану и командам компьютера нет.</small>
+<audio autoplay id="speaker"></audio>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const cancel = el('cancel'), start = el('start'), stopButton = el('stop'), mute = el('mute'), speaker = el('speaker');
+const token = location.hash.slice(1);
+history.replaceState(null, '', '/');
+let current;
+function status(text, state = '') {
+  el('status').textContent = text;
+  document.body.dataset.state = state;
+}
+function closeCall(message = 'Микрофон выключен', state = '') {
+  const call = current;
+  current = null;
+  if (call) {
+    clearTimeout(call.timeout);
+    clearInterval(call.timer);
+    call.request.abort();
+    call.socket?.close();
+    call.stream?.getTracks().forEach(track => track.stop());
+    call.pc?.close();
+    speaker.srcObject = null;
+  }
+  start.hidden = false;
+  cancel.hidden = true;
+  mute.hidden = mute.disabled = stopButton.hidden = true;
+  mute.textContent = 'Выключить микрофон';
+  status(message, state);
+}
+if (!token) {
+  start.disabled = true;
+  status('Откройте полную ссылку из терминала.', 'error');
+}
+cancel.onclick = () => {
+  if (current?.socket?.readyState === WebSocket.OPEN) {
+    current.cancelling = true;
+    current.socket.send(JSON.stringify({type:'cancel'}));
+  }
+};
+stopButton.onclick = () => closeCall();
+window.addEventListener('pagehide', () => closeCall());
+mute.onclick = () => {
+  const track = current.stream.getAudioTracks()[0];
+  track.enabled = !track.enabled;
+  mute.textContent = track.enabled ? 'Выключить микрофон' : 'Включить микрофон';
+  status(track.enabled ? 'Идёт разговор' : 'Звук микрофона отключён', track.enabled ? 'on' : '');
+};
+start.onclick = async () => {
+  const call = current = { request: new AbortController() };
+  const fail = text => { if (current === call) closeCall(text, 'error'); };
+  start.hidden = true;
+  stopButton.hidden = mute.hidden = false;
+  el('clock').textContent = '00:00';
+  status('Ожидаю разрешения на микрофон…');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: {echoCancellation:true} });
+    if (current !== call) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    call.stream = stream;
+    status('Подключаюсь к OpenAI…');
+    call.timeout = setTimeout(() => fail('Время подключения истекло.'), 35000);
+    const pc = call.pc = new RTCPeerConnection();
+    const mic = stream.getAudioTracks()[0];
+    mic.onended = () => fail('Микрофон отключён.');
+    pc.addTrack(mic, stream);
+    pc.ontrack = event => {
+      if (current !== call) return;
+      speaker.srcObject = event.streams[0] || new MediaStream([event.track]);
+      speaker.play().catch(() => fail('Разрешите воспроизведение звука в браузере.'));
+    };
+    pc.onconnectionstatechange = () => {
+      if (['failed','disconnected','closed'].includes(pc.connectionState)) fail('Соединение прервано.');
+    };
+    const dc = pc.createDataChannel('oai-events');
+    dc.onclose = () => fail('Сессия завершена.');
+    dc.onmessage = event => {
+      if (current !== call) return;
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      if (message.type === 'session.closed') return closeCall();
+      if (['session.input_transcript.delta','session.output_transcript.delta','session.delegation.created'].includes(message.type)) {
+        if (call.socket.readyState === WebSocket.OPEN) call.socket.send(event.data);
+      }
+      if (message.type === 'error') fail('OpenAI сообщил об ошибке сессии.');
+    };
+    dc.onopen = () => {
+      if (current !== call) return;
+      clearTimeout(call.timeout);
+      mute.disabled = false;
+      status('Идёт разговор', 'on');
+      const since = Date.now();
+      call.timer = setInterval(() => {
+        const sec = Math.floor((Date.now() - since)/1000);
+        el('clock').textContent = [Math.floor(sec/60),sec%60].map(n => String(n).padStart(2,'0')).join(':');
+      },1000);
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    if (pc.iceGatheringState !== 'complete') {
+      await new Promise(resolve => {
+        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') resolve(); };
+        call.request.signal.addEventListener('abort', resolve, {once:true});
+      });
+    }
+    if (current !== call) return;
+    const socket = call.socket = new WebSocket('ws://' + location.host + '/live');
+    socket.onopen = () => {
+      if (current === call) socket.send(JSON.stringify({token, sdp:pc.localDescription.sdp}));
+    };
+    socket.onclose = () => fail('Соединение с Kodrik потеряно.');
+    socket.onmessage = async ({data}) => {
+      if (current !== call) return;
+      try {
+        const event = JSON.parse(data);
+        if (event.error) {
+          const hint = {401:'Проверьте OPENAI_API_KEY.',403:'Проверьте ссылку и доступ к GPT-Live.',429:'Проверьте квоту проекта.'};
+          return fail('Ошибка ' + event.error + '. ' + (hint[event.error] || 'Не удалось создать сессию.'));
+        }
+        if (event.sdp) {
+          await pc.setRemoteDescription({type:'answer', sdp:event.sdp});
+        } else if (event.type === 'working') {
+          cancel.hidden = false;
+        } else if (event.type === 'idle') {
+          cancel.hidden = true;
+          call.cancelling = false;
+        } else if (event.type === 'session.commentary.append' && !call.cancelling) {
+          dc.send(data);
+        }
+      } catch {
+        fail('Не удалось передать событие голосового разговора.');
+      }
+    };
+  } catch (error) {
+    fail(error.name === 'NotAllowedError' ? 'Разрешите доступ к микрофону в браузере.' : 'Не удалось подключить микрофон или установить соединение.');
+  }
+};
+</script>
+</html>
