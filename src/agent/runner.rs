@@ -1,5 +1,6 @@
 mod conversations;
 mod scheduled;
+mod turn;
 #[cfg(test)]
 mod lock_tests;
 
@@ -399,251 +400,6 @@ impl AgentRunner {
             Some(next),
         )
         .await
-    }
-
-    async fn run_single_with_cancel(
-        &self,
-        session_id: SessionId,
-        message: IncomingMessage,
-        progress: Option<mpsc::Sender<AgentEvent>>,
-        cancel: Option<oneshot::Receiver<()>>,
-        mut incoming: Option<&mut mpsc::UnboundedReceiver<UserMessage>>,
-        submission: Option<super::inbox::SubmissionRecord>,
-    ) -> anyhow::Result<AssistantMessage> {
-        let bound = submission.as_ref().and_then(|r| r.session_id.as_deref());
-        let mut guard = if let Some(bound) = bound {
-            self.conversations.bound(&session_id, bound).await?
-        } else {
-            self.conversations.active(&session_id).await?
-        };
-        if let Some(parent) = super::run_state::execution_ownership() {
-            let mut owners: Vec<_> = guard.ownership.iter().cloned().collect();
-            owners.push(parent);
-            guard.ownership = Some(super::session::ExecutionOwnership::join(owners));
-        }
-        super::run_state::CURRENT_EXECUTION
-            .scope(guard.ownership.clone(), async {
-                if let Some(record) = &submission {
-                    let store = self.sessions.runtime_store().unwrap();
-                    let current = store
-                        .submission_by_id(&record.id)
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("Submission missing"))?;
-                    if current.status != super::inbox::SubmissionStatus::Queued {
-                        return store.submission_answer(&current).await;
-                    }
-                }
-                let mut session = if let Some(bound) = bound {
-                    let store = self.sessions.runtime_store().unwrap();
-                    store
-                        .load(&SessionId::new(bound))
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("Bound submission session missing"))?
-                } else {
-                    self.load_session(session_id.clone()).await?
-                };
-                if let Some(generation) = submission
-                    .as_ref()
-                    .and_then(|r| r.telegram_wakeup_generation.as_deref())
-                    && session.generation() != generation
-                {
-                    self.cancel_queued_input(&session_id, &message.request_id)
-                        .await?;
-                    anyhow::bail!("Wakeup reply session was reset");
-                }
-                if message
-                    .async_answer_generation
-                    .as_deref()
-                    .is_some_and(|generation| generation != session.generation())
-                {
-                    self.cancel_queued_input(&session_id, &message.request_id)
-                        .await?;
-                    anyhow::bail!("Question session was reset");
-                }
-                session.merge_telegram_group(message.telegram_group.as_ref());
-                let mut wakeup_context = super::reminders::WakeupContext::for_message(
-                    &session_id,
-                    session.id(),
-                    &message,
-                );
-                let web_chat = message.is_web_chat();
-                let associative = self.associations.as_ref().filter(|_| {
-                    !message.is_group
-                        && message.guest_query_id.is_none()
-                        && message.guest_user_id.is_none()
-                        && message.webhook.is_none()
-                        && message.async_answer_generation.is_none()
-                        && !message.is_telegram_question_response()
-                        && session.telegram_group().is_none()
-                        && session.child_policy.is_none()
-                        && !session.id().as_str().starts_with("companion:")
-                });
-                let question_recipient = if web_chat {
-                    Some("web".to_owned())
-                } else if message.from_tui && message.source.interface.0 == "web" {
-                    Some("remote_tui".to_owned())
-                } else if message.tui_directory.is_some() && message.source.interface.0 == "cli" {
-                    Some("local_tui".to_owned())
-                } else if message.interactive_cli {
-                    Some("cli".to_owned())
-                } else {
-                    message.telegram_question_recipient()
-                };
-                if let Some(directory) = message.tui_directory {
-                    session.tui_directory.get_or_insert(directory);
-                }
-                let webhook_source = message.webhook;
-
-                let input = UserMessage {
-                    browser_client_id: message.browser_client_id,
-                    browser_context: message.browser_context,
-                    files: message.files,
-                    content: message.text,
-                    images: message.images,
-                };
-
-                if let Some(source) = webhook_source {
-                    session.record_webhook_message(*source);
-                }
-                let initial_messages = session.messages().len();
-                if let Some(context) = wakeup_context.as_mut() {
-                    context.session = session.id().as_str().to_owned();
-                }
-                let mut checkpoint = self
-                    .sessions
-                    .runtime_store()
-                    .map(|store| Checkpoint::new(store, &session_id, &session));
-                if let Some(cp) = checkpoint.as_mut() {
-                    cp.ownership = guard.ownership.clone();
-                    cp.record.web_chat = web_chat;
-                    cp.record.question_recipient = question_recipient;
-                }
-                if let Some(cp) = checkpoint.as_mut()
-                    && let Some(record) = &submission
-                {
-                    cp.record.submission_ids.push(record.id.clone());
-                }
-                let store = associative.and_then(|_| self.sqlite_store());
-                let recalled = if let (Some(service), Some(store)) = (associative, store.as_ref()) {
-                    tokio::time::timeout(
-                        std::time::Duration::from_millis(350),
-                        service.index.recall(store, &session, &input.content, &[]),
-                    )
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let recall =
-                    super::associative_turn::Recall::new(&session, &input.content, &recalled);
-                let response = super::associative_turn::CURRENT
-                    .scope(
-                        recall,
-                        super::reminders::WAKEUP_CONTEXT.scope(wakeup_context, async {
-                            self.execute_controlled(
-                                &mut session,
-                                input.clone(),
-                                progress.as_ref(),
-                                incoming.as_deref_mut(),
-                                checkpoint.as_mut(),
-                                cancel,
-                            )
-                            .await
-                        }),
-                    )
-                    .await;
-                if response
-                    .as_ref()
-                    .is_err_and(|e| e.is::<super::recovery::Suspended>())
-                {
-                    if let Some(cp) = checkpoint.as_mut() {
-                        cp.clean_suspend().await?;
-                    }
-                    return response;
-                }
-                if let Some(cp) = checkpoint.as_mut()
-                    && cp.store.cancellation_requested(&cp.record.id).await?
-                {
-                    self.finish_cancelled(
-                        &cp.store.clone(),
-                        cp,
-                        &mut session,
-                        incoming.as_deref_mut(),
-                    )
-                    .await?;
-                    return Err(anyhow::anyhow!("Stopped by user"));
-                }
-                if checkpoint.as_ref().is_some_and(|cp| cp.storage_uncertain) {
-                    return response.and_then(|_| {
-                        Err(anyhow::anyhow!(
-                            "Durable commit unconfirmed; recovery required"
-                        ))
-                    });
-                }
-                if response.is_err()
-                    && !response
-                        .as_ref()
-                        .is_err_and(|e| e.is::<super::tools::ask_user::Waiting>())
-                {
-                    if session.messages().len() == initial_messages {
-                        session.push(crate::agent::message::Message::User(input.clone()));
-                    }
-                    if !response.as_ref().is_err_and(|error| {
-                        error.is::<crate::remote::tools::EnvironmentUnavailable>()
-                    }) {
-                        session.finish_interrupted_tools();
-                    }
-                    // Preserve accepted corrections even if generation fails or is stopped.
-                    if let Some(incoming) = incoming {
-                        while let Ok(input) = incoming.try_recv() {
-                            session.push(crate::agent::message::Message::User(input));
-                        }
-                    }
-                }
-                self.finish_run(&session, checkpoint.as_mut(), &response)
-                    .await?;
-
-                if let (Some(service), Some(store), Ok(answer)) = (associative, store, &response) {
-                    service.index.schedule(store.clone());
-                    if super::associative_turn::same_input(
-                        &session,
-                        initial_messages,
-                        &input.content,
-                    ) {
-                        let charge = super::llm::charge::Charge::new(
-                            &store,
-                            &session,
-                            checkpoint.as_ref().map(|cp| cp.record.id.as_str()),
-                            "associative_followup",
-                        );
-                        service.shadow(
-                            store,
-                            &session,
-                            &input.content,
-                            &answer.content,
-                            recalled,
-                            charge,
-                        );
-                    }
-                }
-
-                if response.is_ok()
-                    && let Some(learning) = &self.learning
-                {
-                    let charge = self.sqlite_store().map(|store| {
-                        super::llm::charge::Charge::new(
-                            &store,
-                            &session,
-                            checkpoint.as_ref().map(|cp| cp.record.id.as_str()),
-                            "learning",
-                        )
-                    });
-                    learning.schedule(&session, initial_messages, charge);
-                }
-
-                response
-            })
-            .await
     }
 
     pub(super) async fn finish_run(
@@ -1474,6 +1230,50 @@ mod tests {
         vec![Message::Assistant(AssistantMessage {
             content: content.into(),
         })]
+    }
+
+    #[tokio::test]
+    async fn cancel_during_tool_closes_call_before_saving_corrections() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (requests, mut contexts) = mpsc::unbounded_channel();
+            let (replies, responses) = mpsc::unbounded_channel();
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let directory = tempfile::tempdir().unwrap();
+            let runner = Arc::new(AgentRunner::new(
+                Arc::new(Agent::new(Arc::new(ControlledLlm {
+                    requests, replies: tokio::sync::Mutex::new(responses),
+                }), ToolRegistry::default().register(Arc::new(BlockingTool {
+                    started: started.clone(), release: release.clone(),
+                })), ContextBuilder::new("test"))),
+                Arc::new(JsonSessionStore::new(directory.path())),
+            ));
+            let (input_tx, mut input_rx) = mpsc::unbounded_channel();
+            let (cancel, cancelled) = oneshot::channel();
+            let task_runner = runner.clone();
+            let task = tokio::spawn(async move {
+                task_runner.run_with_cancel(SessionId::new("steer"),
+                    IncomingMessage::new(InterfaceId("test".into()), "chat", "initial"),
+                    None, Some(cancelled), Some(&mut input_rx)).await
+            });
+            assert_eq!(contexts.recv().await.unwrap().len(), 1);
+            replies.send(Ok(vec![Message::ToolCall(ToolCall {
+                call_id: "call".into(), name: "blocking".into(), arguments: serde_json::json!({}),
+            })])).unwrap();
+            started.notified().await;
+            input_tx.send(user("first")).unwrap();
+            input_tx.send(user("second")).unwrap();
+            cancel.send(()).unwrap();
+            assert_eq!(task.await.unwrap().unwrap_err().to_string(), "Stopped by user");
+            let saved = runner.load_session(SessionId::new("steer")).await.unwrap();
+            assert!(matches!(saved.messages(), [
+                Message::User(initial), Message::ToolCall(call), Message::ToolResult(result),
+                Message::User(first), Message::User(second),
+            ] if initial.content == "initial" && call.call_id == "call"
+                && result.call_id == call.call_id
+                && result.content.output["error"] == "Interrupted by user; tool outcome may be unknown"
+                && first.content == "first" && second.content == "second"));
+        }).await.unwrap();
     }
 
     #[tokio::test]
