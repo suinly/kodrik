@@ -126,7 +126,7 @@ pub(crate) fn personal_data(
     migrate_personal(root, &destination, &sources, owner.map(|_| root), owner)
 }
 
-fn owner_root_claim(root: &Path) -> anyhow::Result<Option<u64>> {
+pub(crate) fn owner_root_claim(root: &Path) -> anyhow::Result<Option<u64>> {
     match fs::read_to_string(root.join(OWNER_ROOT_MARKER)) {
         Ok(marker) => {
             let id = marker

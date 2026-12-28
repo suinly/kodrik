@@ -103,6 +103,12 @@ impl MemoryStore {
             .collect()
     }
 
+    pub(crate) fn profile_entries(&self) -> anyhow::Result<Vec<String>> {
+        let entries = self.read(MemoryTarget::User)?;
+        ensure!(char_count(&entries) <= MemoryTarget::User.limit());
+        Ok(entries)
+    }
+
     pub(crate) fn snapshot(&self) -> anyhow::Result<String> {
         let mut data = serde_json::Map::new();
         for (name, target) in [

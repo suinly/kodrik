@@ -22,7 +22,11 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::time::{Instant, sleep_until, timeout};
 use uuid::Uuid;
 
+mod grants;
+use grants::Grants;
+
 struct App {
+    owner: Option<u64>,
     origin: String,
     token: String,
     key: String,
@@ -34,14 +38,14 @@ fn session_offer(sdp: &str) -> Value {
     json!({
         "session": {
             "model":"gpt-live-1.2",
-            "instructions": "You are Kodrik. Speak concisely in the user's language. Delegate requests involving complex reasoning to the local Kodrik agent. You have no tools, personal memory, other conversations or computer access. Ask when uncertain. Never report success before the agent confirms it.",
+            "instructions": "You are Kodrik. Speak concisely in the user's language. Delegate requests involving complex reasoning to the local Kodrik agent. Use only currently shared video for visual questions. Delegate profile questions and Mac output mute requests. Never assume permissions. Mac output changes need a local click. Ask when uncertain. Never report success before the agent confirms it.",
             "delegation":{"type":"client"}
         },
         "transport":{"type":"webrtc","sdp":sdp}
     })
 }
 
-fn voice_offer(sdp: &str) -> bool {
+fn voice_offer(sdp: &str, mut video: bool) -> bool {
     let mut lines = sdp.lines();
     if lines.next() != Some("v=0") {
         return false;
@@ -53,6 +57,8 @@ fn voice_offer(sdp: &str) -> bool {
         }
         if line.starts_with("m=audio ") {
             audio = true;
+        } else if video && line.starts_with("m=video ") {
+            video = false;
         } else if line.starts_with("m=") && !line.starts_with("m=application ") {
             return false;
         }
@@ -60,8 +66,8 @@ fn voice_offer(sdp: &str) -> bool {
     audio
 }
 
-async fn negotiate(app: &App, sdp: &str) -> Result<String, StatusCode> {
-    if !voice_offer(sdp) {
+async fn negotiate(app: &App, sdp: &str, video: bool) -> Result<String, StatusCode> {
+    if !voice_offer(sdp, video) {
         return Err(StatusCode::BAD_REQUEST);
     }
     let response = app
@@ -100,14 +106,40 @@ async fn delegate(agent: &Agent, prompt: String) -> anyhow::Result<String> {
     Ok(agent.run(&mut session, input, None, None).await?.content)
 }
 
-async fn handle_call(socket: &mut WebSocket, agent: &Agent) -> anyhow::Result<()> {
+fn profile(owner: Option<u64>) -> anyhow::Result<Vec<String>> {
+    let root = crate::config::data_dir()?;
+    let data = match owner {
+        Some(id) => crate::spaces::personal(&root, id),
+        None => {
+            anyhow::ensure!(crate::spaces::owner_root_claim(&root)?.is_none());
+            root
+        }
+    };
+    crate::agent::memory::MemoryStore::new(data.join("memories")).profile_entries()
+}
+
+async fn handle_call(
+    socket: &mut WebSocket,
+    agent: &Agent,
+    owner: Option<u64>,
+) -> anyhow::Result<()> {
+    let mut grants = Grants::default();
     let mut conversation = Conversation::default();
     let mut queue = VecDeque::new();
     let mut work = futures::stream::FuturesUnordered::new();
     use futures::StreamExt;
     loop {
         let ready = queue.front().map(|(at, _)| *at);
+        let expiry = grants
+            .pending
+            .as_ref()
+            .map(|(_, _, at)| *at + Duration::from_secs(30));
         tokio::select! {
+            _ = sleep_until(expiry.unwrap_or_else(Instant::now)), if expiry.is_some() => {
+                grants.reset_work();
+                queue.clear();
+                send(socket, json!({"type":"idle"})).await?;
+            }
             incoming = socket.recv() => {
                 let Some(message) = incoming else { break };
                 let text = match message? {
@@ -116,10 +148,29 @@ async fn handle_call(socket: &mut WebSocket, agent: &Agent) -> anyhow::Result<()
                     _ => continue,
                 };
                 let event: Value = serde_json::from_str(&text)?;
-                if event["type"] == "cancel" {
+                let kind = event["type"].as_str().unwrap_or_default();
+                if matches!(kind,"cancel"|"profile_preview"|"profile_select"|"mac_permission"|"mac_confirm") {
+                    match kind {
+                        "profile_preview" => {
+                            grants.select(&json!([]))?;
+                            grants.entries = tokio::task::spawn_blocking(move ||profile(owner)).await?.unwrap_or_default();
+                            send(socket,json!({"type":"profile","entries":grants.entries})).await?;
+                        }
+                        "profile_select" => grants.select(&event["indices"])?,
+                        "mac_permission" => grants.mac = cfg!(target_os="macos") && event["enabled"]==true,
+                        "mac_confirm" => {
+                            let action = grants.take(event["id"].as_str().unwrap_or_default());
+                            if event["allow"]==true {
+                                let ok = match action {Some(muted)=>grants::set_muted(muted).await,None=>false};
+                                send(socket,json!({"type":"mac_result","ok":ok})).await?;
+                            }
+                        }
+                        _=>{}
+                    }
+                    grants.reset_work();
                     queue.clear();
                     work.clear();
-                    send(socket, json!({"type":"idle"})).await?;
+                    send(socket, json!({"type":"idle","control":true})).await?;
                 } else if let Some(task) = conversation.receive(&event) {
                     if queue.len() >= 4 {
                         send(socket, commentary(&task.id, "The agent is busy. Please ask again later.")).await?;
@@ -130,9 +181,9 @@ async fn handle_call(socket: &mut WebSocket, agent: &Agent) -> anyhow::Result<()
                     send(socket, json!({"type":"working"})).await?;
                 }
             }
-            _ = sleep_until(ready.unwrap_or_else(Instant::now)), if ready.is_some() && work.is_empty() => {
+            _ = sleep_until(ready.unwrap_or_else(Instant::now)), if ready.is_some() && work.is_empty() && grants.pending.is_none() => {
                 let (_, task) = queue.pop_front().unwrap();
-                let prompt = conversation.prompt(&task);
+                let prompt = conversation.prompt(&task).map(|p|grants.prompt(p)).transpose()?;
                 work.push(async move {
                     let result = match prompt {
                         None => "Please ask the caller to repeat the request.".to_owned(),
@@ -141,11 +192,19 @@ async fn handle_call(socket: &mut WebSocket, agent: &Agent) -> anyhow::Result<()
                             _ => "Kodrik could not verify the result. Do not claim success.".to_owned(),
                         }
                     };
-                    commentary(&task.id, &result)
+                    (task.id,result)
                 });
             }
-            Some(result) = work.next(), if !work.is_empty() => {
-                send(socket, result).await?;
+            Some((task_id,result)) = work.next(), if !work.is_empty() => {
+                if matches!(result.trim(),"MAC_MUTE"|"MAC_UNMUTE") {
+                    let muted = result.trim()=="MAC_MUTE";
+                    if let Some(id) = grants.request(muted) {
+                        send(socket,commentary(&task_id,"Waiting for local confirmation. Do not claim success.")).await?;
+                        send(socket,json!({"type":"mac_request","id":id,"muted":muted})).await?;
+                        continue;
+                    }
+                    send(socket,commentary(&task_id,"Mac audio control unavailable.")).await?;
+                } else {send(socket,commentary(&task_id,&result)).await?;}
                 if queue.is_empty() {
                     send(socket, json!({"type":"idle"})).await?;
                 }
@@ -164,12 +223,22 @@ async fn connect(mut socket: WebSocket, app: Arc<App>) -> anyhow::Result<()> {
     if offer["token"].as_str() != Some(&app.token) {
         return send(&mut socket, json!({"error":403})).await;
     }
-    let answer = match negotiate(&app, offer["sdp"].as_str().unwrap_or_default()).await {
+    let answer = match negotiate(
+        &app,
+        offer["sdp"].as_str().unwrap_or_default(),
+        offer["video"] == true,
+    )
+    .await
+    {
         Ok(sdp) => sdp,
         Err(status) => return send(&mut socket, json!({"error":status.as_u16()})).await,
     };
-    send(&mut socket, json!({"sdp":answer})).await?;
-    handle_call(&mut socket, &app.agent).await
+    send(
+        &mut socket,
+        json!({"sdp":answer,"mac":cfg!(target_os="macos")}),
+    )
+    .await?;
+    handle_call(&mut socket, &app.agent, app.owner).await
 }
 
 async fn upgrade(
@@ -203,7 +272,9 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
     );
     let agent = crate::bootstrap::build_live_agent(config)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    config.validate_owner()?;
     let app = App {
+        owner: config.owner.as_ref().map(|o| o.user_id.get()),
         origin: format!("http://{}", listener.local_addr()?),
         token: Uuid::new_v4().to_string(),
         key,
@@ -222,7 +293,7 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
             ("cache-control", "no-store"),
             ("referrer-policy", "no-referrer"),
             ("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"),
-            ("permissions-policy", "camera=(), display-capture=(), microphone=(self)"),
+            ("permissions-policy", "camera=(), display-capture=(self), microphone=(self)"),
         ], Html(include_str!("live.html")))))
         .route("/live", get(upgrade))
         .with_state(Arc::new(app));
@@ -259,7 +330,7 @@ async fn live_delegates_once_without_granting_memory_access() -> anyhow::Result<
     let router = Router::new()
         .route("/live", get(move |ws: WebSocketUpgrade| async move {
             ws.on_upgrade(move |mut socket| async move {
-                handle_call(&mut socket, &agent).await.unwrap();
+                handle_call(&mut socket, &agent,None).await.unwrap();
             })
         }))
         .route("/responses", post(move |Json(body): Json<Value>| {
@@ -332,10 +403,11 @@ async fn live_delegates_once_without_granting_memory_access() -> anyhow::Result<
 #[test]
 fn reject_video_before_negotiation() {
     let voice = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
-    assert!(voice_offer(voice));
-    assert!(!voice_offer(&format!(
-        "{voice}m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
-    )));
+    assert!(voice_offer(voice, false));
+    assert!(!voice_offer(
+        &format!("{voice}m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"),
+        false
+    ));
 }
 
 #[cfg(test)]
@@ -377,14 +449,14 @@ async fn live_cancel_and_disconnect_drop_active_generation() -> anyhow::Result<(
         "/live",
         get(move |ws: WebSocketUpgrade| async move {
             ws.on_upgrade(move |mut socket| async move {
-                handle_call(&mut socket, &agent).await.unwrap();
+                handle_call(&mut socket, &agent, None).await.unwrap();
             })
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/live")).await?;
     let limit = Duration::from_secs(5);
-    for offset in [50, 100] {
+    for offset in [50, 100, 150] {
         for event in [
             json!({"type":"session.input_transcript.delta","start_ms":offset-40,"end_ms":offset-10,"delta":"wait"}),
             json!({"type":"session.delegation.created","offset_ms":offset,"delegation":{"id":offset.to_string(),"target":"client"}}),
@@ -397,14 +469,17 @@ async fn live_cancel_and_disconnect_drop_active_generation() -> anyhow::Result<(
             "working"
         );
         let dropped = timeout(limit, requests.recv()).await?.unwrap();
-        if offset == 50 {
-            client
-                .send(Frame::Text(json!({"type":"cancel"}).to_string().into()))
-                .await?;
+        if offset != 150 {
+            let control = if offset == 50 {
+                json!({"type":"cancel"})
+            } else {
+                json!({"type":"profile_select","indices":[]})
+            };
+            client.send(Frame::Text(control.to_string().into())).await?;
             let frame = timeout(limit, client.next()).await?.unwrap()?;
             assert_eq!(
-                serde_json::from_str::<Value>(frame.to_text()?)?["type"],
-                "idle"
+                serde_json::from_str::<Value>(frame.to_text()?)?,
+                json!({"type":"idle","control":true})
             );
         } else {
             client.close(None).await?;
@@ -413,4 +488,33 @@ async fn live_cancel_and_disconnect_drop_active_generation() -> anyhow::Result<(
     }
     server.abort();
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn live_grants_are_scoped_and_revocable() {
+    let mut grants = Grants::default();
+    let mut second = Grants::default();
+    grants.entries = vec!["tea".into(), "private".into()];
+    assert_eq!(grants.prompt("{}".into()).unwrap(), "{}");
+    grants.select(&json!([0])).unwrap();
+    assert_eq!(
+        grants.prompt("{}".into()).unwrap(),
+        r#"{"selected_profile":["tea"]}"#
+    );
+    assert!(second.select(&json!([0])).is_err());
+    grants.select(&json!([])).unwrap();
+    assert_eq!(grants.prompt("{}".into()).unwrap(), "{}");
+    assert!(grants.request(true).is_none());
+    grants.mac = true;
+    let id = grants.request(true).unwrap();
+    assert!(second.take(&id).is_none());
+    grants.reset_work();
+    assert!(grants.take(&id).is_none());
+    let fresh = grants.request(false).unwrap();
+    assert_eq!(grants.take(&fresh), Some(false));
+    assert!(grants.take(&fresh).is_none());
+    let stale = grants.request(true).unwrap();
+    grants.pending.as_mut().unwrap().2 -= Duration::from_secs(31);
+    assert!(grants.take(&stale).is_none());
 }

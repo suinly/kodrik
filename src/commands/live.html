@@ -15,6 +15,7 @@ button:focus-visible{outline:3px solid #b5edce;outline-offset:3px}
 [data-state=on] #status:before{background:#93e5ba;box-shadow:0 0 0 5px #93e5ba18}
 [data-state=error] #status:before{background:#ffbbb0}
 .controls{display:flex;gap:12px}small{margin-top:22px;line-height:1.55}small+small{margin-top:10px}
+#permissions{border-top:1px solid #485153;margin-top:18px;padding-top:14px}#permissions small{margin:8px 0}label{display:block;overflow-wrap:anywhere;margin:12px 0}input{accent-color:#93e5ba}#share.active{color:#ffbbb0}#approve{background:#a0e9c2;color:#102a21}
 </style>
 <main>
 <header>Kodrik <time id="clock">00:00</time></header>
@@ -28,7 +29,17 @@ button:focus-visible{outline:3px solid #b5edce;outline-offset:3px}
 </div>
 <button id="cancel" hidden>Остановить задания Kodrik</button>
 <small>После запуска звук передаётся OpenAI. Отвечает ИИ. Сессия оплачивается с момента инициализации.</small>
-<small>Звук передаётся OpenAI. Личная память и история других разговоров недоступны. При делегировании недавние реплики получает настроенная модель Kodrik, а краткий результат получает GPT-Live. Доступа к экрану и командам компьютера нет.</small>
+<small>При делегировании недавние реплики получает настроенная модель Kodrik, а ответ — OpenAI. Отзыв доступа останавливает задания, но не удаляет уже переданные данные.</small>
+<section id="permissions" hidden>
+<strong>Доступ до конца звонка</strong>
+<small>Отмеченные записи профиля получит модель Kodrik при каждом задании. Ответ может прозвучать вслух.</small>
+<button id="profile">Выбрать записи профиля</button><div id="entries"></div>
+<small>Видео одного окна без звука пойдёт напрямую в OpenAI. Выбирайте окно без личных данных.</small>
+<button id="share">Показать окно</button><small id="notice" role="status"></small>
+<label id="macLabel" hidden><input type="checkbox" id="mac" autocomplete="off"> Разрешить запросы на изменение звука Mac</label>
+<div id="confirmMac" hidden><p id="question"></p><div class="controls"><button id="reject">Отклонить</button><button id="approve">Разрешить раз</button></div></div>
+<small id="result" role="status"></small>
+</section>
 <audio autoplay id="speaker"></audio>
 </main>
 <script>
@@ -37,6 +48,81 @@ const cancel = el('cancel'), start = el('start'), stopButton = el('stop'), mute 
 const token = location.hash.slice(1);
 history.replaceState(null, '', '/');
 let current;
+const share = el('share'), profile = el('profile'), entries = el('entries'), mac = el('mac');
+function control(call, event) {
+  if (!call || call !== current || call.socket?.readyState !== WebSocket.OPEN) return;
+  el('confirmMac').hidden = true;
+  call.pendingControls++;
+  call.socket.send(JSON.stringify(event));
+}
+profile.onclick = () => {
+  if (entries.childNodes.length) {
+    entries.replaceChildren();
+    profile.textContent = 'Выбрать записи профиля';
+    control(current,{type:'profile_select',indices:[]});
+  } else {
+    profile.disabled = true;
+    control(current,{type:'profile_preview'});
+  }
+};
+function preview(call, values) {
+  profile.disabled = false;
+  profile.textContent = 'Скрыть и отозвать доступ';
+  entries.replaceChildren();
+  if (!values.length) entries.textContent = 'Нет доступных записей';
+  for (const value of values) {
+    const label = document.createElement('label'), box = document.createElement('input');
+    box.type = 'checkbox';
+    box.onchange = () => {
+      const indices = [...entries.querySelectorAll('input')].flatMap((b,i)=>b.checked?[i]:[]);
+      control(call,{type:'profile_select',indices});
+    };
+    label.append(box,' ',value);
+    entries.append(label);
+  }
+}
+mac.onchange = () => control(current,{type:'mac_permission',enabled:mac.checked});
+function confirmMac(call, event) {
+  if (!mac.checked || call.pendingControls) return;
+  el('question').textContent = event.muted ? 'Выключить звук Mac, включая этот разговор?' : 'Включить звук Mac? Разговор может быть слышен окружающим.';
+  el('confirmMac').hidden = false;
+  for (const [button,allow] of [['approve',true],['reject',false]]) {
+    el(button).onclick = () => control(call,{type:'mac_confirm',id:event.id,allow});
+  }
+}
+function stopDisplay(call) {
+  if (call.display) {
+    call.display.stop();
+    call.display = null;
+    call.sender.replaceTrack(null).catch(()=>{if(current===call)closeCall();});
+  }
+  share.classList.remove('active');
+  share.textContent = 'Показать окно';
+}
+share.onclick = async () => {
+  const call = current;
+  if (call.display) return stopDisplay(call);
+  share.disabled = true;
+  el('notice').textContent = '';
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'window'},audio:false,surfaceSwitching:'exclude'});
+    const [track] = stream.getVideoTracks();
+    if (current !== call || track.getSettings().displaySurface !== 'window') throw Error();
+    call.display = track;
+    track.onended = () => {if(current===call && call.display===track)stopDisplay(call);};
+    await call.sender.replaceTrack(track);
+    if (current !== call || call.display !== track) return;
+    share.textContent = 'Остановить показ окна';
+    share.classList.add('active');
+  } catch {
+    stream?.getTracks().forEach(t=>t.stop());
+    if (current===call) {
+      stopDisplay(call);
+      el('notice').textContent = 'Показ не начат. Выберите отдельное окно, не экран или вкладку.';
+    }
+  } finally { if(current===call)share.disabled=false; }
+};
 function status(text, state = '') {
   el('status').textContent = text;
   document.body.dataset.state = state;
@@ -45,6 +131,12 @@ function closeCall(message = 'Микрофон выключен', state = '') {
   const call = current;
   current = null;
   if (call) {
+    stopDisplay(call);
+    el('permissions').hidden = el('confirmMac').hidden = el('macLabel').hidden = true;
+    entries.replaceChildren();
+    profile.textContent = 'Выбрать записи профиля';
+    el('notice').textContent = el('result').textContent = '';
+    mac.checked = profile.disabled = false;
     clearTimeout(call.timeout);
     clearInterval(call.timer);
     call.request.abort();
@@ -65,8 +157,7 @@ if (!token) {
 }
 cancel.onclick = () => {
   if (current?.socket?.readyState === WebSocket.OPEN) {
-    current.cancelling = true;
-    current.socket.send(JSON.stringify({type:'cancel'}));
+    control(current,{type:'cancel'});
   }
 };
 stopButton.onclick = () => closeCall();
@@ -78,7 +169,7 @@ mute.onclick = () => {
   status(track.enabled ? 'Идёт разговор' : 'Звук микрофона отключён', track.enabled ? 'on' : '');
 };
 start.onclick = async () => {
-  const call = current = { request: new AbortController() };
+  const call = current = { pendingControls:0, request: new AbortController() };
   const fail = text => { if (current === call) closeCall(text, 'error'); };
   start.hidden = true;
   stopButton.hidden = mute.hidden = false;
@@ -105,6 +196,7 @@ start.onclick = async () => {
     pc.onconnectionstatechange = () => {
       if (['failed','disconnected','closed'].includes(pc.connectionState)) fail('Соединение прервано.');
     };
+    if (navigator.mediaDevices.getDisplayMedia && pc.addTransceiver) call.sender = pc.addTransceiver('video',{direction:'sendonly'}).sender;
     const dc = pc.createDataChannel('oai-events');
     dc.onclose = () => fail('Сессия завершена.');
     dc.onmessage = event => {
@@ -113,13 +205,16 @@ start.onclick = async () => {
       try { message = JSON.parse(event.data); } catch { return; }
       if (message.type === 'session.closed') return closeCall();
       if (['session.input_transcript.delta','session.output_transcript.delta','session.delegation.created'].includes(message.type)) {
-        if (call.socket.readyState === WebSocket.OPEN) call.socket.send(event.data);
+        if (call.socket.readyState === WebSocket.OPEN) call.socket.send(JSON.stringify(message));
       }
       if (message.type === 'error') fail('OpenAI сообщил об ошибке сессии.');
     };
     dc.onopen = () => {
       if (current !== call) return;
       clearTimeout(call.timeout);
+      el('permissions').hidden = false;
+      share.disabled = !call.sender;
+      mac.checked = false;
       mute.disabled = false;
       status('Идёт разговор', 'on');
       const since = Date.now();
@@ -138,7 +233,7 @@ start.onclick = async () => {
     if (current !== call) return;
     const socket = call.socket = new WebSocket('ws://' + location.host + '/live');
     socket.onopen = () => {
-      if (current === call) socket.send(JSON.stringify({token, sdp:pc.localDescription.sdp}));
+      if (current === call) socket.send(JSON.stringify({token, video:!!call.sender, sdp:pc.localDescription.sdp}));
     };
     socket.onclose = () => fail('Соединение с Kodrik потеряно.');
     socket.onmessage = async ({data}) => {
@@ -150,13 +245,21 @@ start.onclick = async () => {
           return fail('Ошибка ' + event.error + '. ' + (hint[event.error] || 'Не удалось создать сессию.'));
         }
         if (event.sdp) {
+          el('macLabel').hidden = event.mac !== true;
           await pc.setRemoteDescription({type:'answer', sdp:event.sdp});
+        } else if (event.type === 'profile') {
+          preview(call,event.entries);
+        } else if (event.type === 'mac_request') {
+          confirmMac(call,event);
+        } else if (event.type === 'mac_result') {
+          el('result').textContent = event.ok ? 'Звук Mac изменён.' : 'Изменение не подтверждено. Проверьте звук Mac.';
         } else if (event.type === 'working') {
           cancel.hidden = false;
         } else if (event.type === 'idle') {
+          el('confirmMac').hidden = true;
           cancel.hidden = true;
-          call.cancelling = false;
-        } else if (event.type === 'session.commentary.append' && !call.cancelling) {
+          if (event.control && call.pendingControls) call.pendingControls--;
+        } else if (event.type === 'session.commentary.append' && !call.pendingControls) {
           dc.send(data);
         }
       } catch {
