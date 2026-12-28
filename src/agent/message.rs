@@ -1,5 +1,5 @@
 use super::Image;
-pub use agent_tools::{ToolCall, ToolOutput, ToolResult};
+pub use agent_protocol::{ToolCall, ToolOutput, ToolResult};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -1,8 +1,3 @@
-use std::io::Cursor;
-
-use anyhow::{Context, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -25,8 +20,15 @@ impl std::fmt::Debug for Image {
     }
 }
 
+#[cfg(feature = "image-input")]
 impl Image {
     pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        use std::io::Cursor;
+
+        use anyhow::{Context, ensure};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
+
         ensure!(bytes.len() <= MAX_IMAGE_BYTES, "Image exceeds 20 MiB");
         let format = image::guess_format(bytes).context("Unrecognized image format")?;
         ensure!(

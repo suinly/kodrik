@@ -23,7 +23,17 @@ Kodrik's [ClassicRun](../src/agent/core.rs) implements this interface for
 ordinary conversations, wakeups and recovery. Keep product-specific tools,
 permissions, billing and checkpoints on that side of the interface.
 
-## Shared tools
+## Tool data and execution
+
+Use [agent-protocol](../crates/agent-protocol/src/lib.rs) directly for `ToolCall`,
+`ToolResult`, `ToolOutput` and `Image` in saved history or provider adapters.
+It depends only on Serde and serde_json by default. Reading stored image data
+does not validate it. Enable `image-input` for `Image::from_bytes` when accepting
+new images. Check the standalone format with `cargo test --locked -p agent-protocol`.
+
+`agent-tools` depends on `agent-protocol`, enables `image-input` and re-exports
+the data types for existing tools. Keep execution and replay policy out of the
+protocol. `agent-core` needs neither crate; the host connects them.
 
 Implement [`agent_tools::Tool`](../crates/agent-tools/src/lib.rs) in a separate
 Rust crate to share a tool between hosts. The [Echo test](../crates/agent-tools/tests/shared.rs)

@@ -1,4 +1,4 @@
-pub use agent_tools::{Image, MAX_IMAGE_BYTES};
+pub use agent_protocol::{Image, MAX_IMAGE_BYTES};
 
 #[cfg(test)]
 pub(crate) mod tests {

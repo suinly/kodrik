@@ -1,8 +1,6 @@
 //! Tool contracts shared by independent hosts. Hosts enforce permissions and replay policy.
 
-mod image;
-
-pub use image::{Image, MAX_IMAGE_BYTES};
+pub use agent_protocol::{Image, MAX_IMAGE_BYTES, ToolCall, ToolOutput, ToolResult};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -41,36 +39,6 @@ pub trait Tool: Send + Sync {
         None
     }
     async fn execute(&self, properties: serde_json::Value) -> anyhow::Result<ToolOutput>;
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ToolCall {
-    pub call_id: String,
-    pub name: String,
-    pub arguments: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ToolResult {
-    pub call_id: String,
-    #[serde(flatten)]
-    pub content: ToolOutput,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ToolOutput {
-    pub output: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<Image>,
-}
-
-impl From<serde_json::Value> for ToolOutput {
-    fn from(output: serde_json::Value) -> Self {
-        Self {
-            output,
-            images: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
