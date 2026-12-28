@@ -6,7 +6,8 @@ use std::{
 
 use tempfile::NamedTempFile;
 
-use crate::agent::session::{Session, SessionId, SessionStore};
+use super::{Session, SessionId};
+use agent_session::{SessionStore, valid_id};
 
 pub struct JsonSessionStore {
     dir: PathBuf,
@@ -30,9 +31,12 @@ impl JsonSessionStore {
     }
 }
 
+impl super::store::RuntimeCapability for JsonSessionStore {}
+
 #[async_trait::async_trait]
-impl SessionStore for JsonSessionStore {
+impl SessionStore<Session> for JsonSessionStore {
     async fn active_id(&self, conversation: &SessionId) -> anyhow::Result<SessionId> {
+        valid_id(conversation.as_str())?;
         match tokio::fs::read(self.active_path(conversation)).await {
             Ok(data) => Ok(serde_json::from_slice(&data)?),
             // Existing conversations keep using their original session until /new.
@@ -42,6 +46,7 @@ impl SessionStore for JsonSessionStore {
     }
 
     async fn new_session(&self, conversation: &SessionId) -> anyhow::Result<Session> {
+        valid_id(conversation.as_str())?;
         let session = Session::new(SessionId::new(uuid::Uuid::new_v4().to_string()));
         self.save(&session).await?;
         write_atomic(
@@ -53,6 +58,7 @@ impl SessionStore for JsonSessionStore {
     }
 
     async fn prepare_session(&self, conversation: &SessionId) -> anyhow::Result<Session> {
+        valid_id(conversation.as_str())?;
         let session = Session::new(SessionId::new(uuid::Uuid::new_v4().to_string()));
         write_atomic(
             self.active_path(conversation),
@@ -77,6 +83,13 @@ impl SessionStore for JsonSessionStore {
             }
             let data = tokio::fs::read(entry.path()).await?;
             let session: Session = serde_json::from_slice(&data)?;
+            let path = entry.path();
+            let key = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| anyhow::anyhow!("Invalid session ID"))?;
+            valid_id(key)?;
+            session.id().ensure_matches(key)?;
             sessions.push((entry.metadata().await?.modified()?, session));
         }
         sessions.sort_by(|a, b| {
@@ -87,20 +100,17 @@ impl SessionStore for JsonSessionStore {
     }
 
     async fn select(&self, conversation: &SessionId, id: &SessionId) -> anyhow::Result<Session> {
-        anyhow::ensure!(
-            !id.as_str().is_empty() && !id.as_str().contains(['/', '\\']),
-            "Invalid session ID"
-        );
+        valid_id(conversation.as_str())?;
         let session = self
             .load(id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Session not found"))?;
-        anyhow::ensure!(session.id() == id, "Session ID mismatch");
         write_atomic(self.active_path(conversation), serde_json::to_vec(id)?).await?;
         Ok(session)
     }
 
     async fn load(&self, id: &SessionId) -> anyhow::Result<Option<Session>> {
+        valid_id(id.as_str())?;
         let path = self.path_for(id);
 
         if !tokio::fs::try_exists(&path).await? {
@@ -109,12 +119,14 @@ impl SessionStore for JsonSessionStore {
 
         let data = tokio::fs::read(&path).await?;
 
-        let session = serde_json::from_slice(&data)?;
+        let session: Session = serde_json::from_slice(&data)?;
+        session.id().ensure_matches(id.as_str())?;
 
         Ok(Some(session))
     }
 
     async fn save(&self, session: &Session) -> anyhow::Result<()> {
+        valid_id(session.id().as_str())?;
         write_atomic(
             self.path_for(session.id()),
             serde_json::to_vec_pretty(session)?,
@@ -123,6 +135,7 @@ impl SessionStore for JsonSessionStore {
     }
 
     async fn delete(&self, id: &SessionId) -> anyhow::Result<()> {
+        valid_id(id.as_str())?;
         let path = self.path_for(id);
 
         if tokio::fs::try_exists(&path).await? {

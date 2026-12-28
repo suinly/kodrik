@@ -1,6 +1,7 @@
 use std::{borrow::Cow, sync::Arc, time::Duration};
 
 use super::session::CompactionBlock;
+use agent_context::{HistoryBudget, text_tokens, tool_tokens};
 use anyhow::{Context, ensure};
 use tokio::sync::mpsc;
 
@@ -42,41 +43,12 @@ pub(crate) use jobs::{migrate, view};
 mod progress;
 pub use progress::CompactionProgress;
 
-// shortcut: model-independent estimates; use provider tokenization when endpoints expose it.
-fn text_tokens(text: &str) -> u64 {
-    text.len().div_ceil(3) as u64
+fn file_bytes(file: &super::FileAttachment) -> usize {
+    file.size
 }
 
 fn message_tokens(message: &Message) -> u64 {
-    16 + match message {
-        Message::User(user) => {
-            text_tokens(&user.content)
-                + user
-                    .browser_context
-                    .as_ref()
-                    .map_or(0, |context| text_tokens(&context.model_text()))
-                + user.images.len() as u64 * 4096
-                + user
-                    .files
-                    .iter()
-                    .map(|file| (file.size as u64).div_ceil(3))
-                    .sum::<u64>()
-        }
-        Message::Reasoning {
-            encrypted_content, ..
-        } => text_tokens(encrypted_content),
-        Message::Assistant(reply) => text_tokens(&reply.content),
-        Message::ToolCall(call) => {
-            text_tokens(&call.call_id)
-                + text_tokens(&call.name)
-                + text_tokens(&call.arguments.to_string())
-        }
-        Message::ToolResult(result) => {
-            text_tokens(&result.call_id)
-                + text_tokens(&result.content.output.to_string())
-                + result.content.images.len() as u64 * 4096
-        }
-    }
+    agent_context::message_tokens(message, file_bytes)
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -130,31 +102,16 @@ impl Compactor {
         background: bool,
     ) -> CompactionProgress {
         let messages = truncate_tool_outputs(Cow::Borrowed(snapshot.session.messages()));
-        let boundaries = tool_boundaries(&messages);
+        let budget = HistoryBudget::new(&messages, snapshot.threshold, message_tokens);
         let start = snapshot
             .session
             .compaction()
             .map_or(0, |(through, _)| through);
-        let mut cursor = start;
-        let mut chunks = 0;
-        while cursor < snapshot.through {
-            cursor = Self::next_chunk(
-                &messages,
-                &boundaries,
-                cursor,
-                snapshot.through,
-                snapshot.threshold,
-            );
-            chunks += 1;
-        }
         CompactionProgress {
             completed_tokens: 0,
-            total_tokens: messages[start..snapshot.through]
-                .iter()
-                .map(message_tokens)
-                .sum(),
+            total_tokens: budget.tokens(start, snapshot.through),
             completed_chunks: 0,
-            total_chunks: chunks,
+            total_chunks: budget.chunk_count(start, snapshot.through),
             model_calls: 0,
             started_at: chrono::Utc::now(),
             request_started_at: None,
@@ -163,33 +120,6 @@ impl Compactor {
             before_tokens: snapshot.history_tokens,
             after_tokens: None,
         }
-    }
-
-    fn next_chunk(
-        messages: &[Message],
-        boundaries: &[usize],
-        start: usize,
-        end: usize,
-        threshold: u64,
-    ) -> usize {
-        let mut tokens = 0;
-        let mut next = None;
-        for boundary in boundaries
-            .iter()
-            .copied()
-            .filter(|&n| n > start && n <= end)
-        {
-            let from = next.unwrap_or(start);
-            tokens += messages[from..boundary]
-                .iter()
-                .map(message_tokens)
-                .sum::<u64>();
-            if tokens > threshold / 2 {
-                return next.unwrap_or(boundary);
-            }
-            next = Some(boundary);
-        }
-        next.expect("prepared snapshot has a complete message group")
     }
 
     async fn report_progress(
@@ -225,19 +155,15 @@ impl Compactor {
             return Ok(None);
         }
         let context = builder.build(session);
-        let history_tokens: u64 = context.messages.iter().map(message_tokens).sum::<u64>()
-            + context
-                .turn_clocks
-                .iter()
-                .map(|(_, clock)| 16 + text_tokens(clock))
-                .sum::<u64>();
+        let history_tokens = context.history_tokens(file_bytes);
         let tool_tokens: u64 = tools
             .iter()
             .map(|tool| {
-                text_tokens(&tool.name())
-                    + text_tokens(&tool.description())
-                    + text_tokens(&tool.parameters().to_string())
-                    + 16
+                tool_tokens(
+                    &tool.name(),
+                    &tool.description(),
+                    &tool.parameters().to_string(),
+                )
             })
             .sum();
         if history_tokens + text_tokens(&context.instructions) + tool_tokens < trigger
@@ -247,21 +173,8 @@ impl Compactor {
         }
         let (start, _) = session.compaction().unwrap_or((0, ""));
         let messages = truncate_tool_outputs(Cow::Borrowed(session.messages()));
-        let boundaries = tool_boundaries(&messages);
-        let mut sizes = vec![0u64];
-        for message in messages.iter() {
-            sizes.push(sizes.last().unwrap() + message_tokens(message));
-        }
-        let eligible = || {
-            boundaries
-                .iter()
-                .copied()
-                .filter(|&end| end > start && end < messages.len())
-        };
-        let end = eligible()
-            .find(|&end| sizes[messages.len()] - sizes[end] <= self.threshold / 4)
-            .or_else(|| eligible().next_back());
-        let Some(end) = end else {
+        let budget = HistoryBudget::new(&messages, self.threshold, message_tokens);
+        let Some(end) = budget.compaction_end(start) else {
             return Ok(None);
         };
         Ok(Some(CompactionSnapshot {
@@ -286,11 +199,7 @@ impl Compactor {
         let previous_through = start;
         let mut blocks = session.compaction_blocks();
         let messages = truncate_tool_outputs(Cow::Borrowed(session.messages()));
-        let boundaries = tool_boundaries(&messages);
-        let mut sizes = vec![0u64];
-        for message in messages.iter() {
-            sizes.push(sizes.last().unwrap() + message_tokens(message));
-        }
+        let budget = HistoryBudget::new(&messages, snapshot.threshold, message_tokens);
         let end = snapshot.through;
         let history_tokens = snapshot.history_tokens;
         let mut calls = 0;
@@ -306,15 +215,14 @@ impl Compactor {
         }
         loop {
             let rendered = CompactionBlock::render(&blocks);
-            let merging = blocks.len() >= 2
-                && (blocks.len() > 8 || text_tokens(&rendered) > snapshot.threshold / 8);
+            let merging = budget.should_merge(blocks.len(), &rendered);
             if start == end && !merging {
                 break;
             }
             let mut next = if merging {
                 start
             } else {
-                Self::next_chunk(&messages, &boundaries, start, end, snapshot.threshold)
+                budget.next_chunk(start, end)
             };
             let mut input = Vec::new();
             if merging {
@@ -352,11 +260,7 @@ impl Compactor {
                     Err(error) if error.is::<super::llm::ContextOverflow>() => {
                         input_tokens = None;
                         // Retry a smaller prefix, never discard uncovered source groups.
-                        let smaller = boundaries
-                            .iter()
-                            .copied()
-                            .filter(|&b| b > start && b < next)
-                            .min_by_key(|&b| b.abs_diff(start + (next - start) / 2));
+                        let smaller = budget.smaller_chunk(start, next);
                         let Some(smaller) = smaller.filter(|_| !merging) else {
                             return Err(error)
                                 .context("Context compaction failed; history was preserved");
@@ -409,7 +313,7 @@ impl Compactor {
             blocks.push(block);
             if !merging {
                 state.completed_chunks += 1;
-                state.completed_tokens += sizes[next] - sizes[start];
+                state.completed_tokens += budget.tokens(start, next);
             }
             state.request_started_at = None;
             Self::report_progress(&state, job, &events).await?;
@@ -489,7 +393,9 @@ impl Compactor {
         let events = progress.map(mpsc::Sender::downgrade);
         let candidate = match self.generate(snapshot, None, events.clone(), false).await {
             Err(error) => {
-                let Some(delay) = retry_delay(&error) else { return Err(error) };
+                let Some(delay) = retry_delay(&error) else {
+                    return Err(error);
+                };
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }

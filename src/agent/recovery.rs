@@ -163,15 +163,21 @@ impl AgentRunner {
                         .run_durable(session, input, progress, incoming, Some(cp)),
                 ),
             );
-            tokio::pin!(work);
-            tokio::select! {biased;stopped=stopping=>{stopped?;Err(anyhow::anyhow!("Stopped by user"))},result=&mut work=>result}
+            agent_runtime::run_until_stop(work, stopping)
+                .await?
+                .context("Stopped by user")?
         } else {
             let work = self
                 .agent
                 .run_durable(session, input, progress, incoming, None);
-            tokio::pin!(work);
             if let Some(cancel) = cancel {
-                tokio::select! {biased;_=cancel=>Err(anyhow::anyhow!("Stopped by user")),result=&mut work=>result}
+                let stopping = async {
+                    let _ = cancel.await;
+                    anyhow::Ok(())
+                };
+                agent_runtime::run_until_stop(work, stopping)
+                    .await?
+                    .context("Stopped by user")?
             } else {
                 work.await
             }

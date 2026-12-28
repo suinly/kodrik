@@ -2,18 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{message::Message, telegram_group::TelegramGroup};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
-pub struct SessionId(pub String);
-
-impl SessionId {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+use super::SessionId;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct CompactionBlock {
@@ -634,27 +623,8 @@ impl Session {
     }
 
     pub fn finish_interrupted_tools(&mut self) {
-        use crate::agent::message::ToolResult;
-
-        let pending: Vec<_> = self
-            .messages
-            .iter()
-            .filter_map(|message| {
-                match message {
-            Message::ToolCall(call) if !self.messages.iter().any(|message| {
-                matches!(message, Message::ToolResult(result) if result.call_id == call.call_id)
-            }) => Some(call.call_id.clone()),
-            _ => None,
-        }
-            })
-            .collect();
-        for call_id in pending {
-            self.push(Message::ToolResult(ToolResult {
-                call_id,
-                content:
-                    serde_json::json!({"error": "Interrupted by user; tool outcome may be unknown"})
-                        .into(),
-            }));
+        for result in agent_session::interrupted_tool_results(&self.messages) {
+            self.push(Message::ToolResult(result));
         }
     }
 }

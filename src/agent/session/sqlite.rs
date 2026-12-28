@@ -9,7 +9,8 @@ use std::{
 use anyhow::{Context, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use super::{Session, SessionId, SessionStore};
+use super::{Session, SessionId};
+use agent_session::{SessionStore, valid_id};
 
 pub(crate) const VERSION: i64 = 25;
 pub(crate) const DATABASE: &str = "state.sqlite3";
@@ -444,18 +445,6 @@ impl SqliteSessionStore {
     }
 }
 
-fn valid_id(id: &str) -> anyhow::Result<()> {
-    ensure!(
-        !id.is_empty()
-            && id != "."
-            && id != ".."
-            && !id.contains(['/', '\\'])
-            && !id.chars().any(char::is_control),
-        "Invalid session ID"
-    );
-    Ok(())
-}
-
 pub(crate) fn ownership_lock(directory: &Path, exclusive: bool) -> anyhow::Result<File> {
     crate::platform::DirBuilder::new()
         .recursive(true)
@@ -480,7 +469,7 @@ pub(crate) fn ownership_lock(directory: &Path, exclusive: bool) -> anyhow::Resul
 
 fn decode(id: &str, bytes: &[u8]) -> anyhow::Result<Session> {
     let session: Session = serde_json::from_slice(bytes)?;
-    ensure!(session.id().as_str() == id, "Session ID mismatch");
+    session.id().ensure_matches(id)?;
     Ok(session)
 }
 
@@ -729,11 +718,14 @@ pub(super) fn import_files(tx: &Connection, directory: &Path) -> anyhow::Result<
     Ok(())
 }
 
-#[async_trait::async_trait]
-impl SessionStore for SqliteSessionStore {
+impl super::store::RuntimeCapability for SqliteSessionStore {
     fn runtime_store(&self) -> Option<&Self> {
         Some(self)
     }
+}
+
+#[async_trait::async_trait]
+impl SessionStore<Session> for SqliteSessionStore {
     async fn active_id(&self, conversation: &SessionId) -> anyhow::Result<SessionId> {
         let conversation = conversation.clone();
         self.with_connection(move |db| {

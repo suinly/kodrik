@@ -6,57 +6,9 @@ use super::{
     tools::ReplayPolicy,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) enum RunPhase {
-    NeedModel,
-    NeedTool {
-        call_id: String,
-    },
-    ExecutingTool {
-        call_id: String,
-        replay: ReplayPolicy,
-    },
-    AwaitingAnswer {
-        question: Box<super::tools::ask_user::PendingQuestion>,
-    },
-    Parked {
-        reason: String,
-    },
-    EnvironmentPaused {
-        reason: String,
-    },
-    Completed,
-    Cancelled,
-    Failed {
-        reason: String,
-    },
-}
-impl RunPhase {
-    fn semantic_key(&self) -> String {
-        match self {
-            Self::NeedTool { call_id } | Self::ExecutingTool { call_id, .. } => {
-                format!("tool:{call_id}")
-            }
-            Self::NeedModel => "model".into(),
-            Self::AwaitingAnswer { .. } => "awaiting_answer".into(),
-            Self::Parked { .. } => "parked".into(),
-            Self::EnvironmentPaused { .. } => "environment_paused".into(),
-            Self::Completed => "completed".into(),
-            Self::Cancelled => "cancelled".into(),
-            Self::Failed { .. } => "failed".into(),
-        }
-    }
+pub(crate) type RunPhase =
+    agent_runtime::RunPhase<super::tools::ask_user::PendingQuestion, ReplayPolicy>;
 
-    pub(crate) fn terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::Completed
-                | Self::Cancelled
-                | Self::Failed { .. }
-                | Self::EnvironmentPaused { .. }
-        )
-    }
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct RunRecord {
     pub id: String,
@@ -226,36 +178,36 @@ impl Checkpoint {
         session: &Session,
         limit: u32,
     ) -> anyhow::Result<bool> {
-        if matches!(
-            self.record.phase,
-            RunPhase::Parked { .. } | RunPhase::AwaitingAnswer { .. }
+        use agent_runtime::Recovery;
+        let record = &mut self.record;
+        let resume = match record.phase.recovery(
+            record.recovery_attempts,
+            record.attempt_active,
+            record.manual_retry,
+            limit,
         ) {
-            return Ok(false);
-        }
-        anyhow::ensure!(!self.record.phase.terminal(), "Cannot recover terminal run");
-        if self.record.attempt_active {
-            self.record.recovery_attempts = self.record.recovery_attempts.saturating_add(1);
-        }
-        let manual = std::mem::take(&mut self.record.manual_retry);
-        if !manual && (limit == 0 || self.record.recovery_attempts >= limit) {
-            self.record.interrupted_phase = Some(self.record.phase.clone());
-            self.record.phase = RunPhase::Parked {
-                reason: if limit == 0 {
-                    "automatic_recovery_disabled"
-                } else {
-                    "crash_limit"
-                }
-                .into(),
-            };
-            self.record.attempt_active = false;
-            self.persist(session, None).await?;
-            self.store.audit_run(&self.record, "park").await?;
-            return Ok(false);
-        }
-        self.record.attempt_active = true;
+            Recovery::Wait => return Ok(false),
+            Recovery::Terminal => anyhow::bail!("Cannot recover terminal run"),
+            Recovery::Park(attempts, reason) => {
+                record.recovery_attempts = attempts;
+                record.interrupted_phase = Some(record.phase.clone());
+                record.phase = RunPhase::Parked {
+                    reason: reason.into(),
+                };
+                false
+            }
+            Recovery::Resume(attempts) => {
+                record.recovery_attempts = attempts;
+                true
+            }
+        };
+        record.manual_retry = false;
+        record.attempt_active = resume;
         self.persist(session, None).await?;
-        self.store.audit_run(&self.record, "recovery").await?;
-        Ok(true)
+        self.store
+            .audit_run(&self.record, if resume { "recovery" } else { "park" })
+            .await?;
+        Ok(resume)
     }
     pub(super) async fn clean_suspend(&mut self) -> anyhow::Result<()> {
         if let Some((record, session)) = self.store.load_run(&self.record.id).await? {
@@ -279,19 +231,13 @@ impl Checkpoint {
             !self.storage_uncertain,
             "Previous durable commit is unconfirmed; recovery required"
         );
-        if self.record.phase.semantic_key() != phase.semantic_key()
-            && !matches!(phase, RunPhase::Parked { .. })
-        {
+        if self.record.phase.resets_attempts_on(&phase) {
             self.record.recovery_attempts = 0;
         }
         self.record.history_len = Some(session.messages().len());
         self.record.finished_at = phase.terminal().then(chrono::Utc::now);
         self.record.phase = phase;
-        self.record.attempt_active = !self.record.phase.terminal()
-            && !matches!(
-                self.record.phase,
-                RunPhase::Parked { .. } | RunPhase::AwaitingAnswer { .. }
-            );
+        self.record.attempt_active = self.record.phase.active();
         let result = self.persist(session, tool).await;
         if result
             .as_ref()

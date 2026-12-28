@@ -35,7 +35,7 @@ pub struct AgentRunner {
     pub(super) shutdown: tokio::sync::watch::Sender<bool>,
     environments: std::sync::OnceLock<Arc<crate::remote::service::EnvironmentService>>,
     pub(super) wakeup_delivery: tokio::sync::Mutex<()>,
-    conversations: tokio::sync::Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    conversations: agent_runtime::ConversationLocks<SessionId>,
 }
 
 impl AgentRunner {
@@ -198,14 +198,7 @@ impl AgentRunner {
         &self,
         id: &SessionId,
     ) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = self
-            .conversations
-            .lock()
-            .await
-            .entry(id.clone())
-            .or_default()
-            .clone();
-        lock.lock_owned().await
+        self.conversations.lock(id).await
     }
 
     pub(super) async fn lock_conversation_channel(
@@ -241,11 +234,7 @@ impl AgentRunner {
     }
 
     pub(crate) async fn conversation_busy(&self, id: &SessionId) -> bool {
-        self.conversations
-            .lock()
-            .await
-            .get(id)
-            .is_some_and(|lock| lock.try_lock().is_err())
+        self.conversations.busy(id).await
     }
 
     pub(crate) async fn finish_learning(&self) {

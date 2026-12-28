@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/agent-core", "crates/agent-messages", "crates/agent-protocol", "crates/agent-tools"]
-default-members = [".", "crates/agent-core", "crates/agent-messages", "crates/agent-protocol", "crates/agent-tools"]
+members = ["crates/agent-*"]
+default-members = [".", "crates/agent-*"]
 
 [package]
 name = "kodrik"
@@ -10,9 +10,13 @@ license = "MIT"
 repository = "https://github.com/suinly/kodrik"
 
 [dependencies]
+agent-context = { path = "crates/agent-context" }
 agent-core = { path = "crates/agent-core" }
+agent-llm = { path = "crates/agent-llm" }
 agent-messages = { path = "crates/agent-messages" }
 agent-protocol = { path = "crates/agent-protocol", features = ["image-input"] }
+agent-runtime = { path = "crates/agent-runtime" }
+agent-session = { path = "crates/agent-session" }
 agent-tools = { path = "crates/agent-tools" }
 anyhow = "1.0.104"
 argon2 = { version = "0.5", features = ["std"] }

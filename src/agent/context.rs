@@ -18,19 +18,7 @@ const BUNDLED_PROMPT: &str = concat!(
     include_str!("progress_guidance.md"),
 );
 
-pub struct LlmContext<'a> {
-    pub instructions: Cow<'a, str>,
-    pub messages: Cow<'a, [Message]>,
-    pub(crate) cache_scope: Option<(&'a str, &'a str)>,
-    // Positioned developer notes: clocks, remote receipts and request-local state.
-    pub(crate) turn_clocks: Vec<(usize, String)>,
-}
-
-impl LlmContext<'_> {
-    pub(crate) fn append_developer_note(&mut self, note: String) {
-        self.turn_clocks.push((self.messages.len(), note));
-    }
-}
+pub type LlmContext<'a> = agent_context::LlmContext<'a, super::FileAttachment>;
 
 #[derive(Clone)]
 pub struct ContextBuilder {
