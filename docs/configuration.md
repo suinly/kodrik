@@ -242,6 +242,14 @@ The app starts the bundled `kodrik live --bridge` itself. On other platforms
 do not share it. There is no standalone browser page. Voice in the TUI and
 Web Chat is not yet available.
 
+During a call, you can preview profile entries locally and select one to share
+with Classic on subsequent delegations. Revoking access stops future sharing
+but cannot retract data already sent.
+
+You can also allow requests to mute or unmute Mac audio output, not the
+microphone. Each change requires separate confirmation within 30 seconds.
+Both permissions reset when the call ends.
+
 The bridge reuses the smart connection (fast if absent), including the API key and API base. No `OPENAI_API_KEY` is required. The endpoint must support `POST /live/sessions` under the API base and WebRTC client delegation. The default voice model is `gpt-live-1.2`. To override it:
 
 ```toml

@@ -13,14 +13,16 @@ impl Grants {
         self.selected.clear();
         let ids: Vec<usize> = serde_json::from_value(indices.clone())?;
         anyhow::ensure!(ids.len() <= self.entries.len());
+        let mut selected = Vec::with_capacity(ids.len());
         for i in ids {
             let entry = self
                 .entries
                 .get(i)
                 .ok_or_else(|| anyhow::anyhow!("Unknown entry"))?;
-            anyhow::ensure!(!self.selected.contains(entry));
-            self.selected.push(entry.clone());
+            anyhow::ensure!(!selected.contains(entry));
+            selected.push(entry.clone());
         }
+        self.selected = selected;
         Ok(())
     }
     pub fn prompt(&self, input: String) -> anyhow::Result<String> {

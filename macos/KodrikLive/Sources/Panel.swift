@@ -294,9 +294,21 @@ private struct PanelContent: View {
                         }
                     }
                 }
+                if live.connected {
+                    HStack {
+                        Button(live.profileShared ? "Отозвать профиль" : "Выбрать запись…", action: live.toggleProfile)
+                            .foregroundStyle(live.profileShared ? mint : .secondary)
+                        Spacer()
+                        Button(live.audioPermission ? "Запретить звук" : "Запросы звука Mac", action: live.toggleAudioPermission)
+                            .foregroundStyle(live.audioPermission ? mint : .secondary)
+                            .help("Разрешить запросы на изменение звука Mac. Каждое действие требует подтверждения.")
+                    }.font(.caption)
+                    Text("Изменение доступа отменяет задание").font(.caption2).foregroundStyle(.secondary)
+                } else {
                 Text("Голос и выбранное окно передаются провайдеру Live. Сессия платная. Управление окном — отдельно, с подтверждением.")
                     .foregroundStyle(.secondary).font(.caption).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .frame(width: full.width - 40)
             .opacity(expanded ? 1 : 0)
@@ -386,6 +398,13 @@ final class KodrikApp: NSObject, NSApplicationDelegate {
         }
     }
     private func check() async throws {
+        let isolated = Live()
+        guard !isolated.profileShared, !isolated.audioPermission else { throw URLError(.noPermissionsToReadFile) }
+        isolated.connected = true
+        isolated.toggleAudioPermission()
+        guard isolated.audioPermission else { throw URLError(.badServerResponse) }
+        isolated.end()
+        guard !isolated.audioPermission, !isolated.profileShared else { throw URLError(.badServerResponse) }
         try LiveGoal.check()
         try LiveCoordinator.check()
         try VideoStats.check()

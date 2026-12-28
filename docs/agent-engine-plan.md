@@ -52,6 +52,13 @@
 
 Offline smoke test: `cargo run --locked --offline -p minimal-agent` prints `714`. Inspect `cargo tree --locked -p minimal-agent` for the application boundary.
 
+## Current local checks (`verify/engine-installations`)
+
+- `cargo check --workspace --locked --all-targets` and offline workspace tests: 1823 passed, 12 ignored, including architecture and remote TUI checks.
+- `tests/installations.rs` runs two real CLI processes with separate homes, data directories, profiles, models and fixture keys against a loopback provider. The same webhook call reaches audit on one host and is unavailable on the other. The latter answers after the former is killed. CLI session IDs are random; identical session IDs are covered separately by the recovery process test.
+- Native app build and `--self-test` passed without a paid call. Profile selection and audio requests are opt-in. Invalid selections grant nothing. Local checks do not prove provider media exchange, system audio changes, screen capture, CuaDriver effects or physical Mac/server disconnect behavior.
+- Pending: Linux CI for this revision and authorized device checks. Historical entries below describe earlier revisions, not current configuration.
+
 ## Verification log and remaining work (2026-12-28)
 
 - `21c7531`: 27 Classic tests before and after the split; 1792 workspace tests passed.
@@ -59,7 +66,7 @@ Offline smoke test: `cargo run --locked --offline -p minimal-agent` prints `714`
 - `ec11d4c`, `fb46411`: example and Kodrik use `agent_runtime::run`. The example returned 714 without a Kodrik or SQLite dependency. Local release build passed; remote CI not run.
 - [x] `independent_stores_do_not_share_replay_permissions_or_history`: two runners in one process, separate SQLite directories, same conversation and call IDs, opposite replay policies. After dropping one runner the other answers; reopened histories remain distinct. Workspace: 1796 passed, 12 ignored.
 - [x] Runtime follow-up from review: share the unconfirmed-write guard and safe replay decisions across hosts, test a second durable consumer. Today the shared entry drives the loop, not the entire durable runner. Ownership, stop and persistence are composed separately. Keep policy and database transactions in the host.
-- [ ] Verify `feat/kodrik-live` integration on a separate integration branch before device tests. Voice only is integrated here; device tests remain open. Check two processes with isolated config and credentials before testing actual Mac/server disconnects.
+- [x] Live integrated via `integration/engine-live`. See current local checks above; hardware acceptance remains separate.
 - [x] Shared `CommitGuard` and `may_replay`: lost acknowledgement with a file-backed write, cancellation and policy checks; 1799 workspace tests passed, 12 ignored. The caller must supply a lazy write and reconcile against authoritative state. The file test does not implement a full second checkpoint backend.
 - [x] Isolated compatibility check: `agent-realtime` from `aa878cc` with current core, tools and protocol passed 9 offline tests. This excludes the Live application adapter.
 - [x] `independent_process_finishes_after_peer_is_killed`: two local test processes with identical IDs and separate SQLite roots. After killing the first during execution, the second completed and its answer was present only in its own reopened history. Workspace: 1800 passed, 0 failed, 12 ignored. This is not a two-device deployment.

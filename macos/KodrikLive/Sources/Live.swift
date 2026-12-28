@@ -50,6 +50,9 @@ struct Endpoint {
     private var started: TimeInterval?
     private var rate: Double?
     private(set) var estimate = ""
+    private(set) var profileShared = false
+    private(set) var audioPermission = false
+    private var previewPending = false
     private var prompt: NSAlert?
     private var target = ""
     private var stopBuffer = ""
@@ -188,25 +191,66 @@ struct Endpoint {
         }
     }
 
-    private func choose(_ title: String, _ options: [String], id: String? = nil) {
+    func toggleAudioPermission() {
+        guard connected else { return }
+        audioPermission.toggle()
+        send(["type":"mac_permission", "enabled":audioPermission])
+    }
+
+    func toggleProfile() {
+        guard connected else { return }
+        if profileShared || previewPending {
+            profileShared = false
+            previewPending = false
+            send(["type":"profile_select", "indices":[Int]()])
+        } else {
+            previewPending = true
+            send(["type":"profile_preview"])
+        }
+    }
+
+    private func confirmAudio(_ id: String, muted: Bool) {
+        guard prompt == nil else { return }
+        let alert = NSAlert()
+        prompt = alert
+        alert.messageText = muted ? "Выключить звук Mac?" : "Включить звук Mac?"
+        alert.informativeText = "Изменится системный звук, а не микрофон. Подтверждение действует 30 секунд."
+        alert.addButton(withTitle: "Отмена")
+        alert.addButton(withTitle: "Разрешить раз")
+        NSApp.activate()
+        let response = alert.runModal()
+        guard prompt === alert, connected, audioPermission else { return }
+        prompt = nil
+        send(["type":"mac_confirm", "id":id, "allow":response == .alertSecondButtonReturn])
+    }
+
+    private func choose(_ title: String, _ options: [String], id: String? = nil, profile: Bool = false) {
+        if profile && options.isEmpty { status = "Нет доступных записей профиля"; return }
+        if profile && prompt != nil { return }
         guard !options.isEmpty, prompt == nil else { toggleControl(); return }
         let alert = NSAlert()
         prompt = alert
         alert.messageText = title
-        alert.informativeText = id == nil ? "CuaDriver прочитает элементы выбранного окна локально. Каждое действие требует подтверждения." : target
+        alert.informativeText = profile ? "Выбранная запись будет доступна модели Classic до отзыва или конца звонка. Ответ может попасть к провайдеру Live. Уже отправленные данные вернуть нельзя." : id == nil ? "CuaDriver прочитает элементы выбранного окна локально. Каждое действие требует подтверждения." : target
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
         picker.addItem(withTitle: "Выберите элемент…")
         for (i, label) in options.enumerated() { picker.addItem(withTitle: "\(i+1). \(label)") }
         alert.accessoryView = picker
         alert.addButton(withTitle: "Отмена")
-        alert.addButton(withTitle: id == nil ? "Выбрать окно" : "Разрешить раз")
+        alert.addButton(withTitle: profile ? "Поделиться записью" : id == nil ? "Выбрать окно" : "Разрешить раз")
         NSApp.activate()
         let response = alert.runModal()
         guard prompt === alert else { return }
         prompt = nil
         let index = picker.indexOfSelectedItem - 1
         guard response == .alertSecondButtonReturn, options.indices.contains(index) else {
+            if profile { return }
             if id == nil { toggleControl() } else { cancel() }
+            return
+        }
+        if profile {
+            profileShared = true
+            send(["type":"profile_select", "indices":[index]])
             return
         }
         if let id { send(["type":"window_confirm", "id":id, "index":index]) }
@@ -220,6 +264,14 @@ struct Endpoint {
 
     private func receiveLocal(_ event: Event, _ text: String) {
         switch event["type"] as? String {
+        case "profile" where connected && previewPending:
+            previewPending = false
+            choose("Запись профиля", event["entries"] as? [String] ?? [], profile: true)
+        case "mac_request" where connected && audioPermission && !cancelling:
+            if let id = event["id"] as? String, let muted = event["muted"] as? Bool {
+                confirmAudio(id, muted: muted)
+            }
+        case "mac_result": status = event["ok"] as? Bool == true ? "Проверьте звук Mac" : "Звук не изменён"
         case "windows" where checking:
             choose("Управление окном", event["titles"] as? [String] ?? [])
         case "window_selected" where checking:
@@ -337,6 +389,7 @@ struct Endpoint {
     }
 
     func cancel() {
+        previewPending = false
         dismiss()
         if checking { toggleControl(); return }
         stopBuffer = ""
@@ -348,6 +401,9 @@ struct Endpoint {
 
     func end(_ message: String = "Разговор завершён") {
         dismiss()
+        audioPermission = false
+        profileShared = false
+        previewPending = false
         target = ""
         started = nil
         rate = nil

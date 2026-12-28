@@ -177,7 +177,7 @@ async fn handle_call(
                 };
                 let event: Value = serde_json::from_str(&text)?;
                 let kind = event["type"].as_str().unwrap_or_default();
-                let interrupt=kind=="session.input_transcript.delta" && (desk.expiry().is_some() || (!listing && !operations.is_empty()));
+                let interrupt=kind=="session.input_transcript.delta" && (expiry.is_some() || (!listing && !operations.is_empty()));
                 if interrupt || matches!(kind,"window_list"|"window_select"|"window_stop"|"window_confirm"|"cancel"|"profile_preview"|"profile_select"|"mac_permission"|"mac_confirm") {
                     if interrupt {call.receive(&event);}
                     if !operations.is_empty(){send(socket,json!({"type":"window_reset"})).await?;}
@@ -544,6 +544,8 @@ fn live_grants_are_scoped_and_revocable() {
         r#"{"selected_profile":["tea"]}"#
     );
     assert!(second.select(&json!([0])).is_err());
+    assert!(grants.select(&json!([1, 99])).is_err());
+    assert_eq!(grants.prompt("{}".into()).unwrap(), "{}");
     grants.select(&json!([])).unwrap();
     assert_eq!(grants.prompt("{}".into()).unwrap(), "{}");
     assert!(grants.request(true).is_none());
