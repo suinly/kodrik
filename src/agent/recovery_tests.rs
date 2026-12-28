@@ -1340,10 +1340,65 @@ async fn failed_scan_leaves_submissions_queued() -> anyhow::Result<()> {
     // Fail only the scan lock, leaving conversation and session locks usable.
     let locks = dir.path().join("execution-locks");
     std::fs::create_dir_all(locks.join(format!("{:x}.lock", Sha256::digest(b"recovery:scan"))))?;
-    let report = runner.recover(RecoveryTarget::Conversation(id.clone())).await?;
+    let report = runner
+        .recover(RecoveryTarget::Conversation(id.clone()))
+        .await?;
     assert_eq!(report.blocked[0].0, "scan");
     assert_eq!(models.load(Ordering::SeqCst), 0);
     let store = runner.sqlite_store().unwrap();
     assert_eq!(store.next_submission(&id).await?.unwrap().id, queued.id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn independent_stores_do_not_share_replay_permissions_or_history() -> anyhow::Result<()> {
+    let left = tempfile::tempdir()?;
+    let right = tempfile::tempdir()?;
+    let id = SessionId::new("cli:main");
+    for dir in [&left, &right] {
+        seed(
+            dir.path().into(),
+            RunPhase::ExecutingTool {
+                call_id: "call".into(),
+                replay: ReplayPolicy::Safe,
+            },
+            ReplayPolicy::Safe,
+        )
+        .await;
+    }
+    let (a, a_calls, _) = runner(left.path().into(), Some(ReplayPolicy::Safe), true).await;
+    let (b, b_calls, _) = runner(right.path().into(), Some(ReplayPolicy::Never), true).await;
+    let (first, second) = tokio::try_join!(
+        a.recover(RecoveryTarget::Conversation(id.clone())),
+        b.recover(RecoveryTarget::Conversation(id.clone()))
+    )?;
+    assert_eq!((first.completed.len(), second.completed.len()), (1, 1));
+    assert_eq!(a_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+    drop(a);
+    let answer = b
+        .run(
+            id.clone(),
+            crate::gateway::IncomingMessage::new(
+                crate::gateway::InterfaceId("cli".into()),
+                "main",
+                "right only",
+            ),
+            None,
+        )
+        .await?;
+    assert_eq!(answer.content, "recovered");
+    drop(b);
+    for (dir, expected) in [(&left, false), (&right, true)] {
+        let store = SqliteSessionStore::open_async(dir.path().into()).await?;
+        let session = store.load(&id).await?.unwrap();
+        assert_eq!(
+            session
+                .messages()
+                .iter()
+                .any(|m| matches!(m,Message::User(user) if user.content=="right only")),
+            expected
+        );
+    }
     Ok(())
 }

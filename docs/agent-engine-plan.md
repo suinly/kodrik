@@ -51,3 +51,12 @@
 - [ ] Review the complete dependency graph and record actual coverage versus live-device checks. Do not close this stage on unit tests alone.
 
 Offline smoke test: `cargo run --locked --offline -p minimal-agent` prints `714`. Inspect `cargo tree --locked -p minimal-agent` for the application boundary.
+
+## Verification log and remaining work (2026-12-28)
+
+- `21c7531`: 27 Classic tests before and after the split; 1792 workspace tests passed.
+- `a28b01d`: generic checkpoint contract and observable loop. 1794 passed. Cancellation before polling emits nothing; dropping a started future reports `Dropped`, not a confirmed user stop.
+- `ec11d4c`, `fb46411`: example and Kodrik use `agent_runtime::run`. The example returned 714 without a Kodrik or SQLite dependency. Local release build passed; remote CI not run.
+- [x] `independent_stores_do_not_share_replay_permissions_or_history`: two runners in one process, separate SQLite directories, same conversation and call IDs, opposite replay policies. After dropping one runner the other answers; reopened histories remain distinct. Workspace: 1796 passed, 12 ignored.
+- [ ] Runtime follow-up from review: share the unconfirmed-write guard and safe replay decisions across hosts, test a second durable consumer. Today the shared entry drives the loop, not the entire durable runner. Ownership, stop and persistence are composed separately. Keep policy and database transactions in the host.
+- [ ] Verify `feat/kodrik-live` integration on a separate integration branch before device tests. Live is absent here; do not infer working delegation from Classic tests. Check two processes with isolated config and credentials before testing actual Mac/server disconnects.
