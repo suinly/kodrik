@@ -208,7 +208,7 @@ impl AgentRunner {
             !self.conversation_busy(conversation).await,
             AdmissionRejected("Conversation is busy")
         );
-        let guard = self.lock_conversation(conversation).await?;
+        let guard = self.conversations.active(conversation).await?;
         let store = self
             .sqlite_store()
             .context("Editing messages requires SQLite")?;

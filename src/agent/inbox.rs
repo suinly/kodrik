@@ -989,9 +989,9 @@ impl AgentRunner {
         let _guard = loop {
             // /new changes this channel's selection, not the old session's history.
             let lock = if message.text.trim() == "/new" {
-                self.lock_conversation_channel(conversation).await
+                self.conversations.channel(conversation).await
             } else {
-                self.lock_conversation(conversation).await
+                self.conversations.active(conversation).await
             };
             match lock {
                 Ok(guard) => break guard,

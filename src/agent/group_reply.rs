@@ -9,7 +9,7 @@ impl AgentRunner {
         message: &IncomingMessage,
         cancel: &mut Option<oneshot::Receiver<()>>,
     ) -> anyhow::Result<bool> {
-        let _guard = self.lock_conversation(id).await?;
+        let _guard = self.conversations.active(id).await?;
         crate::agent::run_state::CURRENT_EXECUTION.scope(_guard.ownership.clone(), async {
         let mut session = self.load_session(id.clone()).await?;
         if self.group_decider.is_some() && self.sessions.load(session.id()).await?.is_none() {
@@ -65,7 +65,7 @@ impl AgentRunner {
         id: &SessionId,
         messages: Vec<IncomingMessage>,
     ) -> anyhow::Result<()> {
-        let _guard = self.lock_conversation(id).await?;
+        let _guard = self.conversations.active(id).await?;
         crate::agent::run_state::CURRENT_EXECUTION
             .scope(_guard.ownership.clone(), async {
                 let mut session = self.load_session(id.clone()).await?;

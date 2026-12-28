@@ -1,3 +1,8 @@
+mod conversations;
+mod scheduled;
+#[cfg(test)]
+mod lock_tests;
+
 use super::run_state::{Checkpoint, RunPhase};
 use std::{collections::HashMap, sync::Arc};
 
@@ -20,11 +25,6 @@ use crate::{
     gateway::IncomingMessage,
 };
 
-pub(super) struct ConversationGuard {
-    _local: tokio::sync::OwnedMutexGuard<()>,
-    pub(super) ownership: Option<Arc<super::session::ExecutionOwnership>>,
-}
-
 pub struct AgentRunner {
     pub(super) agent: Arc<Agent>,
     pub(super) sessions: Arc<dyn RunnerStore>,
@@ -35,7 +35,7 @@ pub struct AgentRunner {
     pub(super) shutdown: tokio::sync::watch::Sender<bool>,
     environments: std::sync::OnceLock<Arc<crate::remote::service::EnvironmentService>>,
     pub(super) wakeup_delivery: tokio::sync::Mutex<()>,
-    conversations: agent_runtime::ConversationLocks<SessionId>,
+    pub(super) conversations: conversations::Conversations,
 }
 
 impl AgentRunner {
@@ -154,12 +154,12 @@ impl AgentRunner {
     pub fn new(agent: Arc<Agent>, sessions: Arc<dyn RunnerStore>) -> Self {
         Self {
             agent,
+            conversations: conversations::Conversations::new(sessions.clone()),
             sessions,
             learning: None,
             associations: None,
             restart_limit: 5,
             group_decider: None,
-            conversations: Default::default(),
             wakeup_delivery: Default::default(),
             shutdown: tokio::sync::watch::channel(false).0,
             environments: Default::default(),
@@ -194,45 +194,6 @@ impl AgentRunner {
         self
     }
 
-    pub(super) async fn lock_local_conversation(
-        &self,
-        id: &SessionId,
-    ) -> tokio::sync::OwnedMutexGuard<()> {
-        self.conversations.lock(id).await
-    }
-
-    pub(super) async fn lock_conversation_channel(
-        &self,
-        id: &SessionId,
-    ) -> anyhow::Result<ConversationGuard> {
-        let local = self.lock_local_conversation(id).await;
-        let ownership = if let Some(store) = self.sessions.runtime_store() {
-            Some(store.execution_lock("conversation", id.as_str()).await?)
-        } else {
-            None
-        };
-        Ok(ConversationGuard {
-            _local: local,
-            ownership,
-        })
-    }
-
-    pub(super) async fn lock_conversation(
-        &self,
-        id: &SessionId,
-    ) -> anyhow::Result<ConversationGuard> {
-        let mut guard = self.lock_conversation_channel(id).await?;
-        if let Some(store) = self.sessions.runtime_store() {
-            let active = store.active_id(id).await?;
-            let session = store.execution_lock("session", active.as_str()).await?;
-            guard.ownership = Some(super::session::ExecutionOwnership::join(vec![
-                guard.ownership.take().unwrap(),
-                session,
-            ]));
-        }
-        Ok(guard)
-    }
-
     pub(crate) async fn conversation_busy(&self, id: &SessionId) -> bool {
         self.conversations.busy(id).await
     }
@@ -241,122 +202,6 @@ impl AgentRunner {
         if let Some(learning) = &self.learning {
             learning.finish().await;
         }
-    }
-
-    pub(crate) async fn deliver_proactive(
-        &self,
-        interface: &dyn crate::Interface,
-        chat: &str,
-        content: &str,
-        activity: &std::sync::atomic::AtomicU64,
-        expected: u64,
-    ) -> anyhow::Result<bool> {
-        let id = SessionId::new(format!("{}:{chat}", interface.id()));
-        let _guard = self.lock_conversation(&id).await?;
-        crate::agent::run_state::CURRENT_EXECUTION
-            .scope(_guard.ownership.clone(), async {
-                if activity.load(std::sync::atomic::Ordering::SeqCst) != expected {
-                    return Ok(false);
-                }
-                let mut session = self.load_session(id).await?;
-                let audit_context = crate::audit::Context::new(session.id().as_str(), "proactive");
-                crate::audit::scope(
-                    audit_context,
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(15),
-                        interface.send(chat, content),
-                    ),
-                )
-                .await??;
-                self.record_sent_message(&mut session, content).await?;
-                Ok(true)
-            })
-            .await
-    }
-
-    pub(super) async fn record_sent_message(
-        &self,
-        session: &mut Session,
-        content: &str,
-    ) -> anyhow::Result<()> {
-        session.push(crate::agent::message::Message::Assistant(
-            AssistantMessage {
-                content: content.into(),
-            },
-        ));
-        self.sessions.save(session).await
-    }
-
-    pub(crate) async fn deliver_reminder(
-        &self,
-        interface: &dyn crate::Interface,
-        store: &super::reminders::ReminderStore,
-        reminder: &super::reminders::Reminder,
-    ) -> anyhow::Result<()> {
-        use chrono::Utc;
-        let chat = &reminder.recipient.chat;
-        let id = SessionId::new(format!("{}:{chat}", interface.id()));
-        let _guard = self.lock_conversation(&id).await?;
-        crate::agent::run_state::CURRENT_EXECUTION
-            .scope(_guard.ownership.clone(), async {
-                let mut session = self.load_session(id).await?;
-                if interface.id().0 != reminder.recipient.interface
-                    || !interface.allows_recipient(chat)
-                {
-                    return Ok(());
-                }
-                let claimed = {
-                    let store = store.clone();
-                    let id = reminder.id.clone();
-                    crate::agent::run_state::spawn_owned_blocking(move || {
-                        store.claim(&id, Utc::now())
-                    })
-                    .await??
-                };
-                let Some(claimed) = claimed else {
-                    return Ok(());
-                };
-                anyhow::ensure!(
-                    claimed.recipient == reminder.recipient,
-                    "Reminder recipient changed during delivery"
-                );
-                let delay = (Utc::now() - claimed.due_at).num_seconds();
-                let mut content = format!("⏰ {}", claimed.text);
-                if delay > 5 {
-                    content.push_str(&format!("\n\n⏱ +{delay}s"));
-                }
-                let audit_context = crate::audit::Context::new(session.id().as_str(), "reminder")
-                    .with_source_id(&claimed.id);
-                let outcome = crate::audit::scope(
-                    audit_context,
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(15),
-                        interface.send(chat, &content),
-                    ),
-                )
-                .await;
-                let result = match outcome {
-                    Ok(result) => result,
-                    Err(_) => Err(anyhow::anyhow!("Delivery timed out; outcome unknown")),
-                };
-                let (status, error, retry_at) = delivery_outcome(&result);
-                let store = store.clone();
-                let id = claimed.id;
-                // Persist delivery outcome before history: a history error must never resend.
-                crate::agent::run_state::spawn_owned_blocking(move || {
-                    store.finish(&id, status, error, retry_at)
-                })
-                .await??;
-                if result.is_ok() {
-                    if let Err(error) = self.record_sent_message(&mut session, &content).await {
-                        log::warn!("Reminder delivered but history could not be saved: {error:#}");
-                    }
-                } else {
-                    log::warn!("Reminder delivery recorded as {status:?}");
-                }
-                Ok(())
-            })
-            .await
     }
 
     pub async fn run_once(&self, prompt: impl Into<String>) -> anyhow::Result<String> {
@@ -567,17 +412,9 @@ impl AgentRunner {
     ) -> anyhow::Result<AssistantMessage> {
         let bound = submission.as_ref().and_then(|r| r.session_id.as_deref());
         let mut guard = if let Some(bound) = bound {
-            // A bound turn needs the chat and its exact session, not the unrelated active session.
-            let mut guard = self.lock_conversation_channel(&session_id).await?;
-            let store = self.sessions.runtime_store().unwrap();
-            let session = store.execution_lock("session", bound).await?;
-            guard.ownership = Some(super::session::ExecutionOwnership::join(vec![
-                guard.ownership.take().unwrap(),
-                session,
-            ]));
-            guard
+            self.conversations.bound(&session_id, bound).await?
         } else {
-            self.lock_conversation(&session_id).await?
+            self.conversations.active(&session_id).await?
         };
         if let Some(parent) = super::run_state::execution_ownership() {
             let mut owners: Vec<_> = guard.ownership.iter().cloned().collect();
@@ -898,7 +735,7 @@ impl AgentRunner {
         conversation: &SessionId,
         id: &SessionId,
     ) -> anyhow::Result<Session> {
-        let _guard = self.lock_conversation(conversation).await?;
+        let _guard = self.conversations.active(conversation).await?;
         let mut ownership: Vec<_> = crate::agent::run_state::execution_ownership()
             .into_iter()
             .chain(_guard.ownership.iter().cloned())
@@ -924,7 +761,7 @@ impl AgentRunner {
         &self,
         conversation: &SessionId,
     ) -> anyhow::Result<Session> {
-        let _guard = self.lock_conversation(conversation).await?;
+        let _guard = self.conversations.active(conversation).await?;
         crate::agent::run_state::CURRENT_EXECUTION
             .scope(
                 _guard.ownership.clone(),
@@ -934,48 +771,12 @@ impl AgentRunner {
     }
 
     pub(crate) async fn new_session(&self, conversation: &SessionId) -> anyhow::Result<Session> {
-        let _guard = self.lock_conversation(conversation).await?;
+        let _guard = self.conversations.active(conversation).await?;
         crate::agent::run_state::CURRENT_EXECUTION
             .scope(_guard.ownership.clone(), async {
                 self.sessions.new_session(conversation).await
             })
             .await
-    }
-}
-
-fn delivery_outcome(
-    result: &anyhow::Result<crate::MessageId>,
-) -> (
-    super::reminders::Status,
-    Option<String>,
-    Option<chrono::DateTime<chrono::Utc>>,
-) {
-    use super::reminders::Status;
-    use chrono::{Duration, Utc};
-    match result {
-        Ok(_) => (Status::Sent, None, None),
-        Err(error) => {
-            let (status, retry) =
-                if let Some(rejection) = error.downcast_ref::<crate::interfaces::SendRejection>() {
-                    match rejection.retry_after {
-                        Some(seconds) => {
-                            let retry = i64::try_from(seconds.max(60))
-                                .ok()
-                                .and_then(Duration::try_seconds)
-                                .and_then(|delay| Utc::now().checked_add_signed(delay));
-                            if retry.is_some() {
-                                (Status::Pending, retry)
-                            } else {
-                                (Status::Failed, None)
-                            }
-                        }
-                        None => (Status::Failed, None),
-                    }
-                } else {
-                    (Status::Uncertain, None)
-                };
-            (status, Some(format!("{error:#}")), retry)
-        }
     }
 }
 
@@ -1323,7 +1124,7 @@ mod tests {
             let id = created["reminder"]["id"].as_str().unwrap();
             let reminder = store.due(now).unwrap().pop().unwrap();
             let guard = runner
-                .lock_conversation(&SessionId::new("telegram:test:42"))
+                .conversations.active(&SessionId::new("telegram:test:42"))
                 .await;
             let interface = Arc::new(ReminderRaceInterface(Default::default()));
             let (delivery_runner, delivery_store, delivery_interface) =
@@ -1381,7 +1182,7 @@ mod tests {
             let id = created["wakeup"]["id"].as_str().unwrap();
             let wakeup = store.due(now).unwrap().pop().unwrap();
             let guard = runner
-                .lock_conversation(&SessionId::new("telegram:test:42"))
+                .conversations.active(&SessionId::new("telegram:test:42"))
                 .await;
             let interface = Arc::new(ReminderRaceInterface(Default::default()));
             let (waiting_runner, waiting_store, waiting_interface) =

@@ -70,7 +70,7 @@ impl AgentRunner {
         now: DateTime<Utc>,
     ) -> anyhow::Result<()> {
         let conversation = task.recipient.conversation();
-        let _guard = self.lock_conversation_channel(&conversation).await?;
+        let _guard = self.conversations.channel(&conversation).await?;
         crate::agent::run_state::CURRENT_EXECUTION
             .scope(_guard.ownership.clone(), async {
                 if !task.recipient.is_local()
@@ -365,26 +365,19 @@ impl AgentRunner {
         };
         let waited = std::time::Instant::now();
         let conversation = task.recipient.conversation();
-        let guard = self.lock_conversation_channel(&conversation).await?;
         let source = SessionId::new(
             task.source_session
                 .as_deref()
                 .context("Missing wakeup source session")?,
         );
-        let ownership = if let Some(sql) = self.sessions.runtime_store() {
-            let session_lock = sql.execution_lock("session", source.as_str()).await?;
+        let guard = self.conversations.bound(&conversation, source.as_str()).await?;
+        if let Some(sql) = self.sessions.runtime_store() {
             if sql.session_busy(source.as_str()).await? {
                 return Ok(());
             }
-            Some(crate::agent::session::ExecutionOwnership::join(vec![
-                guard.ownership.clone().unwrap(),
-                session_lock,
-            ]))
-        } else {
-            None
-        };
+        }
         crate::agent::run_state::CURRENT_EXECUTION
-            .scope(ownership, async {
+            .scope(guard.ownership.clone(), async {
                 let now = now + chrono::Duration::from_std(waited.elapsed())?;
                 if config.quiet_at(now)?
                     || interface.id().0 != task.recipient.interface
@@ -425,7 +418,7 @@ impl AgentRunner {
                     Ok(result) => result,
                     Err(_) => Err(anyhow::anyhow!("Delivery timed out; outcome unknown")),
                 };
-                let (status, error, retry) = super::delivery_outcome(&result);
+                let (status, error, retry) = super::scheduled::delivery_outcome(&result);
                 let status = match status {
                     Status::Sent => Status::Completed,
                     Status::Pending => Status::Ready,

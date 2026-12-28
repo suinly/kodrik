@@ -241,7 +241,7 @@ impl AgentRunner {
                 continue;
             }
             let _local = self
-                .lock_local_conversation(&SessionId::new(&record.conversation_id))
+                .conversations.local(&SessionId::new(&record.conversation_id))
                 .await;
             let mut cp = Checkpoint::resume(store, record, ownership);
             if cp.record.cancel_requested {
