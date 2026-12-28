@@ -106,15 +106,36 @@ impl ToolExecution {
     }
 }
 
-pub(crate) struct Checkpoint {
-    pub(super) store: SqliteSessionStore,
+#[cfg(test)]
+mod store_tests;
+
+pub(crate) trait CheckpointStore: Clone + Send + Sync {
+    async fn guard_compaction_storage(&self, run: &str) -> anyhow::Result<()>;
+    /// Commit history, run and tool atomically at the expected revision. Keep
+    /// ownership until the write finishes even if the caller drops the future.
+    async fn commit_owned_step(
+        &self,
+        expected_revision: i64,
+        session: &Session,
+        run: &RunRecord,
+        tool: Option<&ToolExecution>,
+        ownership: Option<std::sync::Arc<super::session::ExecutionOwnership>>,
+    ) -> anyhow::Result<()>;
+    async fn load_run(&self, id: &str) -> anyhow::Result<Option<(RunRecord, Session)>>;
+    async fn audit_run(&self, run: &RunRecord, category: &'static str) -> anyhow::Result<()>;
+}
+
+pub(crate) type Checkpoint = StoredCheckpoint<SqliteSessionStore>;
+
+pub(crate) struct StoredCheckpoint<S> {
+    pub(super) store: S,
     pub(super) ownership: Option<std::sync::Arc<super::session::ExecutionOwnership>>,
     pub record: RunRecord,
     // Set before awaiting: cancellation cannot turn an unconfirmed commit into a blind overwrite.
     pub storage_uncertain: bool,
 }
-impl Checkpoint {
-    pub fn new(store: &SqliteSessionStore, conversation: &SessionId, session: &Session) -> Self {
+impl<S: CheckpointStore> StoredCheckpoint<S> {
+    pub fn new(store: &S, conversation: &SessionId, session: &Session) -> Self {
         Self {
             store: store.clone(),
             ownership: None,
@@ -162,7 +183,7 @@ impl Checkpoint {
         }
     }
     pub(super) fn resume(
-        store: &SqliteSessionStore,
+        store: &S,
         record: RunRecord,
         ownership: std::sync::Arc<super::session::ExecutionOwnership>,
     ) -> Self {

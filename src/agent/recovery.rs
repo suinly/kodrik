@@ -1,10 +1,23 @@
 use super::{
     AgentRunner, AssistantMessage,
     message::Message,
-    run_state::{Checkpoint, RunPhase},
-    session::{Session, SessionId, SqliteSessionStore},
+    run_state::{Checkpoint, CheckpointStore, RunPhase, RunRecord, StoredCheckpoint},
+    session::{ExecutionOwnership, Session, SessionId},
 };
 use anyhow::Context;
+use std::sync::Arc;
+
+pub(crate) trait RecoveryStore: Sync {
+    async fn lock_scan(&self) -> anyhow::Result<Arc<ExecutionOwnership>>;
+    async fn unfinished_runs(&self) -> anyhow::Result<Vec<RunRecord>>;
+    async fn has_pending_remote(&self, run: &RunRecord) -> anyhow::Result<bool>;
+    async fn claim_execution(
+        &self,
+        conversation: &str,
+        session: &str,
+    ) -> anyhow::Result<Arc<ExecutionOwnership>>;
+    async fn cancellation_requested(&self, id: &str) -> anyhow::Result<bool>;
+}
 
 pub(crate) enum RecoveryTarget {
     Conversation(SessionId),
@@ -36,6 +49,43 @@ impl std::fmt::Display for Suspended {
     }
 }
 impl std::error::Error for Suspended {}
+
+// Release the scan lock before waiting on any local conversation. Individual
+// claims stay alive until their runs finish or are handed back to recovery.
+async fn claim_runs(
+    store: &impl RecoveryStore,
+    target: &RecoveryTarget,
+    isolated: bool,
+    report: &mut RecoveryReport,
+) -> anyhow::Result<Vec<(String, Arc<ExecutionOwnership>)>> {
+    let mut claimed = vec![];
+    for run in store.unfinished_runs().await? {
+        if !target.matches(&run.conversation_id) {
+            continue;
+        }
+        if !run.cancel_requested && matches!(run.phase, RunPhase::AwaitingAnswer { .. }) {
+            continue;
+        }
+        if !run.cancel_requested
+            && run.isolated != Some(isolated)
+            && !store.has_pending_remote(&run).await?
+        {
+            report.blocked.push((
+                run.id,
+                "Execution permissions changed or legacy run has no isolation provenance".into(),
+            ));
+            continue;
+        }
+        match store
+            .claim_execution(&run.conversation_id, &run.session_id)
+            .await
+        {
+            Ok(lock) => claimed.push((run.id, lock)),
+            Err(e) => report.blocked.push((run.id, e.to_string())),
+        }
+    }
+    Ok(claimed)
+}
 
 impl AgentRunner {
     pub(crate) fn shutdown_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
@@ -93,7 +143,7 @@ impl AgentRunner {
     }
     pub(super) async fn wait_cancel(
         &self,
-        store: &SqliteSessionStore,
+        store: &impl RecoveryStore,
         id: &str,
     ) -> anyhow::Result<()> {
         let mut shutdown = self.shutdown.subscribe();
@@ -109,12 +159,11 @@ impl AgentRunner {
     }
     pub(super) async fn finish_cancelled(
         &self,
-        store: &SqliteSessionStore,
-        cp: &mut Checkpoint,
+        cp: &mut StoredCheckpoint<impl CheckpointStore>,
         session: &mut Session,
         incoming: Option<&mut tokio::sync::mpsc::UnboundedReceiver<super::UserMessage>>,
     ) -> anyhow::Result<()> {
-        if let Some((record, saved)) = store.load_run(&cp.record.id).await? {
+        if let Some((record, saved)) = cp.store.load_run(&cp.record.id).await? {
             if record.phase.terminal() {
                 return Ok(());
             }
@@ -195,40 +244,14 @@ impl AgentRunner {
             }
         }
 
-        let scan = match store.execution_lock("recovery", "scan").await {
+        let scan = match store.lock_scan().await {
             Ok(lock) => lock,
             Err(e) => {
                 report.blocked.push(("scan".into(), e.to_string()));
                 return Ok(report);
             }
         };
-        let mut claimed = vec![];
-        for run in store.unfinished_runs().await? {
-            if !target.matches(&run.conversation_id) {
-                continue;
-            }
-            if !run.cancel_requested && matches!(run.phase, RunPhase::AwaitingAnswer { .. }) {
-                continue;
-            }
-            if !run.cancel_requested
-                && run.isolated != Some(self.agent.isolated())
-                && store.pending_remote_target(&run).await?.is_none()
-            {
-                report.blocked.push((
-                    run.id,
-                    "Execution permissions changed or legacy run has no isolation provenance"
-                        .into(),
-                ));
-                continue;
-            }
-            match store
-                .claim_execution(&run.conversation_id, &run.session_id)
-                .await
-            {
-                Ok(lock) => claimed.push((run.id, lock)),
-                Err(e) => report.blocked.push((run.id, e.to_string())),
-            }
-        }
+        let claimed = claim_runs(store, &target, self.agent.isolated(), &mut report).await?;
         drop(scan);
         for (id, ownership) in claimed {
             let Some((record, mut session)) = store.load_run(&id).await? else {
@@ -241,12 +264,12 @@ impl AgentRunner {
                 continue;
             }
             let _local = self
-                .conversations.local(&SessionId::new(&record.conversation_id))
+                .conversations
+                .local(&SessionId::new(&record.conversation_id))
                 .await;
             let mut cp = Checkpoint::resume(store, record, ownership);
             if cp.record.cancel_requested {
-                self.finish_cancelled(store, &mut cp, &mut session, None)
-                    .await?;
+                self.finish_cancelled(&mut cp, &mut session, None).await?;
                 report.cancelled.push(id);
                 continue;
             }
@@ -363,8 +386,7 @@ impl AgentRunner {
                 break;
             }
             if store.cancellation_requested(&id).await? {
-                self.finish_cancelled(store, &mut cp, &mut session, None)
-                    .await?;
+                self.finish_cancelled(&mut cp, &mut session, None).await?;
                 report.cancelled.push(id);
                 continue;
             }

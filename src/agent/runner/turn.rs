@@ -255,7 +255,7 @@ impl AgentRunner {
         if let Some(cp) = checkpoint.as_mut()
             && cp.store.cancellation_requested(&cp.record.id).await?
         {
-            self.finish_cancelled(&cp.store.clone(), cp, &mut session, incoming.as_deref_mut())
+            self.finish_cancelled(cp, &mut session, incoming.as_deref_mut())
                 .await?;
             return Err(anyhow::anyhow!("Stopped by user"));
         }

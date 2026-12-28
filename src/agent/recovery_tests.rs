@@ -1323,3 +1323,27 @@ async fn runs_show_pending_cancellation_before_worker_finishes() {
     let rows = store.run_diagnostics(Some(&id)).await.unwrap();
     assert_eq!(rows[0]["cancel_requested"], true);
 }
+
+#[tokio::test]
+async fn failed_scan_leaves_submissions_queued() -> anyhow::Result<()> {
+    use super::inbox::{BusyMode, SubmissionRequest};
+    use crate::gateway::{IncomingMessage, InterfaceId};
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir()?;
+    let (runner, _, models) = runner(dir.path().into(), None, true).await;
+    let id = SessionId::new("cli:main");
+    let message = IncomingMessage::new(InterfaceId("cli".into()), "main", "queued");
+    let queued = runner
+        .submit(SubmissionRequest::new(&id, message, BusyMode::FollowUp))
+        .await?;
+    // Fail only the scan lock, leaving conversation and session locks usable.
+    let locks = dir.path().join("execution-locks");
+    std::fs::create_dir_all(locks.join(format!("{:x}.lock", Sha256::digest(b"recovery:scan"))))?;
+    let report = runner.recover(RecoveryTarget::Conversation(id.clone())).await?;
+    assert_eq!(report.blocked[0].0, "scan");
+    assert_eq!(models.load(Ordering::SeqCst), 0);
+    let store = runner.sqlite_store().unwrap();
+    assert_eq!(store.next_submission(&id).await?.unwrap().id, queued.id);
+    Ok(())
+}

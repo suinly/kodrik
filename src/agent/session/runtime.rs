@@ -24,6 +24,51 @@ impl ExecutionOwnership {
         })
     }
 }
+impl crate::agent::run_state::CheckpointStore for SqliteSessionStore {
+    async fn guard_compaction_storage(&self, run: &str) -> anyhow::Result<()> {
+        self.guard_compaction_storage(run).await
+    }
+    async fn commit_owned_step(
+        &self,
+        expected_revision: i64,
+        session: &Session,
+        run: &RunRecord,
+        tool: Option<&ToolExecution>,
+        ownership: Option<Arc<ExecutionOwnership>>,
+    ) -> anyhow::Result<()> {
+        self.commit_owned_step(expected_revision, session, run, tool, ownership)
+            .await
+    }
+    async fn load_run(&self, id: &str) -> anyhow::Result<Option<(RunRecord, Session)>> {
+        self.load_run(id).await
+    }
+    async fn audit_run(&self, run: &RunRecord, category: &'static str) -> anyhow::Result<()> {
+        self.audit_run(run, category).await
+    }
+}
+
+impl crate::agent::recovery::RecoveryStore for SqliteSessionStore {
+    async fn lock_scan(&self) -> anyhow::Result<Arc<ExecutionOwnership>> {
+        self.execution_lock("recovery", "scan").await
+    }
+    async fn unfinished_runs(&self) -> anyhow::Result<Vec<RunRecord>> {
+        self.unfinished_runs().await
+    }
+    async fn has_pending_remote(&self, run: &RunRecord) -> anyhow::Result<bool> {
+        Ok(self.pending_remote_target(run).await?.is_some())
+    }
+    async fn claim_execution(
+        &self,
+        conversation: &str,
+        session: &str,
+    ) -> anyhow::Result<Arc<ExecutionOwnership>> {
+        self.claim_execution(conversation, session).await
+    }
+    async fn cancellation_requested(&self, id: &str) -> anyhow::Result<bool> {
+        self.cancellation_requested(id).await
+    }
+}
+
 impl SqliteSessionStore {
     pub(crate) async fn execution_lock(
         &self,
