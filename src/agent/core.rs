@@ -419,11 +419,7 @@ impl Agent {
             "Run requires an explicit answer"
         );
         if let RunPhase::ExecutingTool { call_id, replay } = cp.record.phase.clone() {
-            let execution = cp
-                .store
-                .tool_execution(&cp.record.id, &call_id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Missing interrupted tool intent"))?;
+            let execution = cp.interrupted_intent(&call_id).await?;
             anyhow::ensure!(
                 execution.result.is_none()
                     && execution.replay == replay
@@ -571,9 +567,7 @@ impl Agent {
         if result.is_ok()
             && let Some(cp) = checkpoint
         {
-            if let Ok(reply) = super::tools::telegram_reply::REPLY_CONTEXT.try_with(Clone::clone) {
-                reply.hold_final_delivery(&cp.store, &cp.record.id).await?;
-            }
+            cp.hold_final_delivery().await?;
             if cp.record.wakeup_history_start.is_some() {
                 cp.record.wakeup_answer = result.as_ref().ok().cloned();
             }
@@ -709,11 +703,7 @@ impl agent_core::Host for ClassicRun<'_> {
                     let _ = tx.try_send(AgentEvent::SessionChanged {
                         session_id: session.id().clone(),
                         previous_user_messages,
-                        title: if creating {
-                            None
-                        } else {
-                            Some(cp.store.session_title(session).await)
-                        },
+                        title: cp.handoff_title(session, creating).await,
                     });
                 }
             }
@@ -738,7 +728,7 @@ impl agent_core::Host for ClassicRun<'_> {
         if let Some(cp) = checkpoint.as_deref_mut()
             && cp.record.pending_calls.is_empty()
         {
-            for record in cp.store.steering(&cp.record).await? {
+            for record in cp.pending_inputs().await? {
                 let message = record.request.message;
                 cp.record.web_chat = message.is_web_chat();
                 let mut input = UserMessage {
@@ -791,7 +781,7 @@ impl agent_core::Host for ClassicRun<'_> {
         let charge_for = |kind| {
             checkpoint
                 .as_ref()
-                .map(|cp| Charge::new(&cp.store, session, Some(&cp.record.id), kind))
+                .map(|cp| cp.charge_for(session, kind))
         };
         let chat_charge = charge_for("chat");
         let audit_charge = charge_for("tool_audit");
@@ -812,11 +802,9 @@ impl agent_core::Host for ClassicRun<'_> {
             .ok()
             .flatten()
         {
-            if let Some(cp) = checkpoint.as_deref_mut()
-                && cp.store.is_draft(session.id().as_str()).await?
-            {
+            if let Some(cp) = checkpoint.as_deref_mut() {
                 // The first input must exist before its local tool provenance and approvals.
-                cp.save(session, RunPhase::NeedModel, None).await?;
+                cp.persist_draft(session).await?;
             }
             service.step_scope(session.id()).await?
         } else {
@@ -971,19 +959,10 @@ impl agent_core::Host for ClassicRun<'_> {
                     }
                     cp.record.next_retry_at = None;
                 }
-                anyhow::ensure!(
-                    cp.record
-                        .model_limit
-                        .is_none_or(|limit| cp.record.model_attempts < limit),
-                    "Wakeup request budget exhausted"
-                );
-                let evidence = cp.store.remote_reconciliation(session).await?;
-                session.record_remote_reconciliation(evidence);
-                cp.record.model_attempts += 1;
-                cp.save(session, RunPhase::NeedModel, None).await?;
+                cp.begin_model_attempt(session).await?;
             }
             let selected = match checkpoint.as_ref() {
-                Some(cp) => cp.store.session_model(session.id()).await?,
+                Some(cp) => cp.persisted_model(session).await?,
                 None => fixed_model.clone(),
             }
             .filter(|model| model != "auto");
@@ -1094,7 +1073,7 @@ impl agent_core::Host for ClassicRun<'_> {
                         steering = async {
                             if let Some(cp) = checkpoint.as_ref() {
                                 loop {
-                                    if cp.store.steering(&cp.record).await?.iter().any(|input| input.request.message.async_answer_generation.is_none()) {
+                                    if cp.has_interrupting_input().await? {
                                         return Ok::<_, anyhow::Error>(());
                                     }
                                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1118,8 +1097,7 @@ impl agent_core::Host for ClassicRun<'_> {
                 }
             });
             let generated = if let Some(cp) = checkpoint.as_ref() {
-                super::run_view::collect_generation(&cp.store, &cp.record, progress, rx, generation)
-                    .await
+                cp.collect_generation(progress, rx, generation).await
             } else {
                 generation.await
             };
@@ -1138,17 +1116,13 @@ impl agent_core::Host for ClassicRun<'_> {
             if generated.is_ok()
                 && !answer_started
                 && (if let Some(cp) = checkpoint.as_ref() {
-                    cp.store
-                        .steering(&cp.record)
-                        .await?
-                        .iter()
-                        .any(|input| input.request.message.async_answer_generation.is_none())
+                    cp.has_interrupting_input().await?
                 } else {
                     false
                 } || incoming.as_ref().is_some_and(|rx| !rx.is_empty()))
             {
                 if let Some(cp) = checkpoint.as_ref() {
-                    cp.store.clear_live(&cp.record.id).await?;
+                    cp.clear_live().await?;
                 }
                 return Ok(Turn::Restart);
             }
@@ -1475,19 +1449,13 @@ impl agent_core::Host for ClassicRun<'_> {
         let identity = checkpoint
             .as_ref()
             .map(|cp| (cp.record.id.clone(), call.call_id.clone()));
-        let delivery = checkpoint.as_ref().map(|cp| {
-            (
-                cp.store.clone(),
-                cp.record.id.clone(),
-                cp.record.conversation_id.clone(),
-            )
-        });
+        let delivery = checkpoint.as_ref().map(|cp| cp.delivery_context());
         let fixed_for_child = if matches!(call.name.as_str(), "spawn_agent" | "send_message") {
             if !allow_model_selection && agent.model_routing.is_some() {
                 Some(ModelTier::Fast.name().to_owned())
             } else {
                 match checkpoint.as_ref() {
-                    Some(cp) => cp.store.session_model(session.id()).await?,
+                    Some(cp) => cp.persisted_model(session).await?,
                     None => fixed_model.clone(),
                 }
             }
@@ -1529,9 +1497,7 @@ impl agent_core::Host for ClassicRun<'_> {
                         ) =>
                     {
                         let recipient = cp.record.question_recipient.as_deref().unwrap();
-                        if cp.store.async_questions(session, recipient).await?.len()
-                            >= super::session::MAX_ASYNC_QUESTIONS
-                        {
+                        if cp.questions_full(session, recipient).await? {
                             Err(anyhow::anyhow!("Too many pending questions"))
                         } else {
                             Ok(serde_json::json!({"status":"pending","question_id":uuid::Uuid::new_v4()}).into())
@@ -1547,7 +1513,7 @@ impl agent_core::Host for ClassicRun<'_> {
                     && allow_model_selection =>
             {
                 let current = match checkpoint.as_ref() {
-                    Some(cp) => cp.store.session_model(session.id()).await?,
+                    Some(cp) => cp.persisted_model(session).await?,
                     None => session.model_override().map(str::to_owned),
                 };
                 if current.as_deref().is_some_and(|model| model != "auto") {
@@ -1770,7 +1736,7 @@ impl agent_core::Host for ClassicRun<'_> {
         let checkpoint = &mut self.checkpoint;
         let pending_input = incoming.as_ref().is_some_and(|rx| !rx.is_empty())
             || if let Some(cp) = checkpoint.as_ref() {
-                !cp.store.steering(&cp.record).await?.is_empty()
+                !cp.pending_inputs().await?.is_empty()
             } else {
                 false
             };

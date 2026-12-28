@@ -656,6 +656,39 @@ async fn inbox_attachment_hash_ignores_download_path_but_not_contents() {
 }
 
 #[tokio::test]
+async fn inbox_async_answers_stay_pending_without_interrupting() -> anyhow::Result<()> {
+    use super::{
+        run_state::{Checkpoint, RunPhase},
+        session::Session,
+    };
+    let dir = tempfile::tempdir()?;
+    let store = SqliteSessionStore::open_async(dir.path().into()).await?;
+    let root = store.submit(request("chat", "root", "running")).await?;
+    let chat = SessionId::new("chat");
+    let session = Session::new(chat.clone());
+    let mut cp = Checkpoint::new(&store, &chat, &session);
+    cp.record.submission_ids.push(root.id);
+    cp.save(&session, RunPhase::NeedModel, None).await?;
+
+    let mut answer = request("chat", "answer", "yes");
+    answer.mode = BusyMode::Steer;
+    answer.message.async_answer_generation = Some(session.generation().into());
+    let answer = store.submit(answer).await?;
+    assert!(!cp.has_interrupting_input().await?);
+
+    let mut steer = request("chat", "steer", "correction");
+    steer.mode = BusyMode::Steer;
+    let steer = store.submit(steer).await?;
+    assert!(cp.has_interrupting_input().await?);
+
+    let pending: Vec<SubmissionRecord> = cp.pending_inputs().await?;
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].id, answer.id);
+    assert_eq!(pending[1].id, steer.id);
+    Ok(())
+}
+
+#[tokio::test]
 async fn inbox_late_steering_keeps_original_session_after_new() {
     use super::{
         message::{Message, UserMessage},

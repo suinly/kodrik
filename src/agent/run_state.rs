@@ -106,6 +106,7 @@ impl ToolExecution {
     }
 }
 
+mod services;
 #[cfg(test)]
 mod store_tests;
 
