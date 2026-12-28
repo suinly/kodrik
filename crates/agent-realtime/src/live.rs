@@ -39,7 +39,12 @@ impl Conversation {
             "session.delegation.created" if event["delegation"]["target"] == "client" => {
                 let id = event["delegation"]["id"].as_str()?;
                 let offset = event["offset_ms"].as_u64()?;
-                if id.is_empty() || id.len() > 256 || !self.seen.insert(id.into()) {
+                // Never evict an ID: replay must stay impossible until disconnect.
+                if self.seen.len() >= 4096
+                    || id.is_empty()
+                    || id.len() > 256
+                    || !self.seen.insert(id.into())
+                {
                     return None;
                 }
                 let previous = self.last_offset;

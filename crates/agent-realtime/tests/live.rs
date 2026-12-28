@@ -105,3 +105,18 @@ fn late_words_before_server_offset_still_steer_the_agent() {
     assert!(call.continuation(70).unwrap().contains(" notes"));
     assert!(call.continuation(70).is_none());
 }
+
+#[test]
+fn full_call_rejects_new_ids_without_reopening_old_ones() {
+    let mut call = Conversation::default();
+    for id in 0..4096 {
+        assert!(call.receive(&request(&id.to_string(), id)).is_some());
+    }
+    assert!(call.receive(&request("next", 4096)).is_none());
+    assert!(call.receive(&request("0", 4097)).is_none());
+    assert!(
+        Conversation::default()
+            .receive(&request("next", 0))
+            .is_some()
+    );
+}

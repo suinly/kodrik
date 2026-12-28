@@ -23,6 +23,12 @@ impl ToolRegistry {
         self.tools.contains_key(name)
     }
 
+    // Check the effective registry, not the lazily advertised schemas.
+    pub(crate) fn permits_call(&self, name: &str) -> bool {
+        // Unnormalized wrappers only produce a repair diagnostic in execute().
+        name == "mcp_call" || self.tools.get(name).is_some_and(|tool| tool.available())
+    }
+
     pub(crate) fn with_deferred_builtin_schemas(mut self) -> Self {
         // Keep execution/introspection unchanged; only model schema advertisement is lazy.
         self.deferred_builtins.extend(

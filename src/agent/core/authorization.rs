@@ -22,6 +22,9 @@ impl ToolContext {
             ..
         } = self;
         let permission = loop {
+            if !self.registry.permits_call(&call.name) {
+                return Ok(Permission::ToolUnavailable);
+            }
             let permission = if let Some(auditor) = &agent.command_auditor {
                 if let Some(cp) = checkpoint.as_deref_mut() {
                     charge::scope(
@@ -33,6 +36,7 @@ impl ToolContext {
                             call,
                             agent.isolated(),
                             tools,
+                            &self.registry,
                         ),
                     )
                     .await?

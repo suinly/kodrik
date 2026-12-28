@@ -597,12 +597,15 @@ impl ClassicRun<'_> {
         }
 
         let verdicts = if let Some(auditor) = &agent.command_auditor {
+            let eligible: Vec<_> = messages.iter().filter(|message| {
+                matches!(message, Message::ToolCall(call) if registry.permits_call(&call.name))
+            }).cloned().collect();
             charge::scope(
                 audit_charge.clone(),
                 crate::agent::command_audit::prepare(
                     auditor,
                     session,
-                    &messages,
+                    &eligible,
                     checkpoint.as_deref(),
                     agent.isolated(),
                     &tools,

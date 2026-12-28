@@ -114,6 +114,9 @@ impl ClassicRun<'_> {
             None
         };
         let result = match permission {
+            Permission::ToolUnavailable => {
+                Err(anyhow::anyhow!("Tool is unavailable in this conversation."))
+            }
             Permission::ReadOnlyBlocked => Err(anyhow::anyhow!(
                 "Tool call blocked by Read only mode: it was not verified as a safe read. Do not retry or work around this restriction. If a change is needed, ask the user to switch modes."
             )),

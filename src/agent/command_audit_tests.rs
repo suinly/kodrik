@@ -105,7 +105,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Auditor {
                 content: if self.malformed {
                     "bad response".into()
                 } else {
-                    r#"{"choices":[{"id":"first","choice":"safe"},{"id":"risk","choice":"destructive"},{"id":"last","choice":"safe"},{"id":"other-tool","choice":"safe"}]}"#.into()
+                    r#"{"choices":[{"id":"first","choice":"safe"},{"id":"risk","choice":"destructive"},{"id":"last","choice":"safe"}]}"#.into()
                 },
             })],
             None,
@@ -260,7 +260,7 @@ async fn malformed_batch_requires_separate_permission_for_every_command() {
                     .pending_command_approvals("audit-failure")
                     .await
                     .unwrap();
-                if pending.len() == 4 {
+                if pending.len() == 3 {
                     break pending;
                 }
                 tokio::task::yield_now().await;
@@ -445,14 +445,16 @@ async fn noninteractive_run_saves_pending_without_running_the_command() {
     let runs = store.unfinished_runs().await.unwrap();
     assert_eq!(runs.len(), 1);
     assert!(!runs[0].attempt_active);
-    assert_eq!(
-        store
-            .pending_command_approvals(&runs[0].session_id)
-            .await
-            .unwrap()
-            .len(),
-        4
-    );
+    let pending = store
+        .pending_command_approvals(&runs[0].session_id)
+        .await
+        .unwrap();
+    let mut ids: Vec<_> = pending
+        .iter()
+        .map(|request| request.call_id.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["first", "last", "risk"]);
     for marker in ["first", "risk", "last"] {
         assert!(!dir.path().join(marker).exists());
     }
@@ -1571,7 +1573,7 @@ async fn disabling_command_audit_releases_pending_but_preserves_denial() {
                 .pending_command_approvals("audit-toggle")
                 .await
                 .unwrap();
-            if pending.len() == 4 {
+            if pending.len() == 3 {
                 break pending;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1610,7 +1612,7 @@ async fn disabled_session_skips_auditor_and_reenabling_checks_unreviewed_calls()
         .set_default_command_audit_mode(CommandAuditMode::Review)
         .await
         .unwrap();
-    let (mut cp, session, call) = pending_run(&store).await;
+    let (mut cp, mut session, call) = pending_run(&store).await;
     let provider = Arc::new(Auditor {
         calls: AtomicUsize::new(0),
         malformed: true,
@@ -1628,9 +1630,17 @@ async fn disabled_session_skips_auditor_and_reenabling_checks_unreviewed_calls()
             .is_empty()
     );
     assert!(matches!(
-        wait_for_decision(&auditor, &mut cp, &session, &call, false, &[])
-            .await
-            .unwrap(),
+        wait_for_decision(
+            &auditor,
+            &mut cp,
+            &session,
+            &call,
+            false,
+            &[],
+            &ToolRegistry::default().register(Arc::new(ExecCommandTool))
+        )
+        .await
+        .unwrap(),
         Permission::Allowed
     ));
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
@@ -1638,8 +1648,33 @@ async fn disabled_session_skips_auditor_and_reenabling_checks_unreviewed_calls()
         .set_command_audit_enabled("audit-session", true)
         .await
         .unwrap();
+    let missing = ToolCall {
+        call_id: "missing".into(),
+        name: "unregistered".into(),
+        arguments: json!({}),
+    };
+    session.push(Message::ToolCall(missing.clone()));
+    cp.record.pending_calls.push(missing);
+    cp.save(
+        &session,
+        RunPhase::NeedTool {
+            call_id: call.call_id.clone(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
     let task = tokio::spawn(async move {
-        wait_for_decision(&auditor, &mut cp, &session, &call, false, &[]).await
+        wait_for_decision(
+            &auditor,
+            &mut cp,
+            &session,
+            &call,
+            false,
+            &[],
+            &ToolRegistry::default().register(Arc::new(ExecCommandTool)),
+        )
+        .await
     });
     let request = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -1657,6 +1692,14 @@ async fn disabled_session_skips_auditor_and_reenabling_checks_unreviewed_calls()
     })
     .await
     .unwrap();
+    assert_eq!(
+        store
+            .pending_command_approvals("audit-session")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(
         !task.is_finished(),
         "re-enabling must gate a previously unreviewed call"
@@ -1710,7 +1753,15 @@ async fn revoked_environment_approval_stops_waiting_even_in_trusted_mode() {
     }));
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        wait_for_decision(&auditor, &mut cp, &session, &call, false, &[]),
+        wait_for_decision(
+            &auditor,
+            &mut cp,
+            &session,
+            &call,
+            false,
+            &[],
+            &ToolRegistry::default().register(Arc::new(ExecCommandTool)),
+        ),
     )
     .await
     .unwrap()
@@ -1872,9 +1923,17 @@ async fn execution_intent_rechecks_permission_and_rolls_back_when_it_changed() {
             .await
             .unwrap();
         assert!(matches!(
-            wait_for_decision(&auditor, &mut cp, &session, &call, false, &[])
-                .await
-                .unwrap(),
+            wait_for_decision(
+                &auditor,
+                &mut cp,
+                &session,
+                &call,
+                false,
+                &[],
+                &ToolRegistry::default().register(Arc::new(ExecCommandTool))
+            )
+            .await
+            .unwrap(),
             Permission::Allowed
         ));
         store
@@ -2206,7 +2265,7 @@ async fn real_children_use_the_parents_approval_channel() {
                         .pending_command_approvals(parent.session.id().as_str())
                         .await
                         .unwrap();
-                    if pending.len() == 4 {
+                    if pending.len() == 3 {
                         break pending;
                     }
                     tokio::task::yield_now().await;

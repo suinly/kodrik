@@ -296,6 +296,11 @@ async fn live_delegates_once_without_granting_memory_access() -> anyhow::Result<
     assert!(body["tools"].is_null() || body["tools"] == json!([]));
     let next = rx.try_recv()?;
     assert!(next["input"].to_string().contains("function_call_output"));
+    assert!(
+        next["input"]
+            .to_string()
+            .contains("unavailable in this conversation")
+    );
     assert!(rx.try_recv().is_err());
     let task = json!({"type":"session.delegation.created","offset_ms":90,"delegation":{"id":"b","target":"client"}});
     for event in [
@@ -331,4 +336,81 @@ fn reject_video_before_negotiation() {
     assert!(!voice_offer(&format!(
         "{voice}m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
     )));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn live_cancel_and_disconnect_drop_active_generation() -> anyhow::Result<()> {
+    use crate::agent::{
+        AgentEvent, ContextBuilder, LlmContext,
+        llm::{Kodrik, LlmProvider},
+        message::Message as AgentMessage,
+        tools::{Tool, ToolRegistry},
+    };
+    use futures::{SinkExt, StreamExt};
+    use tokio::sync::{mpsc, oneshot};
+    use tokio_tungstenite::tungstenite::Message as Frame;
+
+    struct Waiting(mpsc::UnboundedSender<oneshot::Receiver<()>>);
+    #[async_trait::async_trait]
+    impl LlmProvider<Kodrik> for Waiting {
+        async fn generate(
+            &self,
+            _: &LlmContext<'_>,
+            _: &[&dyn Tool],
+            _: Option<&mpsc::Sender<AgentEvent>>,
+        ) -> anyhow::Result<(Vec<AgentMessage>, Option<u64>)> {
+            let (_guard, dropped) = oneshot::channel();
+            self.0.send(dropped).unwrap();
+            std::future::pending().await
+        }
+    }
+    let (started, mut requests) = mpsc::unbounded_channel();
+    let agent = Agent::new(
+        Arc::new(Waiting(started)),
+        ToolRegistry::default(),
+        ContextBuilder::new("test"),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = Router::new().route(
+        "/live",
+        get(move |ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(move |mut socket| async move {
+                handle_call(&mut socket, &agent).await.unwrap();
+            })
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/live")).await?;
+    let limit = Duration::from_secs(5);
+    for offset in [50, 100] {
+        for event in [
+            json!({"type":"session.input_transcript.delta","start_ms":offset-40,"end_ms":offset-10,"delta":"wait"}),
+            json!({"type":"session.delegation.created","offset_ms":offset,"delegation":{"id":offset.to_string(),"target":"client"}}),
+        ] {
+            client.send(Frame::Text(event.to_string().into())).await?;
+        }
+        let frame = timeout(limit, client.next()).await?.unwrap()?;
+        assert_eq!(
+            serde_json::from_str::<Value>(frame.to_text()?)?["type"],
+            "working"
+        );
+        let dropped = timeout(limit, requests.recv()).await?.unwrap();
+        if offset == 50 {
+            client
+                .send(Frame::Text(json!({"type":"cancel"}).to_string().into()))
+                .await?;
+            let frame = timeout(limit, client.next()).await?.unwrap()?;
+            assert_eq!(
+                serde_json::from_str::<Value>(frame.to_text()?)?["type"],
+                "idle"
+            );
+        } else {
+            client.close(None).await?;
+        }
+        assert!(timeout(limit, dropped).await?.is_err());
+    }
+    server.abort();
+    Ok(())
 }

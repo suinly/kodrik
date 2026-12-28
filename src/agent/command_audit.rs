@@ -217,6 +217,7 @@ pub(super) enum Permission {
     Allowed,
     Denied,
     ReadOnlyBlocked,
+    ToolUnavailable,
     Unavailable,
 }
 
@@ -227,12 +228,16 @@ pub(super) async fn wait_for_decision(
     call: &ToolCall,
     isolated: bool,
     tools: &[&dyn super::tools::Tool],
+    registry: &super::tools::ToolRegistry,
 ) -> anyhow::Result<Permission> {
     loop {
         if tools.iter().any(|tool| {
             tool.name() == call.name && tool.audit_target().is_some() && !tool.available()
         }) {
             return Ok(Permission::Unavailable);
+        }
+        if !registry.permits_call(&call.name) {
+            return Ok(Permission::ToolUnavailable);
         }
         ensure!(
             !cp.store.cancellation_requested(&cp.record.id).await?,
@@ -262,6 +267,7 @@ pub(super) async fn wait_for_decision(
                 .record
                 .pending_calls
                 .iter()
+                .filter(|pending| registry.permits_call(&pending.name))
                 .cloned()
                 .map(Message::ToolCall)
                 .collect();
