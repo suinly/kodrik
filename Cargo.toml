@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/agent-*"]
-default-members = [".", "crates/agent-*"]
+members = ["crates/agent-*", "examples/minimal-agent"]
+default-members = [".", "crates/agent-*", "examples/minimal-agent"]
 
 [package]
 name = "kodrik"

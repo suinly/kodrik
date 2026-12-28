@@ -35,8 +35,8 @@
 
 ## 3. Prove independence
 
-- [ ] Build a runnable minimal agent example using the runtime, a scripted provider, memory history and a registered tool. Do not copy the loop from `agent-core` or depend on `kodrik`. Assert the next model input contains the matching result and the final answer is 714 for 42 × 17.
-- [ ] Run the example offline, inspect `cargo tree` for absence of Kodrik/SQLite and exercise substitution of provider, tool and event sink in tests. Commit the example and command.
+- [x] Build a runnable minimal agent example using the runtime, a scripted provider, memory history and a registered tool. Do not copy the loop from `agent-core` or depend on `kodrik`. Assert the next model input contains the matching result and the final answer is 714 for 42 × 17.
+- [x] Run the example offline, inspect `cargo tree` for absence of Kodrik/SQLite and exercise substitution of provider, tool and event sink in tests. Commit the example and command.
 
 ## 4. Use the same API in Kodrik
 
@@ -48,3 +48,5 @@
 - [ ] Exercise two isolated local installations with identical session IDs, independent stores, tools and permissions. Stop one and verify the other can still answer. Preserve remote TUI as an explicit separate mode.
 - [ ] Verify Classic and Live share authorized capabilities without sharing their control loops. Test local delegation, interruption and denied access. Selective memory exchange must be opt-in, never transcript replication. Treat new network services, credential use and real-device rollout as separate deployment decisions.
 - [ ] Review the complete dependency graph and record actual coverage versus live-device checks. Do not close this stage on unit tests alone.
+
+Offline smoke test: `cargo run --locked --offline -p minimal-agent` prints `714`. Inspect `cargo tree --locked -p minimal-agent` for the application boundary.
