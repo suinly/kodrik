@@ -40,8 +40,9 @@
 
 ## 4. Use the same API in Kodrik
 
-- [ ] Route `ClassicRun` through the same public entry as the example, retaining host-specific effects and persistence. Check normal, wakeup, stop and recovery paths; no second loop or privileged engine internals.
-- [ ] Run architecture tests in CI, workspace suite and `cargo build --release --locked`. Verify persistent history reopens unchanged. Commit integration and evidence.
+- [x] Route `ClassicRun` through the same public entry as the example, retaining host-specific effects and persistence. Check normal, wakeup, stop and recovery paths; no second loop or privileged engine internals.
+- [ ] Confirm remote CI (Linux workflow includes architecture tests).
+- [x] Run local workspace suite and `cargo build --release --locked`. Verify persistent history reopens unchanged. Commit integration and evidence.
 
 ## 5. Installation and Live boundary
 

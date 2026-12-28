@@ -540,7 +540,7 @@ impl Agent {
             .as_ref()
             .and_then(|cp| cp.record.overflow_compaction_from);
 
-        agent_core::run(&mut ClassicRun {
+        let mut host = ClassicRun {
             agent: self,
             session,
             progress,
@@ -554,8 +554,9 @@ impl Agent {
             turn_model,
             overflow_retry_used,
             overflow_compaction_from,
-        })
-        .await
+        };
+        // Product progress and durable completion are handled outside loop lifecycle events.
+        agent_runtime::run(&mut host, |_| {}).await
     }
 }
 
