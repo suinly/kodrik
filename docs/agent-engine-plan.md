@@ -1,0 +1,50 @@
+# Reusable Agent Engine (B) Implementation Plan
+
+**Goal:** Kodrik and an independent Rust application run the same engine, without either application depending on the other.
+
+**Architecture:** Applications compose engine contracts with adapters. The engine owns mechanics; Kodrik supplies policy, identity, authorization, credentials, billing, memory, sandbox, UI, delivery and provider selection. Keep the Cargo workspace; neither a modular monolith (A) nor a public plugin SDK (C). No publishing, dynamic loading or external API stability commitment.
+
+**Tech Stack:** Rust, Cargo workspace, Tokio, existing Serde contracts. SQLite is an adapter, not an engine requirement.
+
+**Spec:** Independent installations and live interaction (19 Dec 2026). Baseline `4a14c4f`. This file tracks implementation and acceptance, not just intentions.
+
+## Global constraints
+
+- `agent-protocol`: calls, results and images. `agent-messages`: history. `agent-context`: context and token budgets. `agent-session`: session persistence contracts.
+- `agent-tools`: tool contracts. `agent-llm`: generation, streaming and usage. `agent-core`: ordered model/action/finish loop. `agent-runtime`: lifecycle, ownership, checkpoints, stop and recovery. No dependency back to Kodrik. Enforce edges in `tests/architecture.rs`.
+- No migration, change to public CLI/imports or weakening of isolation. Preserve normal, wakeup and resumed runs on one driver. No direct SQL, provider names or product event types in that driver.
+- Use existing tests as characterization before moves; add a failing test before new behavior. Run `cargo check --workspace --locked --all-targets` and `cargo test --workspace --locked -- --test-threads=4` before closing an integrated phase. Review staged diff and commit each verified unit. Record unfinished work here.
+
+## Review focus
+
+1. Steering arriving during streaming must not discard an answer already started.
+2. An unapproved or unavailable tool must not run, even on resume.
+3. An uncertain non-replayable call must never be dispatched automatically.
+4. Stop must not release worker ownership early or silently overwrite an unconfirmed commit.
+5. Disconnecting a second installation must not expose history or break local operation.
+
+## 1. Separate the Classic host
+
+- [ ] Keep `agent_core::Host` dispatch in `src/agent/core.rs`; move generation, model routing, authorization and execution into focused `src/agent/core/` modules. Preserve pending-call order, approval before effects, audit and checkpoint boundaries.
+- [ ] Run `cargo test -p kodrik --lib agent::core` and workspace gate. Review steering, overflow, audit failures, permission denial and model overrides. Commit the split.
+
+## 2. Portable runtime
+
+- [ ] In `crates/agent-runtime`, expose one public run entry for `agent_core::Host`, with replaceable lifecycle events, cancellation and ownership. Test success, stop and fatal error without a DB; allow only necessary graph edges.
+- [ ] Move generic checkpoint persistence contracts from `src/agent/run_state.rs` and recovery decisions behind host-supplied types. Keep SQLite transactions and lock acquisition in Kodrik. Verify uncertain commits, recovery limits, interrupted tools and lock retention with in-memory and SQLite fixtures. Commit after both pass.
+
+## 3. Prove independence
+
+- [ ] Build a runnable minimal agent example using the runtime, a scripted provider, memory history and a registered tool. Do not copy the loop from `agent-core` or depend on `kodrik`. Assert the next model input contains the matching result and the final answer is 714 for 42 × 17.
+- [ ] Run the example offline, inspect `cargo tree` for absence of Kodrik/SQLite and exercise substitution of provider, tool and event sink in tests. Commit the example and command.
+
+## 4. Use the same API in Kodrik
+
+- [ ] Route `ClassicRun` through the same public entry as the example, retaining host-specific effects and persistence. Check normal, wakeup, stop and recovery paths; no second loop or privileged engine internals.
+- [ ] Run architecture tests in CI, workspace suite and `cargo build --release --locked`. Verify persistent history reopens unchanged. Commit integration and evidence.
+
+## 5. Installation and Live boundary
+
+- [ ] Exercise two isolated local installations with identical session IDs, independent stores, tools and permissions. Stop one and verify the other can still answer. Preserve remote TUI as an explicit separate mode.
+- [ ] Verify Classic and Live share authorized capabilities without sharing their control loops. Test local delegation, interruption and denied access. Selective memory exchange must be opt-in, never transcript replication. Treat new network services, credential use and real-device rollout as separate deployment decisions.
+- [ ] Review the complete dependency graph and record actual coverage versus live-device checks. Do not close this stage on unit tests alone.
