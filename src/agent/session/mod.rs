@@ -16,7 +16,7 @@ mod store;
 mod titles;
 pub(crate) use branches::init_branches;
 pub(crate) use owner_migration::{checkpoint_owner_destination, stage_personal_sessions};
-pub(crate) use runtime::ExecutionOwnership;
+pub(crate) use agent_runtime::ExecutionOwnership;
 pub(crate) use sqlite::save as save_in_transaction;
 pub(crate) use sqlite::{DATABASE, ownership_lock, select as select_active};
 

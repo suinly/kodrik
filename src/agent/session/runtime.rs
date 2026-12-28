@@ -5,25 +5,12 @@ use crate::agent::{
 };
 use crate::gateway::{IncomingMessage, InterfaceId};
 use crate::platform::OpenOptions;
+use agent_runtime::ExecutionOwnership;
 use anyhow::{Context, ensure};
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
-use std::{fs::File, sync::Arc};
+use std::sync::Arc;
 
-pub(crate) struct ExecutionOwnership {
-    pub(super) _locks: Vec<File>,
-    _parents: Vec<Arc<ExecutionOwnership>>,
-    _store: Option<SqliteSessionStore>,
-}
-impl ExecutionOwnership {
-    pub(crate) fn join(parents: Vec<Arc<Self>>) -> Arc<Self> {
-        Arc::new(Self {
-            _locks: vec![],
-            _parents: parents,
-            _store: None,
-        })
-    }
-}
 impl crate::agent::run_state::CheckpointStore for SqliteSessionStore {
     async fn guard_compaction_storage(&self, run: &str) -> anyhow::Result<()> {
         self.guard_compaction_storage(run).await
@@ -111,11 +98,8 @@ impl SqliteSessionStore {
                 file.try_lock()
                     .context("Execution is owned by another Kodrik worker")?;
             }
-            Ok(Arc::new(ExecutionOwnership {
-                _locks: vec![file],
-                _parents: vec![],
-                _store: Some(store),
-            }))
+            // Drop the file lock before releasing the store that owns its directory.
+            Ok(ExecutionOwnership::hold((file, store)))
         })
         .await?
     }
@@ -124,13 +108,9 @@ impl SqliteSessionStore {
         conversation: &str,
         session: &str,
     ) -> anyhow::Result<Arc<ExecutionOwnership>> {
-        let mut conversation = self.execution_lock("conversation", conversation).await?;
-        let mut session = self.execution_lock("session", session).await?;
-        Arc::get_mut(&mut conversation)
-            .unwrap()
-            ._locks
-            .append(&mut Arc::get_mut(&mut session).unwrap()._locks);
-        Ok(conversation)
+        let conversation = self.execution_lock("conversation", conversation).await?;
+        let session = self.execution_lock("session", session).await?;
+        Ok(ExecutionOwnership::join(vec![conversation, session]))
     }
     pub(crate) async fn unfinished_runs(&self) -> anyhow::Result<Vec<RunRecord>> {
         self.with_connection(|db| {

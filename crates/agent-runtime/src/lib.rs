@@ -3,6 +3,25 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, hash::Hash, sync::Arc};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+/// Retains host-provided guards until the last worker releases its ownership.
+/// Acquiring the guards and deciding which resources to protect belong to the host.
+#[must_use]
+pub struct ExecutionOwnership {
+    _guard: Box<dyn Send + Sync>,
+}
+
+impl ExecutionOwnership {
+    pub fn hold(guard: impl Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            _guard: Box::new(guard),
+        })
+    }
+
+    pub fn join(parents: Vec<Arc<Self>>) -> Arc<Self> {
+        Self::hold(parents)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recovery {
     Wait,
