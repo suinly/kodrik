@@ -27,6 +27,7 @@ fn agent_crates_only_depend_on_their_lower_layers() {
             "minimal-agent" => &["agent-runtime", "agent-llm", "agent-tools", "agent-core"],
             "agent-protocol" | "agent-core" | "agent-llm" | "agent-realtime" => &[],
             "agent-runtime" => &["agent-core"],
+            "live-engine" => &["agent-realtime"],
             "agent-messages" | "agent-tools" => &["agent-protocol"],
             "agent-context" => &["agent-messages"],
             "agent-session" => &["agent-messages", "agent-protocol"],
