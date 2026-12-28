@@ -342,7 +342,7 @@ struct Model {
     calls: Arc<AtomicUsize>,
 }
 #[async_trait::async_trait]
-impl llm::LlmProvider for Model {
+impl llm::LlmProvider<llm::Kodrik> for Model {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -810,7 +810,7 @@ struct CompactionCheck {
     calls: Arc<AtomicUsize>,
 }
 #[async_trait::async_trait]
-impl llm::LlmProvider for CompactionCheck {
+impl llm::LlmProvider<llm::Kodrik> for CompactionCheck {
     async fn generate(
         &self,
         _: &LlmContext<'_>,

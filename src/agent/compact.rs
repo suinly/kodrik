@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 
 use super::{
     AgentEvent, AssistantMessage, ContextBuilder, LlmContext, UserMessage,
-    llm::LlmProvider,
+    llm::DynProvider,
     message::{Message, tool_boundaries, truncate_tool_outputs},
     session::Session,
     tools::Tool,
@@ -32,7 +32,7 @@ fn retry_delay(error: &anyhow::Error) -> Option<Duration> {
 
 #[derive(Clone)]
 pub(crate) struct Compactor {
-    pub(crate) llm: Arc<dyn LlmProvider>,
+    pub(crate) llm: Arc<DynProvider>,
     pub(crate) threshold: u64,
 }
 
@@ -103,6 +103,14 @@ impl Compactor {
     ) -> CompactionProgress {
         let messages = truncate_tool_outputs(Cow::Borrowed(snapshot.session.messages()));
         let budget = HistoryBudget::new(&messages, snapshot.threshold, message_tokens);
+        Self::progress_for_budget(snapshot, background, &budget)
+    }
+
+    fn progress_for_budget(
+        snapshot: &CompactionSnapshot,
+        background: bool,
+        budget: &HistoryBudget,
+    ) -> CompactionProgress {
         let start = snapshot
             .session
             .compaction()
@@ -192,14 +200,14 @@ impl Compactor {
         events: Option<mpsc::WeakSender<AgentEvent>>,
         background: bool,
     ) -> anyhow::Result<CompactionCandidate> {
-        let mut state = self.initial_progress(snapshot, background);
-        Self::report_progress(&state, job, &events).await?;
         let session = &snapshot.session;
+        let messages = truncate_tool_outputs(Cow::Borrowed(session.messages()));
+        let budget = HistoryBudget::new(&messages, snapshot.threshold, message_tokens);
+        let mut state = Self::progress_for_budget(snapshot, background, &budget);
+        Self::report_progress(&state, job, &events).await?;
         let (mut start, previous) = session.compaction().unwrap_or((0, ""));
         let previous_through = start;
         let mut blocks = session.compaction_blocks();
-        let messages = truncate_tool_outputs(Cow::Borrowed(session.messages()));
-        let budget = HistoryBudget::new(&messages, snapshot.threshold, message_tokens);
         let end = snapshot.through;
         let history_tokens = snapshot.history_tokens;
         let mut calls = 0;
@@ -433,7 +441,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for SummaryLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for SummaryLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -646,7 +654,7 @@ mod tests {
         calls: std::sync::atomic::AtomicUsize,
     }
     #[async_trait::async_trait]
-    impl LlmProvider for GatedSummary {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for GatedSummary {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -1306,7 +1314,7 @@ mod tests {
     async fn compact_cancellation_and_timeout_preserve_previous_state() {
         struct PendingLlm;
         #[async_trait::async_trait]
-        impl LlmProvider for PendingLlm {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for PendingLlm {
             async fn generate(
                 &self,
                 _: &LlmContext<'_>,

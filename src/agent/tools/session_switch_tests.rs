@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::{
     LlmContext,
+    llm::LlmProvider,
     message::ToolCall,
     session::{SessionStore, SqliteSessionStore},
     tools::{Tool, session_switch::SwitchSessionTool},
@@ -17,7 +18,7 @@ struct HandoffModel {
     calls: AtomicUsize,
 }
 #[async_trait::async_trait]
-impl LlmProvider for HandoffModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for HandoffModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,

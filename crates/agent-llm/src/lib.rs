@@ -1,8 +1,6 @@
 //! Generation contracts independent of the application and provider transport.
 
-#[doc(hidden)]
-pub use anyhow;
-pub use async_trait::async_trait;
+use async_trait::async_trait;
 
 /// Optional, bounded progress stream supplied by the caller.
 pub type Progress<Event> = tokio::sync::mpsc::Sender<Event>;
@@ -43,92 +41,91 @@ impl std::fmt::Display for ContextOverflow {
 }
 impl std::error::Error for ContextOverflow {}
 
-/// Define an object-safe provider trait specialized to the caller's types.
-///
-/// Pass the trait name, a borrowed `Context<'a>` type constructor with an
-/// `append_developer_note(String)` method, a `Sync` tool description trait,
-/// the output message type, and the streamed event type. Specializing here
-/// preserves borrowed trait objects and `Arc<dyn Provider>` model selection
-/// without requiring associated types on every implementation.
-#[macro_export]
-macro_rules! define_llm_provider {
-    ($provider:ident, $context:ident, $tool:ident, $message:ty, $event:ty $(,)?) => {
-        #[$crate::async_trait]
-        pub trait $provider: Send + Sync {
-            fn append_developer_note(&self, context: &mut $context<'_>, note: String) {
-                context.append_developer_note(note);
-            }
+/// Host types shared by all providers for one application.
+pub trait Spec {
+    type Context<'a>: Sync;
+    type Tool<'a>: ?Sized + Sync;
+    type Message;
+    type Event: Send;
 
-            async fn list_models(&self) -> $crate::anyhow::Result<Vec<String>> {
-                Ok(Vec::new())
-            }
+    fn append_developer_note(context: &mut Self::Context<'_>, note: String);
+}
 
-            /// Return an isolated provider; never change the shared default provider.
-            fn with_model(
-                &self,
-                _model: &str,
-            ) -> $crate::anyhow::Result<::std::sync::Arc<dyn $provider>> {
-                $crate::anyhow::bail!("Model selection is unsupported by this provider")
-            }
+/// Tie the tool object lifetime to its borrow, matching `&dyn Tool` in host impls.
+pub type ToolRef<'a, S> = &'a <S as Spec>::Tool<'a>;
 
-            fn identity(&self) -> String {
-                ::std::any::type_name::<Self>().into()
-            }
+/// Generation contract usable through `Arc<dyn Provider<S>>`.
+#[async_trait]
+pub trait Provider<S: Spec>: Send + Sync {
+    fn append_developer_note(&self, context: &mut S::Context<'_>, note: String) {
+        S::append_developer_note(context, note);
+    }
 
-            fn context_window_tokens(&self) -> Option<u32> {
-                None
-            }
-            /// One generation attempt. The caller owns retries. Providers that retry
-            /// inside `generate` must override this method to bypass that loop.
-            async fn generate_attempt(
-                &self,
-                context: &$context<'_>,
-                tools: &[&dyn $tool],
-                progress: Option<&$crate::Progress<$event>>,
-            ) -> $crate::anyhow::Result<(Vec<$message>, Option<u64>)> {
-                self.generate(context, tools, progress).await
-            }
+    async fn list_models(&self) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 
-            async fn generate_attempt_with_usage(
-                &self,
-                context: &$context<'_>,
-                tools: &[&dyn $tool],
-                progress: Option<&$crate::Progress<$event>>,
-            ) -> $crate::anyhow::Result<(Vec<$message>, $crate::GenerationUsage)> {
-                let (messages, input_tokens) =
-                    self.generate_attempt(context, tools, progress).await?;
-                Ok((
-                    messages,
-                    $crate::GenerationUsage {
-                        input_tokens,
-                        ..Default::default()
-                    },
-                ))
-            }
+    /// Return an isolated provider; never change the shared default provider.
+    fn with_model(&self, _model: &str) -> anyhow::Result<std::sync::Arc<dyn Provider<S>>> {
+        anyhow::bail!("Model selection is unsupported by this provider")
+    }
 
-            async fn generate_with_usage(
-                &self,
-                context: &$context<'_>,
-                tools: &[&dyn $tool],
-                progress: Option<&$crate::Progress<$event>>,
-            ) -> $crate::anyhow::Result<(Vec<$message>, $crate::GenerationUsage)> {
-                let (messages, input_tokens) = self.generate(context, tools, progress).await?;
-                Ok((
-                    messages,
-                    $crate::GenerationUsage {
-                        input_tokens,
-                        ..Default::default()
-                    },
-                ))
-            }
+    fn identity(&self) -> String {
+        std::any::type_name::<Self>().into()
+    }
 
-            /// Generate a response, optionally streaming events as they arrive.
-            async fn generate(
-                &self,
-                context: &$context<'_>,
-                tools: &[&dyn $tool],
-                progress: Option<&$crate::Progress<$event>>,
-            ) -> $crate::anyhow::Result<(Vec<$message>, Option<u64>)>;
-        }
-    };
+    fn context_window_tokens(&self) -> Option<u32> {
+        None
+    }
+
+    /// One generation attempt. The caller owns retries. Providers that retry
+    /// inside `generate` must override this method to bypass that loop.
+    async fn generate_attempt(
+        &self,
+        context: &S::Context<'_>,
+        tools: &[ToolRef<'_, S>],
+        progress: Option<&Progress<S::Event>>,
+    ) -> anyhow::Result<(Vec<S::Message>, Option<u64>)> {
+        self.generate(context, tools, progress).await
+    }
+
+    async fn generate_attempt_with_usage(
+        &self,
+        context: &S::Context<'_>,
+        tools: &[ToolRef<'_, S>],
+        progress: Option<&Progress<S::Event>>,
+    ) -> anyhow::Result<(Vec<S::Message>, GenerationUsage)> {
+        let (messages, input_tokens) = self.generate_attempt(context, tools, progress).await?;
+        Ok((
+            messages,
+            GenerationUsage {
+                input_tokens,
+                ..Default::default()
+            },
+        ))
+    }
+
+    async fn generate_with_usage(
+        &self,
+        context: &S::Context<'_>,
+        tools: &[ToolRef<'_, S>],
+        progress: Option<&Progress<S::Event>>,
+    ) -> anyhow::Result<(Vec<S::Message>, GenerationUsage)> {
+        let (messages, input_tokens) = self.generate(context, tools, progress).await?;
+        Ok((
+            messages,
+            GenerationUsage {
+                input_tokens,
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// Generate a response, optionally streaming events as they arrive.
+    async fn generate(
+        &self,
+        context: &S::Context<'_>,
+        tools: &[ToolRef<'_, S>],
+        progress: Option<&Progress<S::Event>>,
+    ) -> anyhow::Result<(Vec<S::Message>, Option<u64>)>;
 }

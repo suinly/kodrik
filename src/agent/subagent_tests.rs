@@ -14,7 +14,7 @@ struct GatedModel {
 }
 
 #[async_trait::async_trait]
-impl LlmProvider for GatedModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for GatedModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -706,7 +706,7 @@ struct ParentModel {
 }
 
 #[async_trait::async_trait]
-impl LlmProvider for ParentModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for ParentModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -807,7 +807,7 @@ struct SandboxModel {
 }
 
 #[async_trait::async_trait]
-impl LlmProvider for SandboxModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for SandboxModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -1128,7 +1128,7 @@ impl Tool for BlockingEffect {
 
 struct EffectModel;
 #[async_trait::async_trait]
-impl LlmProvider for EffectModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for EffectModel {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -1241,7 +1241,7 @@ struct FailThenAnswer {
     calls: std::sync::atomic::AtomicUsize,
 }
 #[async_trait::async_trait]
-impl LlmProvider for FailThenAnswer {
+impl LlmProvider<crate::agent::llm::Kodrik> for FailThenAnswer {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -1356,7 +1356,7 @@ async fn input_accepted_after_a_committed_failure_keeps_its_worker() {
 
 struct RetryingModel(std::sync::atomic::AtomicUsize);
 #[async_trait::async_trait]
-impl LlmProvider for RetryingModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for RetryingModel {
     async fn generate(
         &self,
         _: &LlmContext<'_>,

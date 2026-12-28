@@ -269,7 +269,7 @@ mod tests {
     use crate::{
         agent::{
             Agent, AssistantMessage, ContextBuilder, LlmContext,
-            llm::LlmProvider,
+            llm::{DynProvider, LlmProvider},
             message::Message,
             session::{Session, SessionStore, SqliteSessionStore},
             tools::{Tool, ToolRegistry},
@@ -282,7 +282,7 @@ mod tests {
 
     struct NoModel;
     #[async_trait::async_trait]
-    impl LlmProvider for NoModel {
+    impl LlmProvider<crate::agent::llm::Kodrik> for NoModel {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -400,7 +400,7 @@ mod tests {
 
     async fn setup_with_model(
         inputs: Vec<IncomingMessage>,
-        model: Arc<dyn LlmProvider>,
+        model: Arc<DynProvider>,
     ) -> (
         tempfile::TempDir,
         GatewayRunner,
@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for NamedReply {
+    impl LlmProvider<crate::agent::llm::Kodrik> for NamedReply {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

@@ -132,7 +132,7 @@ mod tests {
 
     struct Reply(Vec<Message>);
     #[async_trait::async_trait]
-    impl LlmProvider for Reply {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Reply {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

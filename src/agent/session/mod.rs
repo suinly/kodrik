@@ -26,7 +26,8 @@ pub(crate) use core::{CompactionBlock, FinishedWork, TokenUsage};
 #[cfg(test)]
 pub use json::JsonSessionStore;
 pub use sqlite::SqliteSessionStore;
-pub use store::SessionStore;
+pub use agent_session::SessionStore;
+pub use store::RunnerStore;
 
 #[cfg(test)]
 mod sqlite_tests;

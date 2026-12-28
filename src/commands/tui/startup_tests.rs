@@ -5,7 +5,7 @@ struct WaitingModel(std::path::PathBuf);
 struct EchoModel;
 
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for EchoModel {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for EchoModel {
     async fn generate(
         &self,
         context: &crate::agent::LlmContext<'_>,
@@ -38,7 +38,7 @@ impl crate::agent::llm::LlmProvider for EchoModel {
 }
 
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for WaitingModel {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for WaitingModel {
     async fn generate(
         &self,
         _: &crate::agent::LlmContext<'_>,
@@ -187,7 +187,7 @@ async fn terminal_recovery_fixture() {
             .await
             .unwrap();
     }
-    let model: Arc<dyn crate::agent::llm::LlmProvider> =
+    let model: Arc<crate::agent::llm::DynProvider> =
         if matches!(case.as_str(), "edit-message" | "herdr-title") {
             Arc::new(EchoModel)
         } else {

@@ -229,7 +229,7 @@ mod tests {
     struct Model(bool, Option<Arc<tokio::sync::Notify>>);
 
     #[async_trait::async_trait]
-    impl LlmProvider for Model {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

@@ -140,7 +140,7 @@ async fn inbox_bounds_and_reject_if_busy_do_not_accept_work() {
 
 struct InboxModel(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 #[async_trait::async_trait]
-impl super::llm::LlmProvider for InboxModel {
+impl super::llm::LlmProvider<super::llm::Kodrik> for InboxModel {
     async fn generate(
         &self,
         _: &super::LlmContext<'_>,
@@ -304,7 +304,7 @@ struct ControlledInboxModel {
     replies: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<bool>>,
 }
 #[async_trait::async_trait]
-impl super::llm::LlmProvider for ControlledInboxModel {
+impl super::llm::LlmProvider<super::llm::Kodrik> for ControlledInboxModel {
     async fn generate(
         &self,
         context: &super::LlmContext<'_>,

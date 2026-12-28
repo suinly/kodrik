@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::agent::{
     AssistantMessage, ContextBuilder, UserMessage,
-    llm::LlmProvider,
+    llm::DynProvider,
     message::{Message, ToolResult},
     session::{Session, SessionId},
     tools::{
@@ -21,7 +21,7 @@ use crate::agent::{
 
 #[derive(Clone)]
 pub struct Agent {
-    llm: Arc<dyn LlmProvider>,
+    llm: Arc<DynProvider>,
     model_routing: Option<ModelRouting>,
     smart_default: bool,
     tools: ToolRegistry,
@@ -37,9 +37,9 @@ pub struct Agent {
 
 #[derive(Clone, Default)]
 struct ModelRouting {
-    smart: Option<Arc<dyn LlmProvider>>,
-    deep: Option<Arc<dyn LlmProvider>>,
-    vision: Option<Arc<dyn LlmProvider>>,
+    smart: Option<Arc<DynProvider>>,
+    deep: Option<Arc<DynProvider>>,
+    vision: Option<Arc<DynProvider>>,
 }
 
 #[derive(Debug)]
@@ -211,11 +211,11 @@ impl Agent {
         self.subagents.as_ref()
     }
 
-    pub(super) fn llm(&self) -> &dyn LlmProvider {
+    pub(super) fn llm(&self) -> &DynProvider {
         self.llm.as_ref()
     }
 
-    pub fn new(llm: Arc<dyn LlmProvider>, tools: ToolRegistry, context: ContextBuilder) -> Self {
+    pub fn new(llm: Arc<DynProvider>, tools: ToolRegistry, context: ContextBuilder) -> Self {
         Self {
             llm,
             model_routing: None,
@@ -232,7 +232,7 @@ impl Agent {
         }
     }
 
-    pub(crate) fn with_model_routing(mut self, smart: Option<Arc<dyn LlmProvider>>) -> Self {
+    pub(crate) fn with_model_routing(mut self, smart: Option<Arc<DynProvider>>) -> Self {
         self.model_routing
             .get_or_insert_with(Default::default)
             .smart = smart;
@@ -241,8 +241,8 @@ impl Agent {
 
     pub(crate) fn with_additional_model_roles(
         mut self,
-        deep: Option<Arc<dyn LlmProvider>>,
-        vision: Option<Arc<dyn LlmProvider>>,
+        deep: Option<Arc<DynProvider>>,
+        vision: Option<Arc<DynProvider>>,
     ) -> Self {
         let routing = self.model_routing.get_or_insert_with(Default::default);
         routing.deep = deep;
@@ -285,12 +285,12 @@ impl Agent {
         }
     }
 
-    fn default_provider(&self) -> &Arc<dyn LlmProvider> {
+    fn default_provider(&self) -> &Arc<DynProvider> {
         self.provider_for_tier(self.default_tier())
             .unwrap_or(&self.llm)
     }
 
-    fn provider_for_tier(&self, tier: ModelTier) -> Option<&Arc<dyn LlmProvider>> {
+    fn provider_for_tier(&self, tier: ModelTier) -> Option<&Arc<DynProvider>> {
         let routing = self.model_routing.as_ref()?;
         match tier {
             ModelTier::Fast => Some(&self.llm),
@@ -300,7 +300,7 @@ impl Agent {
         }
     }
 
-    pub(super) fn provider_for(&self, model: Option<&str>) -> anyhow::Result<Arc<dyn LlmProvider>> {
+    pub(super) fn provider_for(&self, model: Option<&str>) -> anyhow::Result<Arc<DynProvider>> {
         match model {
             None | Some("auto") => Ok(self.default_provider().clone()),
             Some(model) => match ModelTier::from_name(model) {
@@ -323,7 +323,7 @@ impl Agent {
             .filter(|n| *n > 0)
     }
 
-    pub(crate) fn with_compaction(mut self, llm: Arc<dyn LlmProvider>, threshold: u64) -> Self {
+    pub(crate) fn with_compaction(mut self, llm: Arc<DynProvider>, threshold: u64) -> Self {
         self.compactor = Some(super::compact::Compactor { llm, threshold });
         self
     }
@@ -1801,7 +1801,7 @@ mod tests {
     async fn mixed_reply_feeds_failed_and_successful_calls_back_in_order() {
         struct Model;
         #[async_trait::async_trait]
-        impl LlmProvider for Model {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,
@@ -1868,7 +1868,7 @@ mod tests {
     async fn browser_tools_follow_current_input_not_conversation_history() {
         struct BrowserModel;
         #[async_trait::async_trait]
-        impl LlmProvider for BrowserModel {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for BrowserModel {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,
@@ -1990,7 +1990,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for AnswerSteeringModel {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for AnswerSteeringModel {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -2099,7 +2099,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for SteeringModel {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for SteeringModel {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -2312,7 +2312,7 @@ mod tests {
         always: bool,
     }
     #[async_trait::async_trait]
-    impl LlmProvider for OverflowModel {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for OverflowModel {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -2475,8 +2475,8 @@ mod tests {
     async fn model_routing_does_not_treat_unconfigured_roles_as_provider_ids() {
         struct Model;
         #[async_trait::async_trait]
-        impl LlmProvider for Model {
-            fn with_model(&self, _: &str) -> anyhow::Result<Arc<dyn LlmProvider>> {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
+            fn with_model(&self, _: &str) -> anyhow::Result<Arc<DynProvider>> {
                 Ok(Arc::new(Self))
             }
 
@@ -2507,7 +2507,7 @@ mod tests {
     async fn agent_escalation_applies_only_in_auto_and_resets_next_turn() {
         struct Model(&'static str);
         #[async_trait::async_trait]
-        impl LlmProvider for Model {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,
@@ -2618,8 +2618,8 @@ mod tests {
         }
 
         #[async_trait::async_trait]
-        impl LlmProvider for Model {
-            fn with_model(&self, model: &str) -> anyhow::Result<Arc<dyn LlmProvider>> {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
+            fn with_model(&self, model: &str) -> anyhow::Result<Arc<DynProvider>> {
                 Ok(Arc::new(Self {
                     name: model.into(),
                     started: self.started.clone(),
@@ -2854,7 +2854,7 @@ mod tests {
         use std::sync::Mutex;
         struct FlowLlm(Mutex<Vec<Vec<Message>>>);
         #[async_trait::async_trait]
-        impl LlmProvider for FlowLlm {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for FlowLlm {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,
@@ -2966,7 +2966,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for AuditLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for AuditLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -3177,7 +3177,7 @@ mod tests {
     struct PlanLlm;
 
     #[async_trait::async_trait]
-    impl LlmProvider for PlanLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for PlanLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -3325,7 +3325,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for LongTaskLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for LongTaskLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

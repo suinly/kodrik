@@ -1,6 +1,6 @@
 use crate::agent::{
     LlmContext,
-    llm::LlmProvider,
+    llm::DynProvider,
     message::{Message, UserMessage},
     session::Session,
 };
@@ -391,7 +391,7 @@ impl CompanionStore {
     }
     pub(crate) async fn review_prepared(
         &self,
-        llm: Arc<dyn LlmProvider>,
+        llm: Arc<DynProvider>,
         input: ReviewInput,
     ) -> anyhow::Result<usize> {
         let ReviewInput {
@@ -837,7 +837,7 @@ mod tests {
     impl CompanionStore {
         async fn review(
             &self,
-            llm: Arc<dyn LlmProvider>,
+            llm: Arc<DynProvider>,
             session: &Session,
             from_index: usize,
         ) -> anyhow::Result<usize> {
@@ -930,7 +930,7 @@ mod tests {
     async fn group_review_receives_participant_dictionary_after_session_is_dropped() {
         struct GroupReview;
         #[async_trait::async_trait]
-        impl LlmProvider for GroupReview {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for GroupReview {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,
@@ -1019,7 +1019,7 @@ mod tests {
 
     struct Fake(&'static str);
     #[async_trait::async_trait]
-    impl LlmProvider for Fake {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Fake {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -1368,7 +1368,7 @@ mod tests {
     async fn review_inspects_the_catalog_and_reads_matching_skills_before_updating() {
         struct Revise(bool);
         #[async_trait::async_trait]
-        impl LlmProvider for Revise {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Revise {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,

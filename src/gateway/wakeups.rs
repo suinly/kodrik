@@ -241,7 +241,7 @@ mod tests {
 
     struct IsolatedTaskModel(std::path::PathBuf);
     #[async_trait::async_trait]
-    impl LlmProvider for IsolatedTaskModel {
+    impl LlmProvider<crate::agent::llm::Kodrik> for IsolatedTaskModel {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -329,7 +329,7 @@ mod tests {
         );
     }
     #[async_trait::async_trait]
-    impl LlmProvider for TaskModel {
+    impl LlmProvider<crate::agent::llm::Kodrik> for TaskModel {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -447,7 +447,7 @@ mod tests {
     fn setup_with_sessions(
         root: &std::path::Path,
         result: &'static str,
-        sessions: Arc<dyn crate::agent::session::SessionStore>,
+        sessions: Arc<dyn crate::agent::session::RunnerStore>,
     ) -> (Wakeups, Arc<TaskModel>) {
         let model = Arc::new(TaskModel {
             root: root.to_owned(),
@@ -735,7 +735,7 @@ mod tests {
     struct ApprovalTaskModel(std::path::PathBuf);
 
     #[async_trait::async_trait]
-    impl LlmProvider for ApprovalTaskModel {
+    impl LlmProvider<crate::agent::llm::Kodrik> for ApprovalTaskModel {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -1093,7 +1093,7 @@ mod tests {
             auth: crate::web::auth::AuthStore,
         }
         #[async_trait::async_trait]
-        impl LlmProvider for RevokingModel {
+        impl LlmProvider<crate::agent::llm::Kodrik> for RevokingModel {
             async fn generate(
                 &self,
                 context: &LlmContext<'_>,
@@ -1312,11 +1312,11 @@ mod tests {
 
     #[tokio::test]
     async fn wakeups_complete_after_more_than_sixteen_model_requests() {
-        use crate::agent::session::{SessionStore, SqliteSessionStore};
+        use crate::agent::session::{RunnerStore, SqliteSessionStore};
         for durable in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let sessions_path = root.path().join("sessions");
-            let sessions: Arc<dyn SessionStore> = if durable {
+            let sessions: Arc<dyn RunnerStore> = if durable {
                 Arc::new(SqliteSessionStore::open_async(sessions_path).await.unwrap())
             } else {
                 Arc::new(JsonSessionStore::new(sessions_path))

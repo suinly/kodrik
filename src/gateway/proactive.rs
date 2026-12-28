@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for TestLlm {
+    impl LlmProvider<crate::agent::llm::Kodrik> for TestLlm {
         async fn generate(
             &self,
             _: &LlmContext<'_>,

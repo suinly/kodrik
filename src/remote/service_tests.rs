@@ -341,7 +341,7 @@ async fn owner_web_runner_shares_service_while_another_user_runner_has_no_author
     use crate::agent::{Agent, AgentRunner, ContextBuilder, tools::ToolRegistry};
     struct NoModel;
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for NoModel {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for NoModel {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,

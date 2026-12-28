@@ -196,7 +196,7 @@ async fn mcp_discovery_recovery_loads_the_saved_selection_before_resuming_the_mo
     };
     struct Model;
     #[async_trait::async_trait]
-    impl LlmProvider for Model {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

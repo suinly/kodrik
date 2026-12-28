@@ -718,7 +718,7 @@ pub(super) fn import_files(tx: &Connection, directory: &Path) -> anyhow::Result<
     Ok(())
 }
 
-impl super::store::RuntimeCapability for SqliteSessionStore {
+impl super::RunnerStore for SqliteSessionStore {
     fn runtime_store(&self) -> Option<&Self> {
         Some(self)
     }

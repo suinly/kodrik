@@ -733,7 +733,7 @@ mod tests {
         usage: Option<u64>,
     }
     #[async_trait::async_trait]
-    impl LlmProvider for Model {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -1038,7 +1038,7 @@ mod tests {
     async fn compact_retries_bad_shape_only_when_required() {
         struct BadShape(AtomicUsize);
         #[async_trait::async_trait]
-        impl LlmProvider for BadShape {
+        impl LlmProvider<crate::agent::llm::Kodrik> for BadShape {
             async fn generate(&self, _: &LlmContext<'_>, _: &[&dyn Tool], _: Option<&mpsc::Sender<AgentEvent>>) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
                 let count = self.0.fetch_add(1, Ordering::SeqCst);
                 let message = Message::Assistant(AssistantMessage { content: "summary".into() });
@@ -1425,7 +1425,7 @@ mod tests {
         let store = SqliteSessionStore::open(path.clone()).unwrap();
         struct Pending(std::path::PathBuf);
         #[async_trait::async_trait]
-        impl LlmProvider for Pending {
+        impl LlmProvider<crate::agent::llm::Kodrik> for Pending {
             fn identity(&self) -> String {
                 std::any::type_name::<Model>().into()
             }
@@ -1525,7 +1525,7 @@ mod tests {
             calls: AtomicUsize,
         }
         #[async_trait::async_trait]
-        impl LlmProvider for Foreground {
+        impl LlmProvider<crate::agent::llm::Kodrik> for Foreground {
             async fn generate(
                 &self,
                 _: &LlmContext<'_>,

@@ -1147,7 +1147,7 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
     };
     struct Waiting(tokio::sync::Notify);
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for Waiting {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Waiting {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,
@@ -2715,7 +2715,7 @@ mod tests {
         };
         struct Model(std::path::PathBuf);
         #[async_trait::async_trait]
-        impl crate::agent::llm::LlmProvider for Model {
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
             async fn generate(
                 &self,
                 ctx: &crate::agent::LlmContext<'_>,

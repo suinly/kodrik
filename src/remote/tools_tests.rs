@@ -620,7 +620,7 @@ struct InspectModel {
     contexts: tokio::sync::mpsc::UnboundedSender<(String, Vec<String>)>,
 }
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for InspectModel {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for InspectModel {
     async fn generate(
         &self,
         context: &crate::agent::LlmContext<'_>,

@@ -15,7 +15,7 @@ mod conversation_title;
 use crate::{
     agent::{
         Agent, AgentEvent, AssistantMessage, UserMessage,
-        session::{Session, SessionId, SessionStore},
+        session::{RunnerStore, Session, SessionId, SessionStore},
     },
     gateway::IncomingMessage,
 };
@@ -27,7 +27,7 @@ pub(super) struct ConversationGuard {
 
 pub struct AgentRunner {
     pub(super) agent: Arc<Agent>,
-    pub(super) sessions: Arc<dyn SessionStore>,
+    pub(super) sessions: Arc<dyn RunnerStore>,
     learning: Option<Arc<super::learning::LearningService>>,
     associations: Option<Arc<super::associative_turn::AssociativeTurns>>,
     group_decider: Option<super::system_one::SystemOne>,
@@ -139,7 +139,7 @@ impl AgentRunner {
         self.sessions.runtime_store().cloned()
     }
 
-    pub(crate) fn for_web(&self, sessions: Arc<dyn SessionStore>) -> Self {
+    pub(crate) fn for_web(&self, sessions: Arc<dyn RunnerStore>) -> Self {
         let mut runner = Self::new(self.agent.clone(), sessions);
         runner.restart_limit = self.restart_limit;
         runner.learning = self.learning.clone();
@@ -151,7 +151,7 @@ impl AgentRunner {
         runner
     }
 
-    pub fn new(agent: Arc<Agent>, sessions: Arc<dyn SessionStore>) -> Self {
+    pub fn new(agent: Arc<Agent>, sessions: Arc<dyn RunnerStore>) -> Self {
         Self {
             agent,
             sessions,
@@ -179,7 +179,7 @@ impl AgentRunner {
     pub(crate) fn with_associations(
         mut self,
         config: &crate::config::AssociativeMemoryConfig,
-        llm: Arc<dyn super::llm::LlmProvider>,
+        llm: Arc<super::llm::DynProvider>,
     ) -> anyhow::Result<Self> {
         let service = Arc::new(super::associative_turn::AssociativeTurns::new(config, llm)?);
         if let Some(store) = self.sqlite_store() {
@@ -984,7 +984,7 @@ mod tests {
     use super::*;
     use crate::agent::{
         ContextBuilder, Image, LlmContext,
-        llm::LlmProvider,
+        llm::{DynProvider, LlmProvider},
         message::{Message, ToolCall},
         session::JsonSessionStore,
         tools::{Tool, ToolRegistry, ViewImageTool},
@@ -1080,11 +1080,11 @@ mod tests {
     struct SelectableModel(String);
 
     #[async_trait::async_trait]
-    impl LlmProvider for SelectableModel {
+    impl LlmProvider<crate::agent::llm::Kodrik> for SelectableModel {
         fn identity(&self) -> String {
             self.0.clone()
         }
-        fn with_model(&self, model: &str) -> anyhow::Result<Arc<dyn LlmProvider>> {
+        fn with_model(&self, model: &str) -> anyhow::Result<Arc<DynProvider>> {
             Ok(Arc::new(Self(model.into())))
         }
         async fn list_models(&self) -> anyhow::Result<Vec<String>> {
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for ReplyLlm {
+    impl LlmProvider<crate::agent::llm::Kodrik> for ReplyLlm {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -1422,7 +1422,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for ReminderLlm {
+    impl LlmProvider<crate::agent::llm::Kodrik> for ReminderLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -1621,7 +1621,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for ControlledLlm {
+    impl LlmProvider<crate::agent::llm::Kodrik> for ControlledLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,
@@ -1874,7 +1874,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl LlmProvider for VisionLlm {
+    impl LlmProvider<crate::agent::llm::Kodrik> for VisionLlm {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

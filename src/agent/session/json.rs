@@ -31,7 +31,7 @@ impl JsonSessionStore {
     }
 }
 
-impl super::store::RuntimeCapability for JsonSessionStore {}
+impl super::RunnerStore for JsonSessionStore {}
 
 #[async_trait::async_trait]
 impl SessionStore<Session> for JsonSessionStore {

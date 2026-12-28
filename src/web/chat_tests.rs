@@ -582,7 +582,7 @@ async fn chat_form_actions_write_only_the_authenticated_users_dataset() {
 }
 
 #[async_trait::async_trait]
-impl LlmProvider for FakeLlm {
+impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
     fn context_window_tokens(&self) -> Option<u32> {
         Some(400_000)
     }

@@ -43,7 +43,7 @@ impl Tool for Effect {
 }
 struct Model(Arc<AtomicUsize>);
 #[async_trait::async_trait]
-impl llm::LlmProvider for Model {
+impl llm::LlmProvider<llm::Kodrik> for Model {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -312,7 +312,7 @@ struct CrashModel {
     result_gate: bool,
 }
 #[async_trait::async_trait]
-impl llm::LlmProvider for CrashModel {
+impl llm::LlmProvider<llm::Kodrik> for CrashModel {
     async fn generate(
         &self,
         ctx: &LlmContext<'_>,
@@ -382,7 +382,7 @@ async fn recovery_child_worker() {
     if mode == "crash-loop" {
         struct Crash(PathBuf);
         #[async_trait::async_trait]
-        impl llm::LlmProvider for Crash {
+        impl llm::LlmProvider<llm::Kodrik> for Crash {
             async fn generate(
                 &self,
                 _: &LlmContext<'_>,
@@ -535,7 +535,7 @@ async fn recovery_real_process_kill_preserves_intent_result_and_excludes_second_
 
 struct WaitingModel(tokio::sync::mpsc::UnboundedSender<()>);
 #[async_trait::async_trait]
-impl llm::LlmProvider for WaitingModel {
+impl llm::LlmProvider<llm::Kodrik> for WaitingModel {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -720,7 +720,7 @@ struct LockSandboxModel {
     lock: Arc<std::sync::Mutex<Option<std::fs::File>>>,
 }
 #[async_trait::async_trait]
-impl llm::LlmProvider for LockSandboxModel {
+impl llm::LlmProvider<llm::Kodrik> for LockSandboxModel {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -1024,7 +1024,7 @@ async fn webhook_and_wakeup_recovery_ignore_legacy_execution_limits() {
 
 struct RetryingModel(Arc<AtomicUsize>);
 #[async_trait::async_trait]
-impl llm::LlmProvider for RetryingModel {
+impl llm::LlmProvider<llm::Kodrik> for RetryingModel {
     async fn generate(
         &self,
         _: &LlmContext<'_>,

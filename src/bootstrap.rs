@@ -21,7 +21,7 @@ use crate::{
         Agent, AgentRunner, ContextBuilder,
         companion::CompanionStore,
         learning::LearningService,
-        llm::{LlmProvider, OpenAiLlm},
+        llm::{DynProvider, OpenAiLlm},
         session::SqliteSessionStore,
         system_one::SystemOne,
         tools::{
@@ -293,7 +293,7 @@ pub(crate) async fn build_app_with_access(
     };
     let fast_provider = profiles.fast;
     let fast_llm = Arc::new(make_llm(fast_provider));
-    let role_llm = |role| Arc::new(make_llm(role)) as Arc<dyn LlmProvider>;
+    let role_llm = |role| Arc::new(make_llm(role)) as Arc<DynProvider>;
     let smart_llm = profiles.smart.map(role_llm);
     let deep_llm = profiles.deep.map(role_llm);
     let vision_llm = profiles.vision.map(role_llm);

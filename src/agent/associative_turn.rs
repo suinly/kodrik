@@ -4,7 +4,7 @@ use super::{
     LlmContext, UserMessage,
     associative_memory::{AssociativeMemory, RecallHit},
     llm::{
-        LlmProvider,
+        DynProvider,
         charge::{self, Charge},
     },
     message::Message,
@@ -80,14 +80,14 @@ pub(super) fn note(session: &Session) -> Option<String> {
 pub(super) struct AssociativeTurns {
     pub(super) index: Arc<AssociativeMemory>,
     shadow: bool,
-    llm: Arc<dyn LlmProvider>,
+    llm: Arc<DynProvider>,
     slot: Arc<tokio::sync::Semaphore>,
 }
 
 impl AssociativeTurns {
     pub(super) fn new(
         config: &crate::config::AssociativeMemoryConfig,
-        llm: Arc<dyn LlmProvider>,
+        llm: Arc<DynProvider>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             index: Arc::new(AssociativeMemory::new(config)?),

@@ -1,4 +1,4 @@
-use super::{LlmContext, UserMessage, llm::LlmProvider, message::Message};
+use super::{LlmContext, UserMessage, llm::DynProvider, message::Message};
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 /// A bounded decision call, independent of the consumer's actions and fallback policy.
 pub(crate) struct SystemOne {
-    llm: Arc<dyn LlmProvider>,
+    llm: Arc<DynProvider>,
     timeout: Duration,
 }
 
@@ -20,7 +20,7 @@ pub(crate) struct BatchChoice {
 }
 
 impl SystemOne {
-    pub(crate) fn new(llm: Arc<dyn LlmProvider>) -> Self {
+    pub(crate) fn new(llm: Arc<DynProvider>) -> Self {
         Self {
             llm,
             timeout: Duration::from_secs(15),
@@ -155,7 +155,7 @@ mod tests {
     struct BatchReply(&'static str, std::sync::atomic::AtomicUsize);
 
     #[async_trait::async_trait]
-    impl LlmProvider for BatchReply {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for BatchReply {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -230,7 +230,7 @@ mod tests {
         delay: Duration,
     }
     #[async_trait::async_trait]
-    impl LlmProvider for Reply {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Reply {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

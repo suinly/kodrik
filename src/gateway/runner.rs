@@ -1936,7 +1936,7 @@ mod tests {
     struct RichReplyLlm;
 
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for RichReplyLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for RichReplyLlm {
         async fn generate(
             &self,
             context: &crate::agent::LlmContext<'_>,
@@ -2088,7 +2088,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for GroupDecision {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for GroupDecision {
         async fn generate(
             &self,
             context: &crate::agent::LlmContext<'_>,
@@ -2603,7 +2603,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for ScopeLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for ScopeLlm {
         async fn generate(
             &self,
             context: &crate::agent::LlmContext<'_>,
@@ -3667,7 +3667,7 @@ mod tests {
         started: Arc<tokio::sync::Notify>,
     }
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for PlanLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for PlanLlm {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,
@@ -3931,7 +3931,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for SteeringLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for SteeringLlm {
         async fn generate(
             &self,
             context: &crate::agent::LlmContext<'_>,
@@ -4070,8 +4070,10 @@ mod tests {
         pause: std::sync::atomic::AtomicBool,
     }
 
+    impl crate::agent::session::RunnerStore for PausedSaveStore {}
+
     #[async_trait::async_trait]
-    impl crate::agent::session::SessionStore for PausedSaveStore {
+    impl agent_session::SessionStore<crate::agent::session::Session> for PausedSaveStore {
         async fn active_id(&self, id: &SessionId) -> anyhow::Result<SessionId> {
             self.inner.active_id(id).await
         }
@@ -4366,7 +4368,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for StreamingLlm {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for StreamingLlm {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,

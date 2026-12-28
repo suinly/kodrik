@@ -13,7 +13,7 @@ use std::sync::{
 };
 struct Model;
 #[async_trait::async_trait]
-impl llm::LlmProvider for Model {
+impl llm::LlmProvider<llm::Kodrik> for Model {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -236,7 +236,7 @@ async fn delivery_retry_after_is_persisted_before_returning() {
 
 struct RichModel;
 #[async_trait::async_trait]
-impl llm::LlmProvider for RichModel {
+impl llm::LlmProvider<llm::Kodrik> for RichModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -384,7 +384,7 @@ async fn stopped_conversation_cancels_pending_delivery_retry() {
 
 struct CountingRichModel(Arc<AtomicUsize>);
 #[async_trait::async_trait]
-impl llm::LlmProvider for CountingRichModel {
+impl llm::LlmProvider<llm::Kodrik> for CountingRichModel {
     async fn generate(
         &self,
         c: &LlmContext<'_>,

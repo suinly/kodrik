@@ -139,7 +139,7 @@ mod tests {
     struct Model;
 
     #[async_trait::async_trait]
-    impl LlmProvider for Model {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         async fn generate(
             &self,
             _: &LlmContext<'_>,

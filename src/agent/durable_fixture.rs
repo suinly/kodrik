@@ -73,7 +73,7 @@ struct Model {
     store: SqliteSessionStore,
 }
 #[async_trait::async_trait]
-impl LlmProvider for Model {
+impl LlmProvider<crate::agent::llm::Kodrik> for Model {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -789,7 +789,7 @@ async fn durable_process_ready_compaction_preserves_new_suffix() {
 async fn durable_checkpoint_benchmark() {
     struct Pending(tokio::sync::Notify);
     #[async_trait::async_trait]
-    impl LlmProvider for Pending {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Pending {
         async fn generate(
             &self,
             _: &LlmContext<'_>,

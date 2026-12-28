@@ -13,6 +13,6 @@ pub(super) fn compaction_delay(error: &anyhow::Error) -> Option<std::time::Durat
 
 pub use discovery::ToolDiscovery;
 pub use openai::OpenAiLlm;
-pub use provider::{GenerationUsage, LlmProvider};
+pub use provider::{DynProvider, GenerationUsage, Kodrik, LlmProvider};
 
 pub use provider::{ContextOverflow, GenerationRetry};

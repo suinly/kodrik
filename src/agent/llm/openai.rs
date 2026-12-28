@@ -1,6 +1,6 @@
 use crate::agent::{
     AgentEvent, AssistantMessage, Image, LlmContext,
-    llm::provider::LlmProvider,
+    llm::{DynProvider, LlmProvider},
     message::{Message, ToolCall},
     tools::Tool,
 };
@@ -827,7 +827,7 @@ impl OpenAiLlm {
 }
 
 #[async_trait::async_trait]
-impl LlmProvider for OpenAiLlm {
+impl LlmProvider<crate::agent::llm::Kodrik> for OpenAiLlm {
     fn append_developer_note(&self, context: &mut LlmContext<'_>, note: String) {
         // Request-local notes would move past each new tool result and invalidate the WS prefix.
         if self.protocol == OpenAiProtocol::Websocket {
@@ -864,7 +864,7 @@ impl LlmProvider for OpenAiLlm {
             .collect())
     }
 
-    fn with_model(&self, model: &str) -> anyhow::Result<std::sync::Arc<dyn LlmProvider>> {
+    fn with_model(&self, model: &str) -> anyhow::Result<std::sync::Arc<DynProvider>> {
         anyhow::ensure!(
             !model.trim().is_empty() && !model.chars().any(char::is_control),
             "Invalid model ID"

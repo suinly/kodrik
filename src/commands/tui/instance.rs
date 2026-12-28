@@ -33,7 +33,7 @@ mod tests {
     struct Model;
 
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for Model {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,

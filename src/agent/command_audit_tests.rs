@@ -42,7 +42,7 @@ struct ModelBatch {
     workdir: String,
 }
 #[async_trait::async_trait]
-impl LlmProvider for ModelBatch {
+impl LlmProvider<crate::agent::llm::Kodrik> for ModelBatch {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -91,7 +91,7 @@ struct Auditor {
     malformed: bool,
 }
 #[async_trait::async_trait]
-impl LlmProvider for Auditor {
+impl LlmProvider<crate::agent::llm::Kodrik> for Auditor {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -291,7 +291,7 @@ async fn malformed_batch_requires_separate_permission_for_every_command() {
 
 struct Unavailable(bool);
 #[async_trait::async_trait]
-impl LlmProvider for Unavailable {
+impl LlmProvider<crate::agent::llm::Kodrik> for Unavailable {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -484,7 +484,7 @@ async fn pending_run(store: &SqliteSessionStore) -> (Checkpoint, Session, ToolCa
 async fn fast_description_is_persisted_without_granting_permission() {
     struct Describer(String);
     #[async_trait::async_trait]
-    impl LlmProvider for Describer {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Describer {
         async fn generate(
             &self,
             _: &LlmContext<'_>,
@@ -605,7 +605,7 @@ async fn trusted_default_executes_without_auditor_or_approvals() {
 pub(crate) struct SingleToolCall(pub(crate) ToolCall);
 
 #[async_trait::async_trait]
-impl LlmProvider for SingleToolCall {
+impl LlmProvider<crate::agent::llm::Kodrik> for SingleToolCall {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -651,7 +651,7 @@ impl Tool for McpDeleteFile {
 struct SafeToolReviewer;
 
 #[async_trait::async_trait]
-impl LlmProvider for SafeToolReviewer {
+impl LlmProvider<crate::agent::llm::Kodrik> for SafeToolReviewer {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -2287,7 +2287,7 @@ fn read_only_does_not_reuse_prior_permissions() {
 struct ReadOnlyAgentModel(String);
 
 #[async_trait::async_trait]
-impl LlmProvider for ReadOnlyAgentModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for ReadOnlyAgentModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -2329,7 +2329,7 @@ impl LlmProvider for ReadOnlyAgentModel {
 struct ReadOnlyAuditor(bool);
 
 #[async_trait::async_trait]
-impl LlmProvider for ReadOnlyAuditor {
+impl LlmProvider<crate::agent::llm::Kodrik> for ReadOnlyAuditor {
     async fn generate(
         &self,
         context: &LlmContext<'_>,

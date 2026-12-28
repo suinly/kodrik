@@ -655,7 +655,7 @@ async fn real_client_reconciles_old_result_on_fresh_lease_without_replaying_effe
 struct ProxyModel;
 struct SlowProxyModel;
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for SlowProxyModel {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for SlowProxyModel {
     async fn generate(
         &self,
         context: &crate::agent::LlmContext<'_>,
@@ -672,7 +672,7 @@ impl crate::agent::llm::LlmProvider for SlowProxyModel {
     }
 }
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for ProxyModel {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for ProxyModel {
     async fn generate(
         &self,
         context: &crate::agent::LlmContext<'_>,

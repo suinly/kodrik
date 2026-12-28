@@ -1,16 +1,16 @@
 use std::sync::{Arc, Mutex};
 
-use super::{companion::CompanionStore, llm::LlmProvider, message::Message, session::Session};
+use super::{companion::CompanionStore, llm::DynProvider, message::Message, session::Session};
 
 pub(crate) struct LearningService {
     store: CompanionStore,
-    llm: Arc<dyn LlmProvider>,
+    llm: Arc<DynProvider>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     journal: Option<crate::audit::Journal>,
 }
 
 impl LearningService {
-    pub(crate) fn new(store: CompanionStore, llm: Arc<dyn LlmProvider>) -> Self {
+    pub(crate) fn new(store: CompanionStore, llm: Arc<DynProvider>) -> Self {
         Self {
             store,
             llm,

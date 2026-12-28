@@ -950,7 +950,7 @@ mod tests {
     }
     struct Streaming;
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for Streaming {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Streaming {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,

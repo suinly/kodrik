@@ -10,7 +10,7 @@ use crate::{
 
 struct Echo;
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for Echo {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Echo {
     async fn list_models(&self) -> anyhow::Result<Vec<String>> {
         Ok(vec!["test-alpha".into(), "test-beta".into()])
     }
@@ -19,7 +19,7 @@ impl crate::agent::llm::LlmProvider for Echo {
         "test-provider:server-model".into()
     }
 
-    fn with_model(&self, model: &str) -> anyhow::Result<Arc<dyn crate::agent::llm::LlmProvider>> {
+    fn with_model(&self, model: &str) -> anyhow::Result<Arc<crate::agent::llm::DynProvider>> {
         Ok(Arc::new(SelectedEcho(model.into())))
     }
 
@@ -60,7 +60,7 @@ impl crate::agent::llm::LlmProvider for Echo {
 
 struct SelectedEcho(String);
 #[async_trait::async_trait]
-impl crate::agent::llm::LlmProvider for SelectedEcho {
+impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for SelectedEcho {
     fn identity(&self) -> String {
         self.0.clone()
     }

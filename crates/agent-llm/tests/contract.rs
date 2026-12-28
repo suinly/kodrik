@@ -1,4 +1,4 @@
-use agent_llm::{ContextOverflow, GenerationRetry, GenerationUsage};
+use agent_llm::{ContextOverflow, GenerationRetry, GenerationUsage, Provider, Spec};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
@@ -9,28 +9,50 @@ impl Prompt<'_> {
     }
 }
 
-pub trait Schema: Send + Sync {}
-agent_llm::define_llm_provider!(Provider, Prompt, Schema, String, String);
+pub trait Tool: Sync {
+    fn name(&self) -> &str;
+}
+
+struct BorrowedTool<'a>(&'a str);
+impl Tool for BorrowedTool<'_> {
+    fn name(&self) -> &str {
+        self.0
+    }
+}
+
+struct TestSpec;
+impl Spec for TestSpec {
+    type Context<'a> = Prompt<'a>;
+    type Tool<'a> = dyn Tool + 'a;
+    type Message = String;
+    type Event = String;
+
+    fn append_developer_note(context: &mut Self::Context<'_>, note: String) {
+        context.append_developer_note(note);
+    }
+}
 
 struct Echo;
 #[async_trait::async_trait]
-impl Provider for Echo {
+impl Provider<TestSpec> for Echo {
     async fn generate(
         &self,
         context: &Prompt<'_>,
-        _tools: &[&dyn Schema],
+        tools: &[&dyn Tool],
         progress: Option<&mpsc::Sender<String>>,
     ) -> anyhow::Result<(Vec<String>, Option<u64>)> {
         if let Some(tx) = progress {
             tx.send(context.0.into()).await?;
         }
-        Ok((vec![context.0.into()], Some(7)))
+        let mut messages = vec![context.0.into()];
+        messages.extend(tools.iter().map(|tool| tool.name().to_owned()));
+        Ok((messages, Some(7)))
     }
 }
 
 #[tokio::test]
 async fn legacy_provider_streams_and_preserves_unknown_counts() {
-    let provider: Arc<dyn Provider> = Arc::new(Echo);
+    let provider: Arc<dyn Provider<TestSpec>> = Arc::new(Echo);
     let input = String::from("hello");
     let mut prompt = Prompt(&input, vec![]);
     provider.append_developer_note(&mut prompt, "note".into());
@@ -59,13 +81,25 @@ async fn legacy_provider_streams_and_preserves_unknown_counts() {
     assert!(provider.with_model("other").is_err());
 }
 
+#[tokio::test]
+async fn dyn_provider_accepts_nonstatic_tools() {
+    let provider: Arc<dyn Provider<TestSpec>> = Arc::new(Echo);
+    let name = String::from("lookup");
+    let tool = BorrowedTool(&name);
+    let (messages, _) = provider
+        .generate_attempt_with_usage(&Prompt("hello", vec![]), &[&tool], None)
+        .await
+        .unwrap();
+    assert_eq!(messages, ["hello", "lookup"]);
+}
+
 struct Retry;
 #[async_trait::async_trait]
-impl Provider for Retry {
+impl Provider<TestSpec> for Retry {
     async fn generate_attempt(
         &self,
         _: &Prompt<'_>,
-        _: &[&dyn Schema],
+        _: &[&dyn Tool],
         _: Option<&mpsc::Sender<String>>,
     ) -> anyhow::Result<(Vec<String>, Option<u64>)> {
         Err(GenerationRetry {
@@ -78,7 +112,7 @@ impl Provider for Retry {
     async fn generate(
         &self,
         _: &Prompt<'_>,
-        _: &[&dyn Schema],
+        _: &[&dyn Tool],
         _: Option<&mpsc::Sender<String>>,
     ) -> anyhow::Result<(Vec<String>, Option<u64>)> {
         panic!("single attempts must not enter the provider retry loop")

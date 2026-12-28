@@ -1659,7 +1659,7 @@ mod tests {
         };
         struct PendingLlm;
         #[async_trait::async_trait]
-        impl LlmProvider for PendingLlm {
+        impl LlmProvider<crate::agent::llm::Kodrik> for PendingLlm {
             async fn generate(
                 &self,
                 _: &LlmContext<'_>,

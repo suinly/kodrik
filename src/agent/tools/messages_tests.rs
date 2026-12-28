@@ -241,7 +241,7 @@ async fn messages_webhook_telegram_followup_uses_the_notification_history() {
 
     struct Model;
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for Model {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

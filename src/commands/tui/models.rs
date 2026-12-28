@@ -254,7 +254,7 @@ mod draft_tests {
     use super::*;
     use crate::agent::{
         Agent, AgentRunner, AssistantMessage, ContextBuilder,
-        llm::LlmProvider,
+        llm::{DynProvider, LlmProvider},
         message::Message,
         session::{SessionId, SessionStore, SqliteSessionStore},
         tools::ToolRegistry,
@@ -263,7 +263,7 @@ mod draft_tests {
 
     struct Model(&'static str);
     #[async_trait::async_trait]
-    impl LlmProvider for Model {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         fn identity(&self) -> String {
             format!("test:{}", self.0)
         }
@@ -273,7 +273,7 @@ mod draft_tests {
         async fn list_models(&self) -> anyhow::Result<Vec<String>> {
             Ok(vec!["chosen".into()])
         }
-        fn with_model(&self, model: &str) -> anyhow::Result<Arc<dyn LlmProvider>> {
+        fn with_model(&self, model: &str) -> anyhow::Result<Arc<DynProvider>> {
             anyhow::ensure!(model == "chosen", "unexpected model");
             Ok(Arc::new(Model("chosen")))
         }

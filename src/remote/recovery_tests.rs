@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 struct Model(Arc<AtomicUsize>);
 #[async_trait::async_trait]
-impl LlmProvider for Model {
+impl LlmProvider<crate::agent::llm::Kodrik> for Model {
     async fn generate(
         &self,
         _: &LlmContext<'_>,
@@ -38,7 +38,7 @@ impl LlmProvider for Model {
 
 struct LocalModel(Arc<AtomicUsize>);
 #[async_trait::async_trait]
-impl LlmProvider for LocalModel {
+impl LlmProvider<crate::agent::llm::Kodrik> for LocalModel {
     async fn generate(
         &self,
         context: &LlmContext<'_>,
@@ -985,7 +985,7 @@ async fn late_evidence_reaches_next_context_without_rewriting_history() {
     );
     struct Reconciled;
     #[async_trait::async_trait]
-    impl LlmProvider for Reconciled {
+    impl LlmProvider<crate::agent::llm::Kodrik> for Reconciled {
         async fn generate(
             &self,
             context: &LlmContext<'_>,

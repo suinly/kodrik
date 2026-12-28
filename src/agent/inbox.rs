@@ -53,7 +53,7 @@ mod shared_session_tests {
 
     struct NoGeneration;
     #[async_trait::async_trait]
-    impl crate::agent::llm::LlmProvider for NoGeneration {
+    impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for NoGeneration {
         async fn generate(
             &self,
             _: &crate::agent::LlmContext<'_>,
