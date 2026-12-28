@@ -331,7 +331,9 @@ impl llm::LlmProvider<llm::Kodrik> for CrashModel {
         } else {
             if self.result_gate {
                 std::fs::write(self.dir.join("ready"), "result").unwrap();
-                std::future::pending::<()>().await;
+                while !self.dir.join("resume").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
@@ -1398,6 +1400,50 @@ async fn independent_stores_do_not_share_replay_permissions_or_history() -> anyh
                 .iter()
                 .any(|m| matches!(m,Message::User(user) if user.content=="right only")),
             expected
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn independent_process_finishes_after_peer_is_killed() -> anyhow::Result<()> {
+    struct Worker(std::process::Child);
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let left = tempfile::tempdir()?;
+    let right = tempfile::tempdir()?;
+    let mut a = Worker(child(left.path(), "intent"));
+    let mut b = Worker(child(right.path(), "result"));
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !left.path().join("ready").exists() || !right.path().join("ready").exists() {
+            assert!(a.0.try_wait()?.is_none() && b.0.try_wait()?.is_none());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        a.0.kill()?;
+        assert!(!a.0.wait()?.success());
+        assert!(b.0.try_wait()?.is_none());
+        std::fs::write(right.path().join("resume"), "")?;
+        while b.0.try_wait()?.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(b.0.wait()?.success());
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    for (dir, completed) in [(&left, false), (&right, true)] {
+        let store = SqliteSessionStore::open_async(dir.path().join("sessions")).await?;
+        let session = store.load(&SessionId::new("cli:main")).await?.unwrap();
+        assert_eq!(
+            matches!(session.messages().last(),Some(Message::Assistant(m)) if m.content=="done"),
+            completed
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("effects"))?,
+            "effect\n"
         );
     }
     Ok(())
