@@ -1,4 +1,4 @@
-//! The browser owns WebRTC. Its authenticated loopback socket owns one call's work.
+//! The native client owns WebRTC. Its authenticated loopback socket owns one call's work.
 use crate::{
     agent::{
         Agent, UserMessage,
@@ -6,7 +6,6 @@ use crate::{
     },
     config::Config,
 };
-use agent_realtime::live::{Conversation, commentary};
 use axum::{
     Router,
     extract::{
@@ -14,14 +13,16 @@ use axum::{
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
-    response::{Html, IntoResponse},
+    response::IntoResponse,
     routing::get,
 };
+use live_engine::{Call, commentary, session_offer, voice_offer};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, sleep_until, timeout};
 use uuid::Uuid;
 
+mod desktop;
 mod grants;
 use grants::Grants;
 
@@ -29,52 +30,72 @@ struct App {
     owner: Option<u64>,
     origin: String,
     token: String,
-    key: String,
+    live: Live,
     client: reqwest::Client,
     agent: Agent,
 }
 
-fn session_offer(sdp: &str) -> Value {
-    json!({
-        "session": {
-            "model":"gpt-live-1.2",
-            "instructions": "You are Kodrik. Speak concisely in the user's language. Delegate requests involving complex reasoning to the local Kodrik agent. Use only currently shared video for visual questions. Delegate profile questions and Mac output mute requests. Never assume permissions. Mac output changes need a local click. Ask when uncertain. Never report success before the agent confirms it.",
-            "delegation":{"type":"client"}
-        },
-        "transport":{"type":"webrtc","sdp":sdp}
-    })
+struct Live {
+    key: String,
+    endpoint: reqwest::Url,
+    model: String,
+    rate: Option<f64>,
 }
-
-fn voice_offer(sdp: &str, mut video: bool) -> bool {
-    let mut lines = sdp.lines();
-    if lines.next() != Some("v=0") {
-        return false;
+impl Live {
+    fn resolve(config: &Config) -> anyhow::Result<Self> {
+        use crate::config::{ModelRates, ProviderConfig, openai_base};
+        let profiles = config.model_profiles()?;
+        let profile = config.model.get("live");
+        let provider = profile
+            .filter(|p| !p.provider.is_empty())
+            .and_then(|p| config.provider.get(&p.provider))
+            .unwrap_or(profiles.smart.unwrap_or(profiles.fast).provider);
+        let ProviderConfig::OpenAi {
+            api_key, api_base, ..
+        } = provider;
+        anyhow::ensure!(
+            !api_key.trim().is_empty(),
+            "Configure api_key for the Live provider in config.toml"
+        );
+        let base = openai_base(api_base.clone());
+        let endpoint =
+            reqwest::Url::parse(&format!("{}/live/sessions", base.trim_end_matches('/')))?;
+        anyhow::ensure!(
+            endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none()
+                && (endpoint.scheme() == "https"
+                    || (endpoint.scheme() == "http"
+                        && matches!(
+                            endpoint.host_str(),
+                            Some("localhost" | "127.0.0.1" | "[::1]")
+                        ))),
+            "Live requires an HTTPS or loopback API base URL"
+        );
+        let rate = match profile.and_then(|p| p.rates) {
+            Some(ModelRates::Time { usd_per_minute }) => Some(usd_per_minute),
+            _ => None,
+        };
+        Ok(Self {
+            key: api_key.clone(),
+            endpoint,
+            model: profile
+                .map_or("gpt-live-1.2", |p| p.model.as_str())
+                .to_owned(),
+            rate,
+        })
     }
-    let mut audio = false;
-    for line in lines {
-        if line.contains('\r') || line.trim_start() != line {
-            return false;
-        }
-        if line.starts_with("m=audio ") {
-            audio = true;
-        } else if video && line.starts_with("m=video ") {
-            video = false;
-        } else if line.starts_with("m=") && !line.starts_with("m=application ") {
-            return false;
-        }
-    }
-    audio
 }
-
 async fn negotiate(app: &App, sdp: &str, video: bool) -> Result<String, StatusCode> {
     if !voice_offer(sdp, video) {
         return Err(StatusCode::BAD_REQUEST);
     }
     let response = app
         .client
-        .post("https://api.openai.com/v1/live/sessions")
-        .bearer_auth(&app.key)
-        .json(&session_offer(sdp))
+        .post(app.live.endpoint.clone())
+        .bearer_auth(&app.live.key)
+        .json(&session_offer(sdp, &app.live.model))
         .send()
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
@@ -123,21 +144,28 @@ async fn handle_call(
     agent: &Agent,
     owner: Option<u64>,
 ) -> anyhow::Result<()> {
+    let mut desk = desktop::Desktop::default();
+    type Operation = futures::future::BoxFuture<'static, anyhow::Result<(desktop::Desktop, Value)>>;
+    let mut operations = futures::stream::FuturesUnordered::<Operation>::new();
+    let mut ack = false;
+    let mut listing = false;
     let mut grants = Grants::default();
-    let mut conversation = Conversation::default();
-    let mut queue = VecDeque::new();
+    let mut call = Call::default();
     let mut work = futures::stream::FuturesUnordered::new();
     use futures::StreamExt;
     loop {
-        let ready = queue.front().map(|(at, _)| *at);
+        let ready = call.deadline();
         let expiry = grants
             .pending
             .as_ref()
-            .map(|(_, _, at)| *at + Duration::from_secs(30));
+            .map(|(_, _, at)| *at + Duration::from_secs(30))
+            .or_else(|| desk.expiry());
         tokio::select! {
+            biased;
             _ = sleep_until(expiry.unwrap_or_else(Instant::now)), if expiry.is_some() => {
+                desk.cancel();
                 grants.reset_work();
-                queue.clear();
+                call.cancel();
                 send(socket, json!({"type":"idle"})).await?;
             }
             incoming = socket.recv() => {
@@ -149,8 +177,26 @@ async fn handle_call(
                 };
                 let event: Value = serde_json::from_str(&text)?;
                 let kind = event["type"].as_str().unwrap_or_default();
-                if matches!(kind,"cancel"|"profile_preview"|"profile_select"|"mac_permission"|"mac_confirm") {
+                let interrupt=kind=="session.input_transcript.delta" && (desk.expiry().is_some() || (!listing && !operations.is_empty()));
+                if interrupt || matches!(kind,"window_list"|"window_select"|"window_stop"|"window_confirm"|"cancel"|"profile_preview"|"profile_select"|"mac_permission"|"mac_confirm") {
+                    if interrupt {call.receive(&event);}
+                    if !operations.is_empty(){send(socket,json!({"type":"window_reset"})).await?;}
+                    call.cancel(); work.clear(); operations.clear(); listing=false;
+                    if ack {send(socket,json!({"type":"idle","control":true})).await?;ack=false;}
+                    if kind!="window_confirm" {desk.cancel();}
+                    if kind!="mac_confirm" {grants.reset_work();}
                     match kind {
+                        "window_stop"=>desk=desktop::Desktop::default(),
+                        "window_list"|"window_confirm"=>{
+                            let state=std::mem::take(&mut desk);
+                            let index=serde_json::from_value(event["index"].clone()).unwrap_or(usize::MAX);
+                            let id=event["id"].as_str().unwrap_or_default().to_owned();
+                            ack=true;
+                            if kind=="window_list" {listing=true;operations.push(Box::pin(desktop::Desktop::list()));}
+                            else {operations.push(Box::pin(state.confirm(id,index)));}
+                            continue;
+                        }
+                        "window_select"=>send(socket,desk.select(serde_json::from_value(event["index"].clone())?)?).await?,
                         "profile_preview" => {
                             grants.select(&json!([]))?;
                             grants.entries = tokio::task::spawn_blocking(move ||profile(owner)).await?.unwrap_or_default();
@@ -168,35 +214,38 @@ async fn handle_call(
                         _=>{}
                     }
                     grants.reset_work();
-                    queue.clear();
-                    work.clear();
-                    send(socket, json!({"type":"idle","control":true})).await?;
-                } else if let Some(task) = conversation.receive(&event) {
-                    if queue.len() >= 4 {
-                        send(socket, commentary(&task.id, "The agent is busy. Please ask again later.")).await?;
-                        continue;
-                    }
-                    // Transcript deltas can trail the delegation. Keep receiving both speakers.
-                    queue.push_back((Instant::now() + Duration::from_millis(400), task));
-                    send(socket, json!({"type":"working"})).await?;
+                    send(socket, json!({"type":"idle","control":!interrupt})).await?;
+                } else if let Some(reply) = call.receive(&event) {
+                    send(socket,reply).await?;
                 }
             }
-            _ = sleep_until(ready.unwrap_or_else(Instant::now)), if ready.is_some() && work.is_empty() && grants.pending.is_none() => {
-                let (_, task) = queue.pop_front().unwrap();
-                let prompt = conversation.prompt(&task).map(|p|grants.prompt(p)).transpose()?;
-                work.push(async move {
-                    let result = match prompt {
-                        None => "Please ask the caller to repeat the request.".to_owned(),
-                        Some(prompt) => match timeout(Duration::from_secs(90), Box::pin(delegate(agent, prompt))).await {
-                            Ok(Ok(text)) if !text.trim().is_empty() => text,
-                            _ => "Kodrik could not verify the result. Do not claim success.".to_owned(),
-                        }
-                    };
-                    (task.id,result)
-                });
+            Some(result)=operations.next(),if !operations.is_empty()=>{
+                listing=false;let control=std::mem::take(&mut ack);
+                match result {
+                    Ok((state,msg))=>{desk=state;send(socket,msg).await?;if desk.expiry().is_some(){continue;}}
+                    Err(_)=>send(socket,json!({"type":"window_error"})).await?,
+                }
+                send(socket,json!({"type":"idle","control":control})).await?;
+            }
+            _ = sleep_until(ready.unwrap_or_else(Instant::now)), if ready.is_some() && work.is_empty() && expiry.is_none() && operations.is_empty() => {
+                let Some(mut job) = call.take_ready() else {continue};
+                job.prompt = job.prompt.map(|p|{
+                    let p=grants.prompt(p)?;
+                    if !desk.enabled(){return Ok::<_,anyhow::Error>(p)}
+                    let mut data:Value=serde_json::from_str(&p)?;
+                    data["window_confirmation_available"]=json!(true);Ok(data.to_string())
+                }).transpose()?;
+                work.push(job.run(|prompt| Box::pin(delegate(agent,prompt))));
             }
             Some((task_id,result)) = work.next(), if !work.is_empty() => {
-                if matches!(result.trim(),"MAC_MUTE"|"MAC_UNMUTE") {
+                if result.trim().starts_with("WINDOW_") {
+                    if let Some(action)=desktop::Action::parse(result.trim()).filter(|_|desk.enabled()){
+                        send(socket,commentary(&task_id,"Local selection and confirmation required. Do not claim success.")).await?;
+                        operations.push(Box::pin(std::mem::take(&mut desk).prepare(action)));
+                        continue;
+                    }
+                    send(socket,commentary(&task_id,"Window action unavailable.")).await?;
+                } else if matches!(result.trim(),"MAC_MUTE"|"MAC_UNMUTE") {
                     let muted = result.trim()=="MAC_MUTE";
                     if let Some(id) = grants.request(muted) {
                         send(socket,commentary(&task_id,"Waiting for local confirmation. Do not claim success.")).await?;
@@ -205,7 +254,7 @@ async fn handle_call(
                     }
                     send(socket,commentary(&task_id,"Mac audio control unavailable.")).await?;
                 } else {send(socket,commentary(&task_id,&result)).await?;}
-                if queue.is_empty() {
+                if call.deadline().is_none() {
                     send(socket, json!({"type":"idle"})).await?;
                 }
             }
@@ -235,7 +284,7 @@ async fn connect(mut socket: WebSocket, app: Arc<App>) -> anyhow::Result<()> {
     };
     send(
         &mut socket,
-        json!({"sdp":answer,"mac":cfg!(target_os="macos")}),
+        json!({"sdp":answer,"usd_per_minute":app.live.rate,"mac":cfg!(target_os="macos")}),
     )
     .await?;
     handle_call(&mut socket, &app.agent, app.owner).await
@@ -265,10 +314,11 @@ async fn upgrade(
 }
 
 pub async fn run(config: &Config) -> anyhow::Result<()> {
-    let key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
-    anyhow::ensure!(
-        !key.trim().is_empty(),
-        "Set OPENAI_API_KEY in this terminal"
+    let live = Live::resolve(config)?;
+    println!(
+        "Live: {} ({})",
+        live.model,
+        live.endpoint.origin().ascii_serialization()
     );
     let agent = crate::bootstrap::build_live_agent(config)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -277,24 +327,15 @@ pub async fn run(config: &Config) -> anyhow::Result<()> {
         owner: config.owner.as_ref().map(|o| o.user_id.get()),
         origin: format!("http://{}", listener.local_addr()?),
         token: Uuid::new_v4().to_string(),
-        key,
+        live,
         agent,
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(25))
             .build()?,
     };
-    println!(
-        "Open this private URL locally: {}/#{}",
-        app.origin, app.token
-    );
+    println!("KODRIK_LIVE_ENDPOINT {}/#{}", app.origin, app.token);
     let router = Router::new()
-        .route("/", get(async || ([
-            ("cache-control", "no-store"),
-            ("referrer-policy", "no-referrer"),
-            ("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"),
-            ("permissions-policy", "camera=(), display-capture=(self), microphone=(self)"),
-        ], Html(include_str!("live.html")))))
         .route("/live", get(upgrade))
         .with_state(Arc::new(app));
     axum::serve(listener, router).await?;
@@ -306,9 +347,9 @@ mod tests {
     use super::*;
     #[test]
     fn only_client_delegation() {
-        let offer = session_offer("offer");
+        let offer = session_offer("offer", "voice-test");
         assert_eq!(offer["session"]["delegation"], json!({"type":"client"}));
-        assert_eq!(offer["session"]["model"], "gpt-live-1.2");
+        assert_eq!(offer["session"]["model"], "voice-test");
         assert_eq!(offer["transport"], json!({"type":"webrtc","sdp":"offer"}));
     }
 }
@@ -517,4 +558,45 @@ fn live_grants_are_scoped_and_revocable() {
     let stale = grants.request(true).unwrap();
     grants.pending.as_mut().unwrap().2 -= Duration::from_secs(31);
     assert!(grants.take(&stale).is_none());
+}
+
+#[test]
+fn window_actions_are_closed_and_bound() {
+    use desktop::*;
+    assert!(Action::parse("WINDOW_TYPE a\nb").is_none());
+    assert!(Action::parse("WINDOW_CLICK 10 20").is_none());
+    let action = Action::parse("WINDOW_TYPE hello").unwrap();
+    let w = json!({"pid":3,"window_id":4,"app_name":"TextEdit","title":"Draft","layer":0,"is_on_screen":true});
+    let mut frame = json!({"pid":3,"window_id":4,"elements":[{"role":"AXTextArea","element_token":"snap:2"},{"role":"AXTextField","subrole":"AXSecureTextField","element_token":"snap:3"}]});
+    let items = action.items(&w, &frame).unwrap();
+    assert_eq!(items.len(), 1);
+    let (_, args) = action.command(&w, &items[0]);
+    assert_eq!(
+        args,
+        json!({"target":{"kind":"window","pid":3,"window_id":4},"delivery_mode":"background","element_token":"snap:2","text":"hello"})
+    );
+    frame["window_id"] = json!(5);
+    assert!(action.items(&w, &frame).is_err());
+}
+
+#[test]
+fn live_provider_and_minute_rate() {
+    let source = "[provider.shared]\ntype='openai'\napi_key='fixture'\napi_base='https://example.org/v1/'\n[model.smart]\nprovider='shared'\nmodel='classic'\n[model.live]\nmodel='voice'\n[model.live.rates]\nusd_per_minute=0.12";
+    let config: Config = toml::from_str(source).unwrap();
+    let live = Live::resolve(&config).unwrap();
+    assert_eq!(
+        live.endpoint.as_str(),
+        "https://example.org/v1/live/sessions"
+    );
+    assert_eq!(live.key, "fixture");
+    assert_eq!(live.rate, Some(0.12));
+    assert_eq!(live.model, "voice");
+    assert_eq!(config.model_profiles().unwrap().fast.model, "classic");
+    for bad in ["-1", "nan", "inf"] {
+        assert!(toml::from_str::<Config>(&source.replace("0.12", bad)).is_err())
+    }
+    let missing: Config =
+        toml::from_str(&source.replace("[model.live]", "[model.live]\nprovider='missing'"))
+            .unwrap();
+    assert!(Live::resolve(&missing).is_err());
 }

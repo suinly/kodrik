@@ -230,6 +230,27 @@ The table and individual prices are optional. Leave a price unset if you don't
 know it; totals can be partial when applicable rates are missing. Set a rate
 to `0` only when that token category is free.
 
+### Live voice sessions
+
+On macOS 14+, build with `scripts/build-live-macos.sh` and run
+`open "target/release/Kodrik Live.app"`. The app starts the bundled `kodrik live`
+loopback WebSocket bridge itself. Its stdout endpoint contains a private token;
+do not share it. There is no standalone browser page. Voice in the TUI and
+Web Chat is not yet available.
+
+The bridge reuses the smart connection (fast if absent), including the API key and API base. No `OPENAI_API_KEY` is required. The endpoint must support `POST /live/sessions` under the API base and WebRTC client delegation. The default voice model is `gpt-live-1.2`. To override it:
+
+```toml
+[model.live]
+model = "gpt-live-1.2"
+# provider = "openai" # optional named connection override
+
+[model.live.rates]
+usd_per_minute = 0.12 # illustration only; replace with your provider's rate
+```
+
+Omit the rates table to hide the estimate. The native client estimates USD from connected seconds, not provider billing records. It excludes setup time and delegated text calls. Live does not replace the smart/fast model for delegation.
+
 ## Telegram
 
 Add a named gateway to the minimal configuration:

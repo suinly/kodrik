@@ -5,3 +5,5 @@
 /web/dist/
 /web/.nuxt/
 /web/.output/
+
+/macos/KodrikLive/.build/

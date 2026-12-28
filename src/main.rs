@@ -61,7 +61,7 @@ enum Commands {
     Invites(commands::invites::Args),
     /// Log in to or forget credentials for an HTTP MCP server
     Mcp(commands::mcp::Args),
-    /// Local voice session with reasoning-only delegation (OPENAI_API_KEY)
+    /// Start the local WebSocket bridge for Kodrik Live (no browser UI)
     Live,
     /// CLI mode
     Ask { prompt: String },

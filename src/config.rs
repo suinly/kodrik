@@ -293,10 +293,21 @@ impl Config {
         let mut profiles = HashMap::new();
         for (role, model) in &self.model {
             anyhow::ensure!(
-                matches!(role.as_str(), "fast" | "smart" | "deep" | "vision"),
-                "Model role must be fast, smart, deep, or vision"
+                matches!(role.as_str(), "fast" | "smart" | "deep" | "vision" | "live"),
+                "Model role must be fast, smart, deep, vision, or live"
             );
             anyhow::ensure!(!model.model.trim().is_empty(), "Model ID must not be empty");
+            if role == "live" {
+                anyhow::ensure!(
+                    model.provider.is_empty() || self.provider.contains_key(&model.provider),
+                    "model.live must reference a configured provider"
+                );
+                anyhow::ensure!(
+                    !matches!(model.rates, Some(ModelRates::Tokens(_))),
+                    "Use model.live.rates.usd_per_minute"
+                );
+                continue;
+            }
             let provider = self
                 .provider
                 .get(&model.provider)
@@ -308,7 +319,13 @@ impl Config {
                     model: &model.model,
                     context_window_tokens: model.context_window_tokens,
                     reasoning_effort: model.reasoning_effort.as_ref(),
-                    rates: model.rates,
+                    rates: match model.rates {
+                        Some(ModelRates::Tokens(rates)) => Some(rates),
+                        Some(ModelRates::Time { .. }) => {
+                            anyhow::bail!("usd_per_minute requires model.live")
+                        }
+                        None => None,
+                    },
                 },
             );
         }
@@ -635,15 +652,33 @@ pub enum ProviderConfig {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
+    #[serde(default)]
     pub provider: String,
     pub model: String,
     #[serde(default = "default_context_window_tokens")]
     pub context_window_tokens: NonZeroU32,
     pub reasoning_effort: Option<ReasoningEffort>,
-    #[serde(default, deserialize_with = "deserialize_rates")]
-    pub rates: Option<Rates>,
+    #[serde(default)]
+    pub rates: Option<ModelRates>,
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ModelRates {
+    Time {
+        #[serde(deserialize_with = "minute_rate")]
+        usd_per_minute: f64,
+    },
+    Tokens(#[serde(deserialize_with = "token_rates")] Rates),
+}
+fn minute_rate<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let rate = f64::deserialize(d)?;
+    if rate.is_finite() && rate >= 0.0 {
+        Ok(rate)
+    } else {
+        Err(serde::de::Error::custom("Invalid minute rate"))
+    }
+}
 #[derive(Clone, Copy)]
 pub(crate) struct ResolvedModel<'a> {
     pub provider: &'a ProviderConfig,
@@ -663,16 +698,22 @@ pub(crate) struct ModelProfiles<'a> {
 fn deserialize_rates<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Rates>, D::Error> {
-    let rates = Option::<Rates>::deserialize(deserializer)?;
-    if let Some(rates) = &rates
-        && [
-            rates.input_usd_per_million,
-            rates.cached_input_usd_per_million,
-            rates.output_usd_per_million,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|rate| !rate.is_finite() || rate < 0.0)
+    Option::<Rates>::deserialize(deserializer)?
+        .map(validate_rates)
+        .transpose()
+}
+fn token_rates<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Rates, D::Error> {
+    validate_rates(Rates::deserialize(deserializer)?)
+}
+fn validate_rates<E: serde::de::Error>(rates: Rates) -> Result<Rates, E> {
+    if [
+        rates.input_usd_per_million,
+        rates.cached_input_usd_per_million,
+        rates.output_usd_per_million,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|rate| !rate.is_finite() || rate < 0.0)
     {
         return Err(serde::de::Error::custom(
             "Token rates must be finite and nonnegative",

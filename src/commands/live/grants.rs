@@ -54,8 +54,8 @@ impl Grants {
 }
 
 // Only fixed operations on the local default output. Never queue a delayed change.
+pub(super) static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub(super) async fn set_muted(muted: bool) -> bool {
-    static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let Ok(_lock) = BUSY.try_lock() else {
         return false;
     };
