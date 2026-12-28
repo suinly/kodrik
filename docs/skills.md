@@ -138,10 +138,12 @@ say so explicitly.
 
 Ask Kodrik to “use code-review to review these changes”, or let it select a skill
 from its description. Only the name, description and absolute file path enter
-the initial context. Kodrik reads the instructions with `exec_command` when
-needed. It is instructed to reuse the full skill text already available in the
-current context, and to read it again if that text is lost after context compaction
-or the file changes. Supporting files and scripts are resolved relative to the skill's folder.
+the initial context. Kodrik loads instructions with `read_skill` in ordinary
+chats or `exec_command` in isolated mode. Applying a skill again does not require
+another read. For each file, Kodrik is instructed to reuse the full, unchanged
+text in the current context and reread it only if the text is missing or incomplete
+(including after compaction), the file changed, or the user requests a fresh read.
+Supporting files and scripts are resolved relative to the skill's folder.
 Scripts run through the existing tool with the same permissions as Kodrik;
 skill metadata does not grant extra permissions.
 

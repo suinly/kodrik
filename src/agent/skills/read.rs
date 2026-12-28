@@ -90,7 +90,7 @@ impl Tool for ReadSkill {
         "read_skill".into()
     }
     fn description(&self) -> String {
-        "Read SKILL.md by catalog name, or a supporting UTF-8 file by its relative path. A shared device skill takes precedence; use server:NAME or device:NAME to pin the source. Never pass an absolute path.".into()
+        "Read SKILL.md by catalog name, or a supporting UTF-8 file by its relative path. Do not call again if the full, unchanged file is already in context unless explicitly asked to reread it. A shared device skill takes precedence; use server:NAME or device:NAME to pin the source. Never pass an absolute path.".into()
     }
     fn strict_schema(&self) -> bool {
         false
