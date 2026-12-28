@@ -25,8 +25,8 @@
 
 ## 1. Separate the Classic host
 
-- [ ] Keep `agent_core::Host` dispatch in `src/agent/core.rs`; move generation, model routing, authorization and execution into focused `src/agent/core/` modules. Preserve pending-call order, approval before effects, audit and checkpoint boundaries.
-- [ ] Run `cargo test -p kodrik --lib agent::core` and workspace gate. Review steering, overflow, audit failures, permission denial and model overrides. Commit the split.
+- [x] Keep `agent_core::Host` dispatch in `src/agent/core.rs`; move generation, model routing, authorization and execution into focused `src/agent/core/` modules. Preserve pending-call order, approval before effects, audit and checkpoint boundaries.
+- [x] Run `cargo test -p kodrik --lib agent::core` and workspace gate. Review steering, overflow, audit failures, permission denial and model overrides. Commit the split.
 
 ## 2. Portable runtime
 
