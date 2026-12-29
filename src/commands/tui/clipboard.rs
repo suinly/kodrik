@@ -294,6 +294,16 @@ pub(super) struct Copies {
     pending: Option<(Option<u64>, String)>,
 }
 impl Copies {
+    // Do not wait for an obsolete writer while exiting the terminal.
+    pub async fn flush(&mut self, terminal: &mut super::terminal::Tui) {
+        if self.pending.is_some() {
+            self.active.abort_all();
+        }
+        if let Some((_, Ok(CopyOutcome::Terminal(sequence)))) = self.finish().await {
+            let _ = terminal.copy_to_terminal(&sequence);
+        }
+    }
+
     pub fn request(&mut self, id: Option<u64>, text: String) {
         if self.active.is_empty() {
             self.active.spawn(async move { (id, copy(text).await) });

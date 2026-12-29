@@ -68,6 +68,9 @@ pub(super) fn selection_command(app: &mut App, key: KeyEvent) -> Option<Selectio
 
 impl App {
     fn mouse(&mut self, mouse: crossterm::event::MouseEvent) -> Option<String> {
+        if self.remote_grant.is_some() {
+            return None;
+        }
         if let Some(sessions) = self.overlay.sessions()
             && matches!(
                 mouse.kind,
@@ -107,15 +110,11 @@ fn session_wheel_stops_at_last_session_without_scrolling_history() {
 impl App {
     fn chat_focused(&self) -> bool {
         self.remote_grant.is_none()
-            && self.overlay.sessions().is_none()
-            && self.overlay.models().is_none()
-            && self.overlay.audit().is_none()
-            && self.overlay.language().is_none()
+            && !self.overlay.is_open()
             && self.approval.is_none()
             && self.navigation.selected.is_none()
             && self.navigation.editing.is_none()
             && !self.has_composer_suggestions()
-            && self.overlay.skills().is_none()
     }
     pub(super) fn stop_key(&self, key: KeyEvent) -> bool {
         key.code == KeyCode::Esc
@@ -146,7 +145,9 @@ impl App {
     ) -> bool {
         match event {
             Event::Paste(text) => {
-                self.view.clear_selection();
+                if self.remote_environment.is_none() {
+                    self.view.clear_selection();
+                }
                 if self.overlay.sessions().is_some() && self.remote_grant.is_none() {
                     self.append_session_query(&text);
                 } else {
@@ -176,4 +177,23 @@ fn escape_stops_only_a_focused_working_chat() {
     assert!(app.stop_key(esc));
     app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![]);
     assert!(!app.stop_key(esc));
+}
+#[test]
+fn access_prompt_blocks_wheel_on_hidden_sessions() {
+    let mut app = App::default();
+    app.overlay = app::Overlay::Sessions(vec![
+        (SessionId::new("a"), Default::default()),
+        (SessionId::new("b"), Default::default()),
+    ]);
+    app.remote_grant = Some(app::RemoteGrant {
+        details: String::new(),
+        choice: 0,
+    });
+    app.mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 2,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.session_index, 0);
 }

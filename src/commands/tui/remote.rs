@@ -1689,6 +1689,7 @@ async fn event_loop(
             }
         }
     }
+    copies.flush(tui).await;
     Ok(())
 }
 
@@ -2793,9 +2794,9 @@ impl PreviewLoader {
                 }
             }
         }
-        let before = self.cache.len();
+        let before = self.cache.values().filter(|image| image.is_some()).count();
         self.cache.retain(|key, _| self.targets.contains(key));
-        if self.cache.len() != before {
+        if self.cache.values().filter(|image| image.is_some()).count() != before {
             self.generation = Arc::new(());
         }
         self.start_next();
@@ -2834,7 +2835,6 @@ impl PreviewLoader {
     fn remember(&mut self, key: ImageAttachment, image: Option<crate::agent::Image>) -> bool {
         let mut changed = image.is_some();
         changed |= self.cache.insert(key, image).flatten().is_some();
-        self.generation = Arc::new(());
         let mut available = MAX_CACHED_PREVIEW_BYTES;
         for key in &self.targets {
             if let Some(entry @ Some(_)) = self.cache.get_mut(key) {
@@ -2847,6 +2847,9 @@ impl PreviewLoader {
                     changed = true;
                 }
             }
+        }
+        if changed {
+            self.generation = Arc::new(());
         }
         changed
     }
