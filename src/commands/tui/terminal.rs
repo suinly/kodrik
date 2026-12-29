@@ -172,7 +172,10 @@ impl Tui {
         };
         self.graphics
             .sync(visible.into_iter().filter_map(|(message, index, rect)| {
-                Some((app.history_images.get(&message)?.get(index)?, rect))
+                Some((
+                    app.transcript.history_images.get(&message)?.get(index)?,
+                    rect,
+                ))
             }))?;
         Ok(())
     }

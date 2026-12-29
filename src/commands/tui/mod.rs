@@ -248,7 +248,7 @@ async fn run_session_inner(
             app.status = Status::Working;
             app.task_started_at = Some(chrono::Utc::now());
             app.task_finished_at = None;
-            app.task_first_row = Some(app.messages.len());
+            app.task_first_row = Some(app.transcript.messages.len());
             redraw = true;
             requests.spawn(async move {
                 let message = input;
@@ -326,14 +326,7 @@ async fn run_session_inner(
                     report.blocked.retain(|(_, reason)| !reason.starts_with("Stopped by user"));
                 }
                 let session = runner.load_session(session_id.clone()).await?;
-                app.messages.clear();
-                app.history_images.clear();
-                app.full_tools.clear();
-                app.job_rows.clear();
-                app.live_tools.clear();
-                app.shown_approvals.clear();
-                app.pending_tools.clear();
-                app.streaming_message = None;
+                app.transcript.clear(); app.shown_approvals.clear();
                 restore_history(&mut app, &session);
                 models::refresh(&mut app, &runner, &session)?;
                 refresh_session_cost(&mut app, &runner, &session).await;
@@ -379,7 +372,7 @@ async fn run_session_inner(
                             app.status = Status::Working;
                             app.task_started_at = Some(chrono::Utc::now());
                             app.task_finished_at = None;
-                            app.task_first_row = Some(app.messages.len());
+                            app.task_first_row = Some(app.transcript.messages.len());
                             requests.spawn(async move {
                                 let result = async {
                                     let report = runner.recover(crate::agent::recovery::RecoveryTarget::Conversation(id)).await?;
@@ -664,7 +657,7 @@ async fn run_session_inner(
                         Ok(session) => {
                             // Live events are best effort; reconcile the complete durable transcript.
                             refresh_history(&mut app, &session);
-                            app.streaming_message = None;
+                            app.transcript.streaming_message = None;
                             restored = true;
                             refresh_session_cost(&mut app, &runner, &session).await;
                         }
@@ -673,7 +666,7 @@ async fn run_session_inner(
                 }
                 refresh_waiting(&mut app, &runner, &session_id).await;
                 app.task_finished_at = (!restored).then(chrono::Utc::now);
-                app.live_tools.clear();
+                app.transcript.live_tools.clear();
                 app.compacting = false;
                 if app.compaction_progress.as_ref().is_some_and(|progress| progress.finished_at.is_none()) {
                     app.compaction_progress = None;
@@ -682,12 +675,12 @@ async fn run_session_inner(
                     && let Ok(Err(error)) = &result
                     && error.to_string() == "Stopped by user"
                 {
-                    for index in app.pending_tools.values() {
-                        app.messages[*index].role = AppMessageRole::Tool(ToolState::Failed);
-                        app.messages[*index].content.push_str(app.language.pick(" — interrupted", " — прервано"));
+                    for index in app.transcript.pending_tools.values() {
+                        app.transcript.messages[*index].role = AppMessageRole::Tool(ToolState::Failed);
+                        app.transcript.messages[*index].content.push_str(app.language.pick(" — interrupted", " — прервано"));
                     }
-                    app.pending_tools.clear();
-                    app.streaming_message = None;
+                    app.transcript.pending_tools.clear();
+                    app.transcript.streaming_message = None;
                     app.task_finished_at.get_or_insert_with(chrono::Utc::now);
                     app.status = Status::Stopped;
                     app.remember_completed_work();
@@ -697,7 +690,7 @@ async fn run_session_inner(
                 match result {
                     Ok(Ok(message)) => {
                         if !restored {
-                            app.finish_stream(message.content);
+                            app.transcript.finish_stream(message.content);
                         }
                         if reporter.reports_app_title() && app.session_title.is_none()
                             && let Some(id) = &app.session
@@ -710,12 +703,12 @@ async fn run_session_inner(
                         app.status = Status::Ready;
                     }
                     Ok(Err(error)) => {
-                        app.streaming_message = None;
+                        app.transcript.streaming_message = None;
                         app.push_kodrik_message(format!("{}: {error:#}", app.language.pick("Error", "Ошибка")));
                         app.status = Status::Error;
                     }
                     Err(error) => {
-                        app.streaming_message = None;
+                        app.transcript.streaming_message = None;
                         app.push_kodrik_message(format!("{}: {error}", app.language.pick("Error", "Ошибка")));
                         app.status = Status::Error;
                     }
@@ -952,6 +945,7 @@ async fn refresh_waiting(
             }
             // Queue consumption and its saved user messages must be projected together.
             let shown = app
+                .transcript
                 .messages
                 .iter()
                 .filter(|m| m.role == AppMessageRole::User)
@@ -979,7 +973,7 @@ async fn refresh_waiting(
                 .filter_map(|user| crate::agent::tools::ask_user::async_answer_quote(&user.content))
                 .skip(shown_replies)
             {
-                app.messages.push(app::AppMessage {
+                app.transcript.messages.push(app::AppMessage {
                     role: AppMessageRole::QuestionReply,
                     content: quote,
                 });
@@ -1019,7 +1013,7 @@ fn local_accepted_input_moves_from_queue_to_history_without_duplicates() {
             .as_deref(),
             Some("same question")
         );
-        assert_eq!(app.messages.len(), session.messages().len());
+        assert_eq!(app.transcript.messages.len(), session.messages().len());
         assert_eq!(app.waiting_messages, ["same question"]);
         reconcile_waiting(&mut app, &[serde_json::json!({"text":"same question"})]);
         assert_eq!(app.waiting_messages, ["same question"]);
@@ -1033,15 +1027,16 @@ fn local_accepted_input_moves_from_queue_to_history_without_duplicates() {
         refresh_history(&mut app, &session);
         reconcile_waiting(&mut app, &[]);
         assert!(app.waiting_messages.is_empty());
-        assert_eq!(app.messages.len(), session.messages().len());
+        assert_eq!(app.transcript.messages.len(), session.messages().len());
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .iter()
                 .all(|row| row.content == "same question")
         );
     }
     assert_eq!(
-        app.messages.len(),
+        app.transcript.messages.len(),
         2,
         "intentional repeated prompts must survive"
     );
@@ -1106,7 +1101,7 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
         .unwrap();
     refresh_waiting(&mut app, &runner, &conversation).await;
     assert_eq!(app.waiting_messages, ["first question\n[Images: 1]"]);
-    assert!(app.history_images.is_empty());
+    assert!(app.transcript.history_images.is_empty());
     let (cancel, cancelled) = oneshot::channel();
     let task = tokio::spawn({
         let runner = runner.clone();
@@ -1123,30 +1118,36 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
     refresh_waiting(&mut app, &runner, &conversation).await;
     assert!(app.waiting_messages.is_empty());
     assert_eq!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .filter(|m| m.role == AppMessageRole::User)
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>(),
         ["first question\n[Images: 1]"]
     );
-    assert_eq!(app.history_images[&0][0].data_url, image.data_url);
+    assert_eq!(
+        app.transcript.history_images[&0][0].data_url,
+        image.data_url
+    );
     assert!(matches!(app.status, Status::Working));
     show_progress(&mut app, AgentEvent::TextDelta("partial answer".into()));
     refresh_waiting(&mut app, &runner, &conversation).await;
-    assert_eq!(app.messages.len(), 2);
-    assert_eq!(app.messages[1].content, "partial answer");
+    assert_eq!(app.transcript.messages.len(), 2);
+    assert_eq!(app.transcript.messages[1].content, "partial answer");
     assert!(!refresh_waiting(&mut app, &runner, &conversation).await);
-    assert_eq!(app.streaming_message, Some(1));
+    assert_eq!(app.transcript.streaming_message, Some(1));
     show_progress(&mut app, AgentEvent::TextDelta(" continues".into()));
-    assert_eq!(app.messages[1].content, "partial answer continues");
+    assert_eq!(
+        app.transcript.messages[1].content,
+        "partial answer continues"
+    );
     app.session = Some(SessionId::new("routing-target"));
-    app.messages.clear();
-    app.history_images.clear();
+    app.transcript.clear();
     app.waiting_messages.push("new topic".into());
     assert!(!refresh_waiting(&mut app, &runner, &conversation).await);
     assert!(
-        app.messages.is_empty(),
+        app.transcript.messages.is_empty(),
         "old source history must not leak into the target"
     );
     assert_eq!(app.waiting_messages, ["new topic"]);
@@ -1290,12 +1291,12 @@ fn saved_question_answer_appears_as_a_quoted_reply_without_adding_a_user_turn() 
     }));
     let mut app = App::default();
     restore_history(&mut app, &session);
-    assert_eq!(app.messages.len(), 1);
+    assert_eq!(app.transcript.messages.len(), 1);
     assert_eq!(
-        app.messages[0].content,
+        app.transcript.messages[0].content,
         "> Which way?\n> Pick one.\n\nSouth"
     );
-    assert!(app.messages[0].role != AppMessageRole::User);
+    assert!(app.transcript.messages[0].role != AppMessageRole::User);
 }
 
 #[cfg(test)]
@@ -1334,13 +1335,15 @@ fn nonblocking_question_call_is_named_in_live_and_restored_history() {
     let mut restored = App::default();
     restore_history(&mut restored, &session);
     for app in [live, restored] {
-        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.transcript.messages.len(), 1);
         assert!(
-            app.messages[0].content.starts_with("ask_user — "),
+            app.transcript.messages[0]
+                .content
+                .starts_with("ask_user — "),
             "{}",
-            app.messages[0].content
+            app.transcript.messages[0].content
         );
-        assert!(!app.messages[0].content.contains("question_id"));
+        assert!(!app.transcript.messages[0].content.contains("question_id"));
     }
 }
 
@@ -1355,39 +1358,61 @@ fn restore_history(app: &mut App, session: &Session) {
     app.session_generation = session.generation().to_owned();
     app.plan = None;
     app.plan_completed = false;
-    app.shown_async_answers = 0;
     app.view.completed_work.clear();
+    app.shown_async_answers = replay_history(
+        session,
+        app.language,
+        &mut app.transcript,
+        &mut app.view.completed_work,
+        &mut app.job_updates,
+        &mut app.generation_preview,
+    );
+    if let Some(plan) = crate::agent::tools::TaskPlan::from_history(session.messages()) {
+        app.update_plan(plan);
+    }
+}
+
+fn replay_history(
+    session: &Session,
+    language: Language,
+    transcript_state: &mut app::TranscriptState,
+    completed_work: &mut Vec<transcript::CompletedWork>,
+    jobs: &mut HashMap<uuid::Uuid, serde_json::Value>,
+    preview: &mut String,
+) -> usize {
+    let mut shown = 0;
     let mut questions = HashMap::new();
     let mut rows = Vec::with_capacity(session.messages().len());
     for (index, message) in session.messages().iter().enumerate() {
-        rows.push(app.messages.len());
+        rows.push(transcript_state.messages.len());
         match message {
             Message::User(message) if !message.is_wakeup_event() => {
                 if let Some(content) =
                     crate::agent::tools::ask_user::async_answer_quote(&message.content)
                 {
-                    app.messages.push(app::AppMessage {
+                    transcript_state.messages.push(app::AppMessage {
                         role: AppMessageRole::QuestionReply,
                         content,
                     });
-                    app.shown_async_answers += 1;
+                    shown += 1;
                 } else {
-                    app.push_user_with_images(&message.content, message.images.clone());
+                    transcript_state
+                        .push_user_with_images(&message.content, message.images.clone());
                 }
             }
             Message::User(_) => {}
-            Message::Reasoning { .. } => app.note_reasoning(),
+            Message::Reasoning { .. } => transcript_state.note_reasoning(language),
             Message::Assistant(message) => {
-                app.push_kodrik_message(message.content.clone());
+                transcript_state.push_kodrik_message(message.content.clone());
                 if let Some(work) = session.finished_work(index)
                     && let Some(&first) = rows.get(work.first)
                 {
-                    app.view.completed_work.push(transcript::CompletedWork {
+                    completed_work.push(transcript::CompletedWork {
                         start: work.started_at,
                         stopped: false,
                         finish: work.finished_at,
                         first,
-                        last: app.messages.len() - 1,
+                        last: transcript_state.messages.len() - 1,
                     });
                 }
             }
@@ -1397,13 +1422,12 @@ fn restore_history(app: &mut App, session: &Session) {
                 questions.insert(&call.call_id, call);
             }
             Message::ToolCall(call) => {
-                show_progress(
-                    app,
-                    AgentEvent::ToolStarted {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        arguments: call.arguments.clone(),
-                    },
+                preview.clear();
+                transcript_state.start_tool(
+                    call.call_id.clone(),
+                    &call.name,
+                    &call.arguments,
+                    language,
                 );
             }
             Message::ToolResult(result) => {
@@ -1412,7 +1436,7 @@ fn restore_history(app: &mut App, session: &Session) {
                     if matches!(output["kind"].as_str(), Some("choice" | "text"))
                         && let Some(text) = output["text"].as_str()
                     {
-                        app.messages.push(app::AppMessage {
+                        transcript_state.messages.push(app::AppMessage {
                             role: AppMessageRole::QuestionReply,
                             content: crate::agent::tools::ask_user::reply_quote(
                                 call.arguments["question"].as_str().unwrap(),
@@ -1421,35 +1445,30 @@ fn restore_history(app: &mut App, session: &Session) {
                         });
                         continue;
                     }
-                    show_progress(
-                        app,
-                        AgentEvent::ToolStarted {
-                            call_id: call.call_id.clone(),
-                            name: call.name.clone(),
-                            arguments: call.arguments.clone(),
-                        },
+                    preview.clear();
+                    transcript_state.start_tool(
+                        call.call_id.clone(),
+                        &call.name,
+                        &call.arguments,
+                        language,
                     );
                 }
-                project_progress(
-                    app,
-                    AgentEvent::ToolFinished {
-                        call_id: result.call_id.clone(),
-                        failed: result
-                            .content
-                            .output
-                            .get("error")
-                            .is_some_and(|error| !error.is_null()),
-                        output: result.content.output.clone(),
-                    },
-                    false,
+                transcript_state.finish_tool(
+                    result.call_id.clone(),
+                    result
+                        .content
+                        .output
+                        .get("error")
+                        .is_some_and(|error| !error.is_null()),
+                    result.content.output.clone(),
                     result.content.images.clone(),
+                    language,
+                    jobs,
                 );
             }
         }
     }
-    if let Some(plan) = crate::agent::tools::TaskPlan::from_history(session.messages()) {
-        app.update_plan(plan);
-    }
+    shown
 }
 
 async fn refresh_session_title(app: &mut App, runner: &crate::agent::AgentRunner) {
@@ -1482,15 +1501,26 @@ async fn refresh_session_cost(
 }
 
 fn refresh_history(app: &mut App, session: &Session) -> bool {
-    let mut saved = App {
-        language: app.language,
-        ..Default::default()
-    };
-    restore_history(&mut saved, session);
-    let source_changed = app.session != saved.session;
+    let mut saved = app::TranscriptState::default();
+    let mut completed_work = Vec::new();
+    let mut job_updates = HashMap::new();
+    app.shown_async_answers = replay_history(
+        session,
+        app.language,
+        &mut saved,
+        &mut completed_work,
+        &mut job_updates,
+        &mut String::new(),
+    );
+    let mut plan_details = String::new();
+    let (plan, plan_completed) = crate::agent::tools::TaskPlan::from_history(session.messages())
+        .map(|plan| app::format_plan(app.language, plan, &mut plan_details))
+        .unwrap_or_default();
+    let source_changed = app.session.as_ref() != Some(session.id());
     if !source_changed {
         // Stopped runs and older remote snapshots may not have work metadata in history.
         let unchanged = app
+            .transcript
             .messages
             .iter()
             .zip(&saved.messages)
@@ -1499,40 +1529,35 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
         for work in &app.view.completed_work {
             if (work.stopped || app.remote_environment.is_some())
                 && work.last < unchanged
-                && !saved
-                    .view
-                    .completed_work
+                && !completed_work
                     .iter()
                     .any(|saved| saved.first <= work.last && work.first <= saved.last)
             {
-                saved.view.completed_work.push(*work);
+                completed_work.push(*work);
             }
         }
-        saved
-            .view
-            .completed_work
-            .sort_unstable_by_key(|work| work.last);
+        completed_work.sort_unstable_by_key(|work| work.last);
     }
-    app.session_generation = saved.session_generation;
-    app.shown_async_answers = saved.shown_async_answers;
+    app.session_generation = session.generation().to_owned();
     if source_changed {
         app.set_pending_question(None);
         app.set_async_questions(vec![]);
         app.job_updates.clear();
     }
-    let jobs_changed = app.merge_job_updates(saved.job_updates);
+    let jobs_changed = app.merge_job_updates(job_updates);
     if !source_changed
-        && app.view.completed_work == saved.view.completed_work
-        && app.full_tools == saved.full_tools
-        && app.job_rows == saved.job_rows
-        && app.pending_tools == saved.pending_tools
-        && app.live_tools.is_empty()
-        && transcript::same_images(&app.history_images, &saved.history_images)
-        && app.plan == saved.plan
-        && app.plan_details == saved.plan_details
-        && app.plan_completed == saved.plan_completed
-        && app.messages.len() == saved.messages.len()
+        && app.view.completed_work == completed_work
+        && app.transcript.full_tools == saved.full_tools
+        && app.transcript.job_rows == saved.job_rows
+        && app.transcript.pending_tools == saved.pending_tools
+        && app.transcript.live_tools.is_empty()
+        && transcript::same_images(&app.transcript.history_images, &saved.history_images)
+        && app.plan == plan
+        && app.plan_details == plan_details
+        && app.plan_completed == plan_completed
+        && app.transcript.messages.len() == saved.messages.len()
         && app
+            .transcript
             .messages
             .iter()
             .zip(&saved.messages)
@@ -1543,7 +1568,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     let selected_turn = app
         .navigation
         .selected
-        .and_then(|index| app.messages.get(..index))
+        .and_then(|index| app.transcript.messages.get(..index))
         .map(|messages| {
             messages
                 .iter()
@@ -1564,6 +1589,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     let same_call = |&index: &usize, _: &mut ()| {
         !source_changed
             && app
+                .transcript
                 .messages
                 .get(index)
                 .zip(saved.messages.get(index))
@@ -1576,14 +1602,14 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
     };
     app.view.tool_overrides.retain(same_call);
     app.view.tool_groups.retain(same_call);
-    app.messages = saved.messages;
+    app.transcript = saved;
     if let Some(start) = app.task_started_at
         && !app
             .view
             .completed_work
             .iter()
             .any(|work| work.start == start)
-        && let Some(work) = saved.view.completed_work.last()
+        && let Some(work) = completed_work.last()
         && !app.view.completed_work.contains(work)
     {
         app.view.open_work = app
@@ -1593,7 +1619,7 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
             .map(|(time, segment)| (if time == start { work.start } else { time }, segment))
             .collect();
     }
-    app.view.completed_work = saved.view.completed_work;
+    app.view.completed_work = completed_work;
     app.view.open_work.retain(|(start, _)| {
         Some(*start) == app.task_started_at
             || app
@@ -1602,23 +1628,20 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
                 .iter()
                 .any(|work| work.start == *start)
     });
-    app.history_images = saved.history_images;
-    app.full_tools = saved.full_tools;
-    app.job_rows = saved.job_rows;
-    app.live_tools.clear();
     if source_changed {
         app.tools_expanded = false;
         app.view.open_work.clear();
     }
-    app.plan = saved.plan;
-    app.plan_details = saved.plan_details;
+    app.plan = plan;
+    app.plan_details = plan_details;
     if source_changed {
         app.view.plan_expanded = false;
     }
-    app.plan_completed = saved.plan_completed;
-    app.session = saved.session;
+    app.plan_completed = plan_completed;
+    app.session = Some(session.id().clone());
     if let Some(turn) = selected_turn.filter(|_| !source_changed) {
         app.navigation.selected = app
+            .transcript
             .messages
             .iter()
             .enumerate()
@@ -1631,8 +1654,6 @@ fn refresh_history(app: &mut App, session: &Session) -> bool {
         }
     }
     app.shown_approvals.clear();
-    app.pending_tools = saved.pending_tools;
-    app.streaming_message = None;
     app.view.clear_selection();
     true
 }
@@ -1659,7 +1680,7 @@ fn message_navigation_survives_reloaded_history_and_session_identity_changes() {
         };
         restore_history(&mut app, &session);
 
-        app.messages.insert(
+        app.transcript.messages.insert(
             0,
             app::AppMessage {
                 role: AppMessageRole::Kodrik,
@@ -1729,8 +1750,8 @@ fn idle_history_refresh_shows_wakeup_without_losing_the_draft() {
         content: "Scheduled result".into(),
     }));
     assert!(refresh_history(&mut app, &session));
-    assert_eq!(app.messages.len(), 2);
-    assert_eq!(app.messages[1].content, "Scheduled result");
+    assert_eq!(app.transcript.messages.len(), 2);
+    assert_eq!(app.transcript.messages[1].content, "Scheduled result");
     assert_eq!(app.composer.input, "unfinished draft");
     assert_eq!(app.composer.input_cursor, 3);
     assert_eq!(app.scroll, 7);
@@ -1784,7 +1805,7 @@ async fn show_local_progress(
     };
     if !app.waiting_messages.is_empty()
         && (matches!(&event, AgentEvent::ToolStarted { .. })
-            || (app.streaming_message.is_none()
+            || (app.transcript.streaming_message.is_none()
                 && matches!(&event, AgentEvent::TextDelta(_) | AgentEvent::Message(_))))
     {
         refresh_waiting(app, runner, conversation).await;
@@ -1824,19 +1845,12 @@ fn project_progress(
         app.generation_preview.clear();
     }
     match event {
-        AgentEvent::ReasoningDelta(_) => app.note_reasoning(),
+        AgentEvent::ReasoningDelta(_) => app.transcript.note_reasoning(app.language),
         preview @ (AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolArgumentsDelta { .. }) => {
             preview.update_preview(&mut app.generation_preview);
         }
         AgentEvent::InputConsumed => {
-            if let Some(index) = app.streaming_message.take() {
-                app.messages.remove(index);
-                app.remove_full_tool(index);
-                for pending in app.pending_tools.values_mut() {
-                    if *pending > index {
-                        *pending -= 1;
-                    }
-                }
+            if app.discard_stream() {
                 if optimistic_inputs {
                     app.consume_pending_inputs();
                 }
@@ -1861,24 +1875,19 @@ fn project_progress(
             app.plan = None;
             app.plan_completed = false;
             let boundary = app
+                .transcript
                 .messages
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| matches!(m.role, AppMessageRole::User))
                 .nth(previous_user_messages)
                 .map(|(i, _)| i)
-                .unwrap_or(app.messages.len());
-            app.messages = app.messages.split_off(boundary);
+                .unwrap_or(app.transcript.messages.len());
+            app.transcript.keep_session_suffix(boundary);
             app.task_first_row = Some(0);
-            transcript::keep_suffix(&mut app.full_tools, boundary);
-            transcript::keep_suffix(&mut app.job_rows, boundary);
-            transcript::keep_suffix(&mut app.history_images, boundary);
             app.tools_expanded = false;
             app.context_tokens = None;
             app.session_cost = None;
-            app.streaming_message = None;
-            app.pending_tools.clear();
-            app.live_tools.clear();
             app.scroll = 0;
             app.push_kodrik_message(crate::agent::session_change_notice(
                 app.language,
@@ -1887,25 +1896,16 @@ fn project_progress(
         }
         AgentEvent::PlanUpdated(plan) => app.update_plan(plan),
         AgentEvent::TextDelta(delta) => {
-            if optimistic_inputs && app.streaming_message.is_none() {
+            if optimistic_inputs && app.transcript.streaming_message.is_none() {
                 app.consume_pending_inputs();
             }
-            let index = match app.streaming_message {
-                Some(index) => index,
-                None => {
-                    let index = app.messages.len();
-                    app.push_kodrik_message(String::new());
-                    app.streaming_message = Some(index);
-                    index
-                }
-            };
-            app.messages[index].content.push_str(&delta);
+            app.transcript.append_delta(&delta);
         }
         AgentEvent::Message(message) => {
-            if optimistic_inputs && app.streaming_message.is_none() {
+            if optimistic_inputs && app.transcript.streaming_message.is_none() {
                 app.consume_pending_inputs();
             }
-            app.finish_stream(message.content);
+            app.transcript.finish_stream(message.content);
         }
         // shortcut: progress events carry English text; use typed statuses if these formats change.
         AgentEvent::Retrying(message) => {
@@ -1922,7 +1922,7 @@ fn project_progress(
             } else {
                 message
             };
-            app.finish_stream(message)
+            app.transcript.finish_stream(message)
         }
         AgentEvent::Compaction(message) => {
             app.compacting = message == "Compacting conversation context…";
@@ -1940,19 +1940,15 @@ fn project_progress(
             name,
             arguments,
         } => {
-            if name == "update_plan" {
-                return true;
-            }
-            let (header, arguments_full) = tool_call_display(&name, &arguments, app.language);
-            app.full_tools.insert(app.messages.len(), arguments_full);
-            app.pending_tools.insert(call_id, app.messages.len());
-            app.push_tool_message(header);
+            return app
+                .transcript
+                .start_tool(call_id, &name, &arguments, app.language);
         }
         AgentEvent::ToolOutput { call_id, output } => {
-            let Some(&index) = app.pending_tools.get(&call_id) else {
+            let Some(&index) = app.transcript.pending_tools.get(&call_id) else {
                 return false;
             };
-            app.live_tools.insert(index, output);
+            app.transcript.live_tools.insert(index, output);
             return true;
         }
         AgentEvent::ToolFinished {
@@ -1960,200 +1956,229 @@ fn project_progress(
             failed,
             output,
         } => {
-            let question_posted = !failed && is_async_question_receipt(&output);
-            if question_posted && !app.pending_tools.contains_key(&call_id) {
-                // Progress events are best effort; recovery renders the saved call by name.
-                return false;
-            }
-            if images.is_empty()
-                && !failed
-                && output == "Plan updated"
-                && !app.pending_tools.contains_key(&call_id)
-            {
-                return false;
-            }
-            let full_index = app
-                .pending_tools
-                .get(&call_id)
-                .copied()
-                .unwrap_or(app.messages.len());
-            let tool = app
-                .messages
-                .get(full_index)
-                .map(|message| tool_call_name(&message.content))
-                .unwrap_or_default();
-            let waiting = tool == "wait_agent";
-            let shell = tool == "exec_command";
-            let unknown = tool.is_empty();
-            let patch = tool == "apply_patch";
-            let job = (shell || tool == "exec_job")
-                .then(|| output["job_id"].as_str().zip(output["status"].as_str()))
-                .flatten();
-            let launch = shell
-                && app.messages.get(full_index).is_some_and(|row| {
-                    row.content.lines().next().is_some_and(|header| {
-                        header.rsplit_once(" — ").is_some_and(|(header, _)| {
-                            header.ends_with(app.language.pick(" — background", " — в фоне"))
-                        })
-                    })
-                });
-            if let Some((id, status)) = job
-                && let Ok(id) = uuid::Uuid::parse_str(id)
-            {
-                if launch && matches!(status, "running" | "stopping") {
-                    app.job_rows.insert(full_index, id);
-                } else if !launch && status != "running" {
-                    app.merge_job_updates([(id, output.clone())]);
-                }
-            }
-            let job_snapshot = job.is_some() && !launch;
-            let command_result = (shell || unknown)
-                .then(|| output.get("exit_code"))
-                .flatten()
-                .filter(|_| !failed);
-            let files = (patch && !failed)
-                .then(|| output["changed_files"].as_array())
-                .flatten();
-            let full = app.full_tools.entry(full_index).or_default();
-            let result = if command_result.is_some() || job.is_some() || question_posted {
-                String::new()
-            } else {
-                transcript::result_payload(&output, failed)
-            };
-            let preview = || transcript::result_preview(&result, app.language);
-            let (failed, status, mut details) = if let Some((id, _)) = job {
-                let (state, label) = job_display(&output, app.language);
-                let mut details = String::new();
-                if !full.ends_with(&format!(" · job_id: {}", short(id, 80))) {
-                    let row = format!("│ job_id: {}", short(id, 80));
-                    append_tool_details(full, &row);
-                    details = row;
-                }
-                if job_snapshot {
-                    let snapshot = format!("│ {}: {label}", app.language.pick("Job", "Задача"));
-                    append_tool_details(full, &snapshot);
-                    append_tool_details(&mut details, &snapshot);
-                }
-                append_tool_details(&mut details, &preview_job_output(&output, app.language));
-                if job_snapshot {
-                    (false, app.language.pick("done", "готово").into(), details)
-                } else {
-                    (failed || state == ToolState::Failed, label, details)
-                }
-            } else if failed {
-                (
-                    true,
-                    app.language.pick("failed", "ошибка").into(),
-                    preview(),
-                )
-            } else if let Some(code) = command_result {
-                let timed_out = output["timed_out"] == true;
-                let status = if timed_out {
-                    app.language
-                        .pick("timed out", "время ожидания истекло")
-                        .into()
-                } else if let Some(code) = code.as_i64() {
-                    format!("{} {code}", app.language.pick("exit", "код выхода"))
-                } else {
-                    app.language.pick("failed", "ошибка").into()
-                };
-                let details = command_output(&output, app.language);
-                (timed_out || code.as_i64() != Some(0), status, details)
-            } else if let Some(files) = files {
-                let (status, details, expanded) = patch_summary(files, full, app.language);
-                // Keep the argument summary and the readable diff, not the raw patch envelope.
-                *full = app.messages[full_index]
-                    .content
-                    .split_once('\n')
-                    .map_or_else(String::new, |(_, arguments)| arguments.to_owned());
-                append_tool_details(full, &expanded);
-                (false, status, details)
-            } else if question_posted {
-                (
-                    false,
-                    app.language
-                        .pick("question sent", "вопрос отправлен")
-                        .into(),
-                    String::new(),
-                )
-            } else if waiting {
-                let (status, label) = match output["status"].as_str() {
-                    Some("running") => ("running", app.language.pick("running", "выполняется")),
-                    Some("stopped") => ("stopped", app.language.pick("stopped", "остановлен")),
-                    Some("failed") => ("failed", app.language.pick("failed", "ошибка")),
-                    _ => ("completed", app.language.pick("completed", "завершён")),
-                };
-                (status == "failed", label.into(), preview())
-            } else {
-                (false, app.language.pick("done", "готово").into(), preview())
-            };
-            let state = if failed {
-                ToolState::Failed
-            } else if (waiting && output["status"] == "running")
-                || (launch
-                    && job.is_some_and(|(_, status)| matches!(status, "running" | "stopping")))
-            {
-                ToolState::Running
-            } else {
-                ToolState::Success
-            };
-            let expanded = if job.is_some() {
-                expanded_job_output(&output, app.language)
-            } else if command_result.is_some() {
-                expanded_command_output(&output, app.language)
-            } else if files.is_some() {
-                let mut extra = output;
-                if let Some(fields) = extra.as_object_mut() {
-                    fields.remove("changed_files");
-                }
-                if extra.as_object().is_some_and(|fields| fields.is_empty()) {
-                    String::new()
-                } else {
-                    transcript::expanded_result(&transcript::result_payload(&extra, false))
-                }
-            } else {
-                transcript::expanded_result(&result)
-            };
-            append_tool_details(full, &expanded);
-            if !images.is_empty() {
-                let fallback = format!("[Images: {}]", images.len());
-                if !details
-                    .lines()
-                    .any(|line| line.trim_start_matches("│ ") == fallback)
-                {
-                    append_tool_details(&mut details, &fallback);
-                }
-                if !full
-                    .lines()
-                    .any(|line| line.trim_start_matches("│ ") == fallback)
-                {
-                    append_tool_details(full, &fallback);
-                }
-                app.history_images.insert(full_index, images);
-            }
-            if let Some(index) = app.pending_tools.remove(&call_id) {
-                app.live_tools.remove(&index);
-                let message = &mut app.messages[index];
-                message.role = AppMessageRole::Tool(state);
-                let header_end = message.content.find('\n').unwrap_or(message.content.len());
-                if let Some((header, _)) = message.content[..header_end].rsplit_once(" — ") {
-                    message
-                        .content
-                        .replace_range(header.len()..header_end, &format!(" — {status}"));
-                }
-                append_tool_details(&mut message.content, &details);
-                return true;
-            }
-            app.push_tool_message(if details.is_empty() {
-                status
-            } else {
-                format!("{status}\n{details}")
-            });
-            app.messages.last_mut().unwrap().role = AppMessageRole::Tool(state);
-            return true;
+            return app.transcript.finish_tool(
+                call_id,
+                failed,
+                output,
+                images,
+                app.language,
+                &mut app.job_updates,
+            );
         }
     }
     false
+}
+
+impl app::TranscriptState {
+    fn start_tool(
+        &mut self,
+        call_id: String,
+        name: &str,
+        arguments: &serde_json::Value,
+        language: Language,
+    ) -> bool {
+        if name == "update_plan" {
+            return true;
+        }
+        let (header, arguments_full) = tool_call_display(name, arguments, language);
+        self.full_tools.insert(self.messages.len(), arguments_full);
+        self.pending_tools.insert(call_id, self.messages.len());
+        self.push_tool_message(header);
+        false
+    }
+
+    fn finish_tool(
+        &mut self,
+        call_id: String,
+        failed: bool,
+        output: serde_json::Value,
+        images: Vec<crate::agent::Image>,
+        language: Language,
+        jobs: &mut HashMap<uuid::Uuid, serde_json::Value>,
+    ) -> bool {
+        let question_posted = !failed && is_async_question_receipt(&output);
+        if question_posted && !self.pending_tools.contains_key(&call_id) {
+            // Progress events are best effort; recovery renders the saved call by name.
+            return false;
+        }
+        if images.is_empty()
+            && !failed
+            && output == "Plan updated"
+            && !self.pending_tools.contains_key(&call_id)
+        {
+            return false;
+        }
+        let full_index = self
+            .pending_tools
+            .get(&call_id)
+            .copied()
+            .unwrap_or(self.messages.len());
+        let tool = self
+            .messages
+            .get(full_index)
+            .map(|message| tool_call_name(&message.content))
+            .unwrap_or_default();
+        let waiting = tool == "wait_agent";
+        let shell = tool == "exec_command";
+        let unknown = tool.is_empty();
+        let patch = tool == "apply_patch";
+        let job = (shell || tool == "exec_job")
+            .then(|| output["job_id"].as_str().zip(output["status"].as_str()))
+            .flatten();
+        let launch = shell
+            && self.messages.get(full_index).is_some_and(|row| {
+                row.content.lines().next().is_some_and(|header| {
+                    header.rsplit_once(" — ").is_some_and(|(header, _)| {
+                        header.ends_with(language.pick(" — background", " — в фоне"))
+                    })
+                })
+            });
+        if let Some((id, status)) = job
+            && let Ok(id) = uuid::Uuid::parse_str(id)
+        {
+            if launch && matches!(status, "running" | "stopping") {
+                self.job_rows.insert(full_index, id);
+            } else if !launch && status != "running" {
+                transcript::merge_job_updates(jobs, [(id, output.clone())]);
+            }
+        }
+        let job_snapshot = job.is_some() && !launch;
+        let command_result = (shell || unknown)
+            .then(|| output.get("exit_code"))
+            .flatten()
+            .filter(|_| !failed);
+        let files = (patch && !failed)
+            .then(|| output["changed_files"].as_array())
+            .flatten();
+        let full = self.full_tools.entry(full_index).or_default();
+        let result = if command_result.is_some() || job.is_some() || question_posted {
+            String::new()
+        } else {
+            transcript::result_payload(&output, failed)
+        };
+        let preview = || transcript::result_preview(&result, language);
+        let (failed, status, mut details) = if let Some((id, _)) = job {
+            let (state, label) = job_display(&output, language);
+            let mut details = String::new();
+            if !full.ends_with(&format!(" · job_id: {}", short(id, 80))) {
+                let row = format!("│ job_id: {}", short(id, 80));
+                append_tool_details(full, &row);
+                details = row;
+            }
+            if job_snapshot {
+                let snapshot = format!("│ {}: {label}", language.pick("Job", "Задача"));
+                append_tool_details(full, &snapshot);
+                append_tool_details(&mut details, &snapshot);
+            }
+            append_tool_details(&mut details, &preview_job_output(&output, language));
+            if job_snapshot {
+                (false, language.pick("done", "готово").into(), details)
+            } else {
+                (failed || state == ToolState::Failed, label, details)
+            }
+        } else if failed {
+            (true, language.pick("failed", "ошибка").into(), preview())
+        } else if let Some(code) = command_result {
+            let timed_out = output["timed_out"] == true;
+            let status = if timed_out {
+                language.pick("timed out", "время ожидания истекло").into()
+            } else if let Some(code) = code.as_i64() {
+                format!("{} {code}", language.pick("exit", "код выхода"))
+            } else {
+                language.pick("failed", "ошибка").into()
+            };
+            let details = command_output(&output, language);
+            (timed_out || code.as_i64() != Some(0), status, details)
+        } else if let Some(files) = files {
+            let (status, details, expanded) = patch_summary(files, full, language);
+            // Keep the argument summary and the readable diff, not the raw patch envelope.
+            *full = self.messages[full_index]
+                .content
+                .split_once('\n')
+                .map_or_else(String::new, |(_, arguments)| arguments.to_owned());
+            append_tool_details(full, &expanded);
+            (false, status, details)
+        } else if question_posted {
+            (
+                false,
+                language.pick("question sent", "вопрос отправлен").into(),
+                String::new(),
+            )
+        } else if waiting {
+            let (status, label) = match output["status"].as_str() {
+                Some("running") => ("running", language.pick("running", "выполняется")),
+                Some("stopped") => ("stopped", language.pick("stopped", "остановлен")),
+                Some("failed") => ("failed", language.pick("failed", "ошибка")),
+                _ => ("completed", language.pick("completed", "завершён")),
+            };
+            (status == "failed", label.into(), preview())
+        } else {
+            (false, language.pick("done", "готово").into(), preview())
+        };
+        let state = if failed {
+            ToolState::Failed
+        } else if (waiting && output["status"] == "running")
+            || (launch && job.is_some_and(|(_, status)| matches!(status, "running" | "stopping")))
+        {
+            ToolState::Running
+        } else {
+            ToolState::Success
+        };
+        let expanded = if job.is_some() {
+            expanded_job_output(&output, language)
+        } else if command_result.is_some() {
+            expanded_command_output(&output, language)
+        } else if files.is_some() {
+            let mut extra = output;
+            if let Some(fields) = extra.as_object_mut() {
+                fields.remove("changed_files");
+            }
+            if extra.as_object().is_some_and(|fields| fields.is_empty()) {
+                String::new()
+            } else {
+                transcript::expanded_result(&transcript::result_payload(&extra, false))
+            }
+        } else {
+            transcript::expanded_result(&result)
+        };
+        append_tool_details(full, &expanded);
+        if !images.is_empty() {
+            let fallback = format!("[Images: {}]", images.len());
+            if !details
+                .lines()
+                .any(|line| line.trim_start_matches("│ ") == fallback)
+            {
+                append_tool_details(&mut details, &fallback);
+            }
+            if !full
+                .lines()
+                .any(|line| line.trim_start_matches("│ ") == fallback)
+            {
+                append_tool_details(full, &fallback);
+            }
+            self.history_images.insert(full_index, images);
+        }
+        if let Some(index) = self.pending_tools.remove(&call_id) {
+            self.live_tools.remove(&index);
+            let message = &mut self.messages[index];
+            message.role = AppMessageRole::Tool(state);
+            let header_end = message.content.find('\n').unwrap_or(message.content.len());
+            if let Some((header, _)) = message.content[..header_end].rsplit_once(" — ") {
+                message
+                    .content
+                    .replace_range(header.len()..header_end, &format!(" — {status}"));
+            }
+            append_tool_details(&mut message.content, &details);
+            return true;
+        }
+        self.push_tool_message(if details.is_empty() {
+            status
+        } else {
+            format!("{status}\n{details}")
+        });
+        self.messages.last_mut().unwrap().role = AppMessageRole::Tool(state);
+        true
+    }
 }
 
 fn job_display(output: &serde_json::Value, language: Language) -> (ToolState, String) {
@@ -2541,7 +2566,7 @@ mod tests {
         assert!(shown[0].content.contains("diagnostic"));
         assert!(!shown[0].content.contains('\u{1b}'));
         assert!(!shown[0].content.contains("first"));
-        assert!(!app.messages[0].content.contains("updated"));
+        assert!(!app.transcript.messages[0].content.contains("updated"));
         show_progress(
             &mut app,
             AgentEvent::ToolFinished {
@@ -2593,9 +2618,12 @@ mod tests {
         let jpeg = sample_image(image::ImageFormat::Jpeg);
         let mut app = App::default();
         restore_history(&mut app, &history(png.clone()));
-        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.transcript.messages.len(), 2);
         for index in 0..2 {
-            assert_eq!(app.history_images[&index][0].data_url, png.data_url);
+            assert_eq!(
+                app.transcript.history_images[&index][0].data_url,
+                png.data_url
+            );
             for expanded in [false, true] {
                 app.tools_expanded = expanded;
                 assert_eq!(
@@ -2608,13 +2636,13 @@ mod tests {
             }
         }
         assert!(refresh_history(&mut app, &history(jpeg.clone())));
-        assert_eq!(app.history_images[&1][0].data_url, jpeg.data_url);
+        assert_eq!(app.transcript.history_images[&1][0].data_url, jpeg.data_url);
         assert!(!refresh_history(&mut app, &history(jpeg)));
         assert!(refresh_history(
             &mut app,
             &Session::new(SessionId::new("other"))
         ));
-        assert!(app.history_images.is_empty());
+        assert!(app.transcript.history_images.is_empty());
     }
 
     #[tokio::test]
@@ -2683,8 +2711,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert_eq!(app.history_images[&2][0].data_url, image.data_url);
-        assert!(app.messages[2].content.contains("[Images: 1]"));
+        assert_eq!(
+            app.transcript.history_images[&2][0].data_url,
+            image.data_url
+        );
+        assert!(app.transcript.messages[2].content.contains("[Images: 1]"));
         assert!(live_images.lock().unwrap().is_empty());
         show_local_progress(
             &mut app,
@@ -2695,14 +2726,20 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(app.messages.len(), 2);
-        assert_eq!(app.history_images[&1][0].data_url, image.data_url);
-        assert!(!app.history_images.contains_key(&2));
+        assert_eq!(app.transcript.messages.len(), 2);
+        assert_eq!(
+            app.transcript.history_images[&1][0].data_url,
+            image.data_url
+        );
+        assert!(!app.transcript.history_images.contains_key(&2));
         app.push_kodrik_message("Done".into());
         let saved = runner.load_session(id).await.unwrap();
         refresh_history(&mut app, &saved);
-        assert_eq!(app.history_images.len(), 1);
-        assert_eq!(app.history_images[&1][0].data_url, image.data_url);
+        assert_eq!(app.transcript.history_images.len(), 1);
+        assert_eq!(
+            app.transcript.history_images[&1][0].data_url,
+            image.data_url
+        );
         assert!(!refresh_history(&mut app, &saved));
     }
 
@@ -2721,14 +2758,17 @@ mod tests {
         };
         let mut app = App::default();
         restore_history(&mut app, &history("old prefix"));
-        let compact = app.messages[0].content.clone();
+        let compact = app.transcript.messages[0].content.clone();
         assert!(refresh_history(&mut app, &history("new prefix")));
-        assert_eq!(app.messages[0].content, compact);
-        assert!(app.full_tools[&0].contains("new prefix"));
-        assert!(app.full_tools[&0].contains("Output truncated · Full output: /available/output"));
+        assert_eq!(app.transcript.messages[0].content, compact);
+        assert!(app.transcript.full_tools[&0].contains("new prefix"));
+        assert!(
+            app.transcript.full_tools[&0]
+                .contains("Output truncated · Full output: /available/output")
+        );
         assert!(!refresh_history(&mut app, &history("new prefix")));
         reset_session(&mut app);
-        assert!(app.full_tools.is_empty());
+        assert!(app.transcript.full_tools.is_empty());
     }
 
     #[test]
@@ -2752,7 +2792,7 @@ mod tests {
             },
         );
         assert!(
-            app.full_tools[&0].contains(&cmd),
+            app.transcript.full_tools[&0].contains(&cmd),
             "full command must be available"
         );
         assert!(!app.display_messages()[0].content.contains("Ctrl+T"));
@@ -2764,7 +2804,10 @@ mod tests {
         assert!(!expanded.contains("stdout:"));
         let header = "exec_command — /tmp/project — 30s — exit 0";
         assert_eq!(expanded.lines().next(), Some(header));
-        assert_eq!(app.messages[0].content.lines().next(), Some(header));
+        assert_eq!(
+            app.transcript.messages[0].content.lines().next(),
+            Some(header)
+        );
         assert!(!expanded.contains("\nArguments\n"));
         assert!(expanded.ends_with("│ second stdout"));
     }
@@ -2932,18 +2975,25 @@ mod tests {
         assert_eq!(load_language(&path, Language::En).unwrap(), Language::Ru);
         assert_eq!(app.composer.input, "unfinished draft");
         assert_eq!(app.composer.input_cursor, cursor);
-        assert_eq!(app.messages[0].content, "original message");
-        assert_eq!(app.messages[1].content, "model text");
-        assert_eq!(app.streaming_message, Some(1));
+        assert_eq!(app.transcript.messages[0].content, "original message");
+        assert_eq!(app.transcript.messages[1].content, "model text");
+        assert_eq!(app.transcript.streaming_message, Some(1));
         assert_eq!(app.scroll, 4);
         assert!(matches!(app.status, Status::Working));
-        assert!(app.messages.last().unwrap().content.contains("русский"));
+        assert!(
+            app.transcript
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .contains("русский")
+        );
         for input in ["/language", "/language de", "/language ru extra"] {
             assert!(handle_language_command(&mut app, input, &path));
             assert_eq!(app.language, Language::Ru);
             assert_eq!(load_language(&path, Language::En).unwrap(), Language::Ru);
             assert_eq!(
-                app.messages.last().unwrap().content,
+                app.transcript.messages.last().unwrap().content,
                 "Использование: /language en|ru"
             );
         }
@@ -2954,7 +3004,7 @@ mod tests {
         reset_session(&mut app);
         assert_eq!(app.language, Language::Ru);
         assert_eq!(app.model, "model-id");
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
         assert!(matches!(app.status, Status::Ready));
     }
 
@@ -2970,7 +3020,7 @@ mod tests {
         assert!(handle_language_command(&mut app, "/language en", &path));
         assert_eq!(app.language, Language::Ru);
         assert!(
-            app.messages[0]
+            app.transcript.messages[0]
                 .content
                 .starts_with("Не удалось сохранить язык интерфейса:")
         );
@@ -3019,8 +3069,11 @@ mod tests {
             Some(3000)
         );
         show_progress(&mut app, AgentEvent::TextDelta(" continues".into()));
-        assert_eq!(app.messages.len(), 1);
-        assert_eq!(app.messages[0].content, "partial reply continues");
+        assert_eq!(app.transcript.messages.len(), 1);
+        assert_eq!(
+            app.transcript.messages[0].content,
+            "partial reply continues"
+        );
         show_progress(
             &mut app,
             AgentEvent::Compaction("Compacting conversation context…".into()),
@@ -3032,22 +3085,25 @@ mod tests {
     fn compaction_progress_preserves_streaming_reply() {
         let mut app = App::default();
         show_progress(&mut app, AgentEvent::TextDelta("partial reply".into()));
-        let streaming = app.streaming_message;
+        let streaming = app.transcript.streaming_message;
         show_progress(
             &mut app,
             AgentEvent::Compaction("Compacting conversation context…".into()),
         );
         assert!(app.compacting);
-        assert_eq!(app.streaming_message, streaming);
-        assert_eq!(app.messages.len(), 1);
-        assert_eq!(app.messages[0].content, "partial reply");
+        assert_eq!(app.transcript.streaming_message, streaming);
+        assert_eq!(app.transcript.messages.len(), 1);
+        assert_eq!(app.transcript.messages[0].content, "partial reply");
         show_progress(
             &mut app,
             AgentEvent::Compaction("Context compacted; continuing…".into()),
         );
         assert!(!app.compacting);
         show_progress(&mut app, AgentEvent::TextDelta(" continues".into()));
-        assert_eq!(app.messages[0].content, "partial reply continues");
+        assert_eq!(
+            app.transcript.messages[0].content,
+            "partial reply continues"
+        );
     }
 
     #[test]
@@ -3061,7 +3117,7 @@ mod tests {
             AgentEvent::Retrying("Request failed. Retry 2/3 in 4 sec".into()),
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "Ошибка запроса. Повтор 2/3 через 4 с"
         );
         show_progress(
@@ -3078,7 +3134,7 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[1].content,
+            app.transcript.messages[1].content,
             "код выхода 1\n│ unchanged error detail"
         );
         app.update_plan(
@@ -3116,7 +3172,7 @@ mod tests {
                     title: title.map(str::to_owned),
                 },
             );
-            assert_eq!(app.messages.last().unwrap().content, expected);
+            assert_eq!(app.transcript.messages.last().unwrap().content, expected);
         }
     }
 
@@ -3141,9 +3197,9 @@ mod tests {
                 title: None,
             },
         );
-        assert_eq!(app.messages[0].content, "new topic");
-        assert_eq!(app.messages[1].content, "queued correction");
-        assert_eq!(app.messages.len(), 3);
+        assert_eq!(app.transcript.messages[0].content, "new topic");
+        assert_eq!(app.transcript.messages[1].content, "queued correction");
+        assert_eq!(app.transcript.messages.len(), 3);
         assert_eq!(app.composer.input, "unfinished draft");
         assert_eq!(app.context_tokens, None);
         assert_eq!(app.session.as_ref().unwrap().as_str(), "new-session");
@@ -3174,8 +3230,8 @@ mod tests {
             }));
         }
         assert!(refresh_history(&mut app, &target));
-        assert_eq!(app.messages[0].content, "target history");
-        assert_eq!(app.messages[1].content, "source request");
+        assert_eq!(app.transcript.messages[0].content, "target history");
+        assert_eq!(app.transcript.messages[1].content, "source request");
         assert_eq!(app.composer.input, "unfinished draft");
     }
 
@@ -3185,11 +3241,12 @@ mod tests {
         show_progress(&mut app, AgentEvent::TextDelta("broken partial".into()));
         app.push_user_message("correction".into());
         show_progress(&mut app, AgentEvent::Retrying("Retry 1/3".into()));
-        assert!(app.streaming_message.is_none());
+        assert!(app.transcript.streaming_message.is_none());
         show_progress(&mut app, AgentEvent::TextDelta("new answer".into()));
-        app.finish_stream("completed answer".into());
+        app.transcript.finish_stream("completed answer".into());
         assert_eq!(
-            app.messages
+            app.transcript
+                .messages
                 .iter()
                 .map(|m| m.content.as_str())
                 .collect::<Vec<_>>(),
@@ -3202,22 +3259,22 @@ mod tests {
         let mut app = App::default();
         show_progress(&mut app, AgentEvent::TextDelta("Проверяю ".into()));
         show_progress(&mut app, AgentEvent::TextDelta("файлы".into()));
-        assert_eq!(app.messages.len(), 1);
-        assert_eq!(app.messages[0].content, "Проверяю файлы");
+        assert_eq!(app.transcript.messages.len(), 1);
+        assert_eq!(app.transcript.messages[0].content, "Проверяю файлы");
         show_progress(
             &mut app,
             AgentEvent::Message(crate::agent::AssistantMessage {
                 content: "Проверяю файлы.".into(),
             }),
         );
-        assert_eq!(app.messages.len(), 1);
-        assert_eq!(app.messages[0].content, "Проверяю файлы.");
+        assert_eq!(app.transcript.messages.len(), 1);
+        assert_eq!(app.transcript.messages[0].content, "Проверяю файлы.");
         show_progress(&mut app, AgentEvent::TextDelta("Гото".into()));
         show_progress(&mut app, AgentEvent::TextDelta("во".into()));
-        app.finish_stream("Готово!".into());
-        assert_eq!(app.messages.len(), 2);
-        assert_eq!(app.messages[1].content, "Готово!");
-        assert!(app.streaming_message.is_none());
+        app.transcript.finish_stream("Готово!".into());
+        assert_eq!(app.transcript.messages.len(), 2);
+        assert_eq!(app.transcript.messages[1].content, "Готово!");
+        assert!(app.transcript.streaming_message.is_none());
     }
 
     #[test]
@@ -3244,15 +3301,19 @@ mod tests {
             }),
         );
         show_progress(&mut app, AgentEvent::TextDelta("Corrected ".into()));
-        app.finish_stream("Corrected reply".into());
+        app.transcript.finish_stream("Corrected reply".into());
         assert_eq!(
-            app.messages
+            app.transcript
+                .messages
                 .iter()
                 .map(|m| m.content.as_str())
                 .collect::<Vec<_>>(),
             ["Old reply", "correction", "Corrected reply"]
         );
-        assert!(matches!(app.messages[1].role, AppMessageRole::User));
+        assert!(matches!(
+            app.transcript.messages[1].role,
+            AppMessageRole::User
+        ));
     }
 
     #[test]
@@ -3270,7 +3331,7 @@ mod tests {
             },
         );
         assert!(show_progress(&mut app, AgentEvent::InputConsumed));
-        assert!(app.streaming_message.is_none());
+        assert!(app.transcript.streaming_message.is_none());
         show_progress(
             &mut app,
             AgentEvent::ToolFinished {
@@ -3280,9 +3341,10 @@ mod tests {
             },
         );
         show_progress(&mut app, AgentEvent::TextDelta("new".into()));
-        app.finish_stream("corrected answer".into());
+        app.transcript.finish_stream("corrected answer".into());
         assert_eq!(
-            app.messages
+            app.transcript
+                .messages
                 .iter()
                 .map(|m| m.content.as_str())
                 .collect::<Vec<_>>(),
@@ -3324,8 +3386,8 @@ mod tests {
                 },
             );
         }
-        assert_eq!(app.messages.len(), 1);
-        assert_eq!(app.messages[0].content, "Inspection finished");
+        assert_eq!(app.transcript.messages.len(), 1);
+        assert_eq!(app.transcript.messages[0].content, "Inspection finished");
         assert_eq!(app.plan.as_deref(), Some("Plan · 1/1 · ✓ Inspect"));
     }
 
@@ -3373,7 +3435,7 @@ mod tests {
             assert!(refresh_history(&mut app, &session));
             assert_eq!(app.plan.as_deref(), Some(expected));
             assert_eq!(
-                app.messages.len(),
+                app.transcript.messages.len(),
                 match id {
                     "3" => 1,
                     "4" => 2,
@@ -3500,11 +3562,11 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "wait_agent — running\n│ {\n│ \"status\": \"running\"\n│ }"
         );
         assert!(matches!(
-            app.messages[0].role,
+            app.transcript.messages[0].role,
             AppMessageRole::Tool(ToolState::Running)
         ));
     }
@@ -3521,7 +3583,7 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "mcp__example__search · laptop — running\n⌕ filter: {…} · limit: 3 · query: first second"
         );
         show_progress(
@@ -3533,7 +3595,7 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "mcp__example__search · laptop — done\n⌕ filter: {…} · limit: 3 · query: first second\n│ {\n│ \"results\": [\n│ \"result sentinel\"\n│ ]\n+ 1 line (Ctrl+T to expand)"
         );
         app.tools_expanded = true;
@@ -3563,11 +3625,11 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "view_image · laptop — failed\n◉ path: screenshot.png\n│ Image not found"
         );
         assert!(matches!(
-            app.messages[0].role,
+            app.transcript.messages[0].role,
             AppMessageRole::Tool(ToolState::Failed)
         ));
     }
@@ -3677,9 +3739,9 @@ mod tests {
             let call_id = index.to_string();
             show_progress(&mut app, AgentEvent::ToolStarted { call_id:call_id.clone(), name:"exec_command".into(), arguments:input });
             show_progress(&mut app, AgentEvent::ToolFinished { call_id, failed:output["error"].is_string(), output });
-            assert_eq!(app.messages[index].content, format!("{header}\n{body}"));
-            assert!(matches!(&app.messages[index].role, AppMessageRole::Tool(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)));
-            assert!(!app.full_tools[&index].contains('"'));
+            assert_eq!(app.transcript.messages[index].content, format!("{header}\n{body}"));
+            assert!(matches!(&app.transcript.messages[index].role, AppMessageRole::Tool(actual) if std::mem::discriminant(actual) == std::mem::discriminant(&state)));
+            assert!(!app.transcript.full_tools[&index].contains('"'));
         }
     }
 
@@ -3703,7 +3765,7 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "exec_command · mac — exit 0\n$ echo first\necho second"
         );
         show_progress(
@@ -3715,7 +3777,7 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[1].content,
+            app.transcript.messages[1].content,
             "wait_agent — running\n↳ agent_id: reviewer · timeout: 10s"
         );
         show_progress(
@@ -3726,10 +3788,10 @@ mod tests {
                 output: serde_json::json!({"agents": [{"status": "completed", "result": "raw sentinel"}]}),
             },
         );
-        assert!(app.messages[1].content.starts_with(
+        assert!(app.transcript.messages[1].content.starts_with(
             "wait_agent — completed\n↳ agent_id: reviewer · timeout: 10s\n│ {\n│ \"agents\": ["
         ));
-        assert!(app.full_tools[&1].contains("raw sentinel"));
+        assert!(app.transcript.full_tools[&1].contains("raw sentinel"));
     }
 
     #[test]
@@ -3751,13 +3813,13 @@ mod tests {
                 output: serde_json::json!({"exit_code": 1, "stdout": "first\nsecond\nthird\nfourth\nfifth", "stderr": ""}),
             },
         );
-        assert_eq!(app.messages.len(), 1);
+        assert_eq!(app.transcript.messages.len(), 1);
         assert_eq!(
             app.display_messages()[0].content,
             "exec_command — 30s — exit 1\n$ cargo test -q\n│ first\n│ second\n│ third\n│ fourth\n+ 1 line (Ctrl+T to expand)"
         );
         assert!(matches!(
-            app.messages[0].role,
+            app.transcript.messages[0].role,
             AppMessageRole::Tool(ToolState::Failed)
         ));
     }
@@ -3783,15 +3845,21 @@ mod tests {
                 output: serde_json::json!({"exit_code": 0}),
             }
         ));
-        assert_eq!(app.messages.len(), 2);
-        assert_eq!(app.messages[0].content, "exec_command — exit 0\n$ a");
-        assert_eq!(app.messages[1].content, "exec_command — running\n$ b");
+        assert_eq!(app.transcript.messages.len(), 2);
+        assert_eq!(
+            app.transcript.messages[0].content,
+            "exec_command — exit 0\n$ a"
+        );
+        assert_eq!(
+            app.transcript.messages[1].content,
+            "exec_command — running\n$ b"
+        );
         assert!(matches!(
-            app.messages[0].role,
+            app.transcript.messages[0].role,
             AppMessageRole::Tool(ToolState::Success)
         ));
         assert!(matches!(
-            app.messages[1].role,
+            app.transcript.messages[1].role,
             AppMessageRole::Tool(ToolState::Running)
         ));
     }
@@ -3846,10 +3914,10 @@ mod tests {
             },
         );
         assert_eq!(
-            app.messages[0].content,
+            app.transcript.messages[0].content,
             "apply_patch — /project — Edited 2 files (+2 -1)\nΔ patch: src/main.rs, new.txt\n│ src/main.rs  +1 -1\n│ new.txt  +1 -0\n│ *** Update File: src/main.rs\n│ @@\n│ -    before()\n│ +    after()\n│ *** Add File: new.txt\n│ +hello"
         );
-        let rendered = ui::message_text(&app.messages[0]);
+        let rendered = ui::message_text(&app.transcript.messages[0]);
         use ratatui::style::Color;
         for (row, color) in [(6, Color::Red), (7, Color::Green)] {
             assert_eq!(
@@ -3861,7 +3929,7 @@ mod tests {
         assert_eq!(rendered.lines[3].spans[2].style.fg, Some(Color::Green));
         assert_eq!(rendered.lines[3].spans[3].style.fg, Some(Color::Red));
         let compact = app.display_messages()[0].content.clone();
-        assert_eq!(compact, app.messages[0].content);
+        assert_eq!(compact, app.transcript.messages[0].content);
         app.tools_expanded = true;
         assert_eq!(app.display_messages()[0].content, compact);
     }
@@ -3892,18 +3960,18 @@ mod tests {
             );
         }
         assert!(
-            app.messages[0]
+            app.transcript.messages[0]
                 .content
                 .starts_with("apply_patch · macbook-pro — Added file.txt (+6 -0)")
         );
         assert!(
-            app.messages[0]
+            app.transcript.messages[0]
                 .content
                 .ends_with("+ 1 line (Ctrl+T to expand)")
         );
-        assert!(!app.messages[0].content.contains("+last"));
+        assert!(!app.transcript.messages[0].content.contains("+last"));
         assert_eq!(
-            app.messages[1].content,
+            app.transcript.messages[1].content,
             "apply_patch · macbook-pro — No changes\nΔ patch: file.txt"
         );
         app.tools_expanded = true;
@@ -3912,6 +3980,6 @@ mod tests {
         assert!(!expanded[0].content.contains("*** Begin Patch"));
         assert!(!expanded[0].content.contains("*** End Patch"));
         assert!(!expanded[0].content.contains("changed_files"));
-        assert_eq!(expanded[1].content, app.messages[1].content);
+        assert_eq!(expanded[1].content, app.transcript.messages[1].content);
     }
 }

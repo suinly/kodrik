@@ -30,10 +30,10 @@ fn remote_finished_history_restores_without_run_metadata() {
     };
     assert_eq!((work.finish - work.start).num_seconds(), 73);
     assert!(matches!(
-        app.messages[work.first].role,
+        app.transcript.messages[work.first].role,
         AppMessageRole::Tool(_)
     ));
-    assert_eq!(app.messages[work.last].content, "server answer");
+    assert_eq!(app.transcript.messages[work.last].content, "server answer");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn remote_live_tool_output_survives_refresh_and_is_replaced_by_final() {
     assert!(shown[1].content.contains("remote warning"));
     assert!(app.tools_expanded);
     assert!(
-        app.streaming_message.is_none(),
+        app.transcript.streaming_message.is_none(),
         "committed text was duplicated"
     );
 
@@ -163,7 +163,7 @@ fn remote_stop_reasons_follow_interface_language() {
             view.run = Some(json!({"phase":"Cancelled", "blocked_reason":reason}));
             remote::project(&mut app, &view).unwrap();
             assert_eq!(
-                app.messages.last().unwrap().content,
+                app.transcript.messages.last().unwrap().content,
                 language.pick(reason, russian)
             );
             assert!(matches!(app.status, Status::Stopped));
@@ -289,27 +289,27 @@ fn remote_accepted_input_moves_through_queued_and_committed_snapshots_once() {
             .as_deref(),
             Some("same question")
         );
-        assert_eq!(app.messages.len(), index);
+        assert_eq!(app.transcript.messages.len(), index);
         assert_eq!(app.waiting_messages, ["same question"]);
         view.run = Some(json!({"busy":true,"queued":[{"text":"same question"}]}));
         remote::project(&mut app, &view).unwrap();
         assert_eq!(app.waiting_messages, ["same question"]);
-        assert_eq!(app.messages.len(), index);
+        assert_eq!(app.transcript.messages.len(), index);
         view.messages
             .push(json!({"role":"user", "parts":[{"type":"text", "text":"same question"}]}));
         view.run = Some(json!({"busy":true,"queued":[]}));
         remote::project(&mut app, &view).unwrap();
         assert!(app.waiting_messages.is_empty());
-        assert_eq!(app.messages.len(), index + 1);
+        assert_eq!(app.transcript.messages.len(), index + 1);
         remote::project(&mut app, &view).unwrap();
         assert_eq!(
-            app.messages.len(),
+            app.transcript.messages.len(),
             index + 1,
             "reloading must be idempotent"
         );
     }
     assert_eq!(
-        app.messages.len(),
+        app.transcript.messages.len(),
         2,
         "intentional repeated prompts must survive"
     );
@@ -364,6 +364,7 @@ fn restored_tool_results_do_not_treat_null_error_as_failure() {
         let mut app = App::default();
         restore_history(&mut app, &session);
         let row = app
+            .transcript
             .messages
             .iter()
             .find(|row| matches!(row.role, AppMessageRole::Tool(_)))
@@ -394,6 +395,7 @@ fn remote_projection_preserves_successful_spawn_with_null_error_and_real_errors(
     let mut app = App::default();
     remote::project(&mut app, &view).unwrap();
     let tools: Vec<_> = app
+        .transcript
         .messages
         .iter()
         .filter(|row| matches!(row.role, AppMessageRole::Tool(_)))
@@ -453,16 +455,28 @@ fn server_projection_preserves_draft_versions_tools_and_live_status() {
     assert_eq!(app.composer.input, "unsent draft");
     assert_eq!(app.composer.input_cursor, 3);
     assert_eq!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .filter(|m| m.role == AppMessageRole::User)
             .count(),
         1
     );
-    assert!(app.messages.iter().any(|m| m.content == "server answer"));
-    assert!(app.messages.iter().any(|m| m.content == "partial reply"));
     assert!(
-        app.messages
+        app.transcript
+            .messages
+            .iter()
+            .any(|m| m.content == "server answer")
+    );
+    assert!(
+        app.transcript
+            .messages
+            .iter()
+            .any(|m| m.content == "partial reply")
+    );
+    assert!(
+        app.transcript
+            .messages
             .iter()
             .any(|m| matches!(m.role, AppMessageRole::Tool(ToolState::Success)))
     );
@@ -490,7 +504,8 @@ fn native_controls_remain_usable_with_large_approval_and_unavailable_review() {
         Some(arguments.as_str())
     );
     assert!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .any(|row| row.role == AppMessageRole::Approval
                 && row.content.contains("exact private patch")
@@ -503,7 +518,8 @@ fn native_controls_remain_usable_with_large_approval_and_unavailable_review() {
     assert!(matches!(app.status, Status::Working));
     assert!(app.approval.is_none());
     assert!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .any(|row| row.content.contains("/deny large-call")
                 && row.content.contains("Allow is unavailable"))
@@ -523,7 +539,8 @@ fn environment_pause_keeps_ui_writable_and_explains_new_message() {
         Status::Working | Status::Recovering | Status::Stopping
     ));
     assert!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .any(|m| m.content.contains("new message") || m.content.contains("новое сообщение"))
     );
@@ -538,6 +555,7 @@ fn remote_history_exposes_origin_without_inserting_an_assistant_notice() {
     let mut app = App::default();
     remote::project(&mut app, &view).unwrap();
     let text = app
+        .transcript
         .messages
         .iter()
         .map(|row| row.content.as_str())
@@ -561,6 +579,7 @@ fn remote_tool_display_uses_short_name_and_device_without_internal_ids() {
     let mut app = App::default();
     remote::project(&mut app, &view).unwrap();
     let text = app
+        .transcript
         .messages
         .iter()
         .map(|row| row.content.as_str())
@@ -586,6 +605,7 @@ fn remote_background_shell_shows_device_status_and_expandable_output() {
     let mut app = App::default();
     remote::project(&mut app, &view).unwrap();
     let row = app
+        .transcript
         .messages
         .iter()
         .find(|row| matches!(row.role, AppMessageRole::Tool(_)))
@@ -617,6 +637,7 @@ fn remote_tool_projection_uses_the_same_header_and_argument_rows() {
     let mut app = App::default();
     remote::project(&mut app, &view).unwrap();
     let row = app
+        .transcript
         .messages
         .iter()
         .find(|row| matches!(row.role, AppMessageRole::Tool(_)))
@@ -656,7 +677,8 @@ fn remote_controls_do_not_become_user_messages_and_status_is_visible() {
         Some("/attach")
     );
     assert!(
-        !app.messages
+        !app.transcript
+            .messages
             .iter()
             .any(|row| row.role == AppMessageRole::User && row.content == "/attach")
     );
@@ -706,21 +728,24 @@ fn projected_user_parts_stay_one_turn_and_equal_snapshot_has_no_duplicate_live_o
     remote::project(&mut app, &view).unwrap();
     assert_eq!(app.approval_choice, Some(2));
     assert_eq!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .filter(|row| row.role == AppMessageRole::User)
             .count(),
         1
     );
     assert_eq!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .filter(|row| row.content == "partial reply")
             .count(),
         1
     );
     assert_eq!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .filter(|row| row.role == AppMessageRole::Approval)
             .count(),
@@ -1785,12 +1810,14 @@ fn remote_transcript_rebuilds_full_tool_data_without_stale_indices() {
     let mut view = snapshot();
     remote::project(&mut app, &view).unwrap();
     assert!(
-        app.full_tools
+        app.transcript
+            .full_tools
             .values()
             .any(|text| text.contains("contents"))
     );
     assert!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .any(|message| message.content.ends_with("│ contents"))
     );
@@ -1818,7 +1845,8 @@ fn remote_transcript_rebuilds_full_tool_data_without_stale_indices() {
     assert!(tool.content.ends_with("│ fifth line\n│ sixth line"));
     assert!(!tool.content.contains("Ctrl+T"));
     assert!(
-        !app.full_tools
+        !app.transcript
+            .full_tools
             .values()
             .any(|text| text.contains("contents"))
     );

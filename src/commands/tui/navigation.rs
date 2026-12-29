@@ -36,7 +36,8 @@ impl Navigation {
 
 impl App {
     pub fn selected_user_turn(&self) -> Option<usize> {
-        self.messages
+        self.transcript
+            .messages
             .get(..self.navigation.selected?)
             .map(|messages| {
                 messages
@@ -55,6 +56,7 @@ impl App {
             return;
         }
         if let Some((index, _)) = self
+            .transcript
             .messages
             .iter()
             .enumerate()
@@ -73,6 +75,7 @@ impl App {
             return false;
         }
         let users = self
+            .transcript
             .messages
             .iter()
             .filter(|message| message.role == AppMessageRole::User)
@@ -150,11 +153,12 @@ impl App {
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') => {
                     let previous = matches!(key.code, KeyCode::Up | KeyCode::Char('k'));
                     let next = if previous {
-                        self.messages[..selected]
+                        self.transcript.messages[..selected]
                             .iter()
                             .rposition(|message| message.role == AppMessageRole::User)
                     } else {
-                        self.messages
+                        self.transcript
+                            .messages
                             .iter()
                             .enumerate()
                             .skip(selected + 1)
@@ -167,12 +171,12 @@ impl App {
                     }
                 }
                 KeyCode::Enter => {
-                    self.composer.input = self.messages[selected].content.clone();
+                    self.composer.input = self.transcript.messages[selected].content.clone();
                     self.composer.input_cursor = self.composer.input.len();
                     self.composer.commands_dismissed = true;
                     self.navigation.editing = Some(Edit {
                         source: self.session.clone(),
-                        user_turn: self.messages[..selected]
+                        user_turn: self.transcript.messages[..selected]
                             .iter()
                             .filter(|message| message.role == AppMessageRole::User)
                             .count(),
@@ -220,6 +224,7 @@ impl App {
             .is_some_and(|last| now.duration_since(last) <= Duration::from_millis(500))
         {
             if let Some(turn) = self
+                .transcript
                 .messages
                 .iter()
                 .filter(|message| message.role == AppMessageRole::User)

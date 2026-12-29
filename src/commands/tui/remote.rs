@@ -2177,10 +2177,17 @@ mod binding_tests {
                 .input(&mut app, "/audit status".into(), false)
                 .await
                 .unwrap();
-            assert!(app.messages.last().unwrap().content.contains(language.pick(
-                "Current server tool mode",
-                "Текущий режим инструментов на сервере"
-            )));
+            assert!(
+                app.transcript
+                    .messages
+                    .last()
+                    .unwrap()
+                    .content
+                    .contains(language.pick(
+                        "Current server tool mode",
+                        "Текущий режим инструментов на сервере"
+                    ))
+            );
             remote.attach(&mut app).await.unwrap();
             assert!(remote.binding.is_none());
             let details = &app.remote_grant.as_ref().unwrap().details;
@@ -2255,7 +2262,8 @@ mod binding_tests {
             remote.decide_grant(&mut app, false).await.unwrap();
             assert!(remote.pending.is_none() && remote.binding.is_none());
             assert!(
-                app.messages
+                app.transcript
+                    .messages
                     .last()
                     .unwrap()
                     .content
@@ -2266,7 +2274,8 @@ mod binding_tests {
                 .await
                 .unwrap();
             assert!(
-                app.messages
+                app.transcript
+                    .messages
                     .last()
                     .unwrap()
                     .content
@@ -2325,10 +2334,10 @@ mod binding_tests {
         let mut app = App::default();
         project(&mut app, &snapshot).unwrap();
         project(&mut app, &snapshot).unwrap();
-        assert_eq!(app.messages.len(), 2);
-        assert!(app.messages[0].role == AppMessageRole::QuestionReply);
-        assert_eq!(app.messages[0].content, "> Which way?\n\nEast");
-        assert_eq!(app.messages[1].content, "Heading east.");
+        assert_eq!(app.transcript.messages.len(), 2);
+        assert!(app.transcript.messages[0].role == AppMessageRole::QuestionReply);
+        assert_eq!(app.transcript.messages[0].content, "> Which way?\n\nEast");
+        assert_eq!(app.transcript.messages[1].content, "Heading east.");
     }
 
     #[test]
@@ -2397,9 +2406,16 @@ mod binding_tests {
         assert_eq!(result.content.images[0].data_url, image.data_url);
         let mut app = App::default();
         project(&mut app, &snapshot).unwrap();
-        assert!(app.history_images.is_empty());
+        assert!(app.transcript.history_images.is_empty());
         project_with_previews(&mut app, &snapshot, Some(&previews)).unwrap();
-        assert_eq!(app.history_images.values().map(Vec::len).sum::<usize>(), 2);
+        assert_eq!(
+            app.transcript
+                .history_images
+                .values()
+                .map(Vec::len)
+                .sum::<usize>(),
+            2
+        );
 
         // A newly selected/rejoined session must not reuse previews from the old epoch.
         let empty = RemoteChatSnapshot {
@@ -2436,14 +2452,14 @@ mod binding_tests {
             .unwrap();
             project(&mut app, &snapshot).unwrap();
             assert_eq!(
-                app.messages[0].content,
+                app.transcript.messages[0].content,
                 language.pick(
                     "Compare [Image 3] and [Image 4]\n[Attachment: report.pdf — available in server history]",
                     "Compare [Image 3] and [Image 4]\n[Вложение: report.pdf — доступно в истории на сервере]",
                 )
             );
             assert!(
-                app.messages[1]
+                app.transcript.messages[1]
                     .content
                     .contains(language.pick("Photo 1", "Фото 1"))
             );
@@ -2471,6 +2487,7 @@ mod binding_tests {
                 })).unwrap();
                 project(&mut app, &snapshot).unwrap();
                 let text = app
+                    .transcript
                     .messages
                     .iter()
                     .map(|row| row.content.as_str())
@@ -2520,14 +2537,16 @@ mod binding_tests {
             };
             report_disconnect(&mut app, Err(anyhow::anyhow!("raw diagnostic")));
             assert!(
-                app.messages
+                app.transcript
+                    .messages
                     .last()
                     .unwrap()
                     .content
                     .starts_with(disconnected)
             );
             assert!(
-                app.messages
+                app.transcript
+                    .messages
                     .last()
                     .unwrap()
                     .content
@@ -2541,6 +2560,7 @@ mod binding_tests {
             })).unwrap();
             project(&mut app, &snapshot).unwrap();
             let text = app
+                .transcript
                 .messages
                 .iter()
                 .map(|row| row.content.as_str())
@@ -2566,7 +2586,7 @@ mod binding_tests {
             &mut app,
             Err(anyhow::anyhow!("socket failed\u{1b}[31m").context("transport stopped")),
         );
-        let text = &app.messages.last().unwrap().content;
+        let text = &app.transcript.messages.last().unwrap().content;
         assert!(text.contains("transport stopped"), "{text}");
         assert!(text.contains("socket failed"), "{text}");
         assert!(!text.contains('\u{1b}'), "terminal control leaked");
@@ -3110,17 +3130,19 @@ fn project_snapshot(
     versions: Versions,
 ) -> anyhow::Result<()> {
     if let Some(index) = app
+        .transcript
         .streaming_message
         .take()
-        .filter(|index| *index < app.messages.len())
+        .filter(|index| *index < app.transcript.messages.len())
     {
-        app.messages.remove(index);
+        app.transcript.messages.remove(index);
         app.remove_full_tool(index);
     }
-    app.messages
+    app.transcript
+        .messages
         .retain(|row| row.role != AppMessageRole::Approval);
-    app.full_tools.clear();
-    app.live_tools.clear();
+    app.transcript.full_tools.clear();
+    app.transcript.live_tools.clear();
     refresh_history(app, session);
     app.versions = versions;
     let run = snapshot.run.as_ref().unwrap_or(&serde_json::Value::Null);
@@ -3188,9 +3210,9 @@ fn project_snapshot(
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            let index = app.messages.len();
+            let index = app.transcript.messages.len();
             app.push_kodrik_message(text.into());
-            app.streaming_message = Some(index);
+            app.transcript.streaming_message = Some(index);
         }
     }
     let preview = &run["live"]["tool_output"];

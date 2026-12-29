@@ -61,7 +61,9 @@ impl Pages {
         F: Future<Output = Result> + Send + 'static,
     {
         let keep = if self.startup {
-            app.overlay.sessions().is_none() && app.recent.is_some() && app.messages.is_empty()
+            app.overlay.sessions().is_none()
+                && app.recent.is_some()
+                && app.transcript.messages.is_empty()
         } else {
             app.overlay.sessions().is_some() && app.sessions_loading
         };
@@ -69,7 +71,7 @@ impl Pages {
             task.abort();
         }
         let Some(rows) = app.overlay.sessions() else {
-            if app.messages.is_empty()
+            if app.transcript.messages.is_empty()
                 && app.recent.is_none()
                 && self.page.is_none()
                 && app.remote_grant.is_none()

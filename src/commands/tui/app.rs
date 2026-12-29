@@ -255,7 +255,6 @@ pub struct App {
     pub(super) wakeup_countdown: Option<String>,
     pub(super) background_jobs: usize,
     pub(super) job_updates: HashMap<uuid::Uuid, serde_json::Value>,
-    pub(super) job_rows: HashMap<usize, uuid::Uuid>,
     pub(super) session_generation: String,
     pub(super) stats_report: Option<String>,
     pub compacting: bool,
@@ -272,12 +271,7 @@ pub struct App {
     pub(super) session_title: Option<String>,
     pub versions: HashMap<usize, crate::agent::session::branches::MessageVersions>,
     pub navigation: super::navigation::Navigation,
-    pub messages: Vec<AppMessage>,
-    /// Images in confirmed transcript rows, keyed by index in `messages`.
-    pub history_images: HashMap<usize, Vec<crate::agent::Image>>,
-    pub full_tools: HashMap<usize, String>,
-    /// Ephemeral output for running tool rows, keyed by index in `messages`.
-    pub(super) live_tools: HashMap<usize, crate::agent::tools::exec_command::LiveOutput>,
+    pub(super) transcript: TranscriptState,
     pub tools_expanded: bool,
     pub plan: Option<String>,
     pub plan_details: String,
@@ -290,8 +284,6 @@ pub struct App {
     pub(super) pending_question: Option<crate::agent::tools::ask_user::VisibleQuestion>,
     pub plan_completed: bool,
     pub generation_preview: String,
-    pub streaming_message: Option<usize>,
-    pub pending_tools: HashMap<String, usize>,
     pub shown_approvals: HashMap<String, String>,
     pub approval_session: Option<crate::agent::session::SessionId>,
     pub approval: Option<crate::agent::command_audit::CommandApproval>,
@@ -331,6 +323,109 @@ pub(super) struct QueuedDraft {
     images: Vec<crate::agent::Image>,
     markers: Vec<(Range<usize>, Option<String>)>,
     next_image_id: usize,
+}
+
+#[derive(Default)]
+pub(super) struct TranscriptState {
+    pub messages: Vec<AppMessage>,
+    /// Images in confirmed transcript rows, keyed by index in `messages`.
+    pub history_images: HashMap<usize, Vec<crate::agent::Image>>,
+    pub full_tools: HashMap<usize, String>,
+    pub(super) job_rows: HashMap<usize, uuid::Uuid>,
+    /// Ephemeral output for running tool rows, keyed by index in `messages`.
+    pub(super) live_tools: HashMap<usize, crate::agent::tools::exec_command::LiveOutput>,
+    pub streaming_message: Option<usize>,
+    pub pending_tools: HashMap<String, usize>,
+}
+
+impl TranscriptState {
+    pub fn finish_stream(&mut self, content: String) {
+        if let Some(index) = self.streaming_message.take() {
+            self.messages[index].content = content;
+        } else {
+            self.push_kodrik_message(content);
+        }
+    }
+
+    pub fn push_kodrik_message(&mut self, content: String) {
+        self.messages.push(AppMessage {
+            role: AppMessageRole::Kodrik,
+            content,
+        });
+    }
+
+    pub fn push_tool_message(&mut self, content: String) {
+        self.messages.push(AppMessage {
+            role: AppMessageRole::Tool(ToolState::Running),
+            content,
+        });
+    }
+
+    pub(super) fn push_user(&mut self, content: String, images: Vec<crate::agent::Image>) {
+        let index = self.messages.len();
+        self.messages.push(AppMessage {
+            role: AppMessageRole::User,
+            content,
+        });
+        if !images.is_empty() {
+            self.history_images.insert(index, images);
+        }
+    }
+
+    pub(super) fn push_user_with_images(&mut self, text: &str, images: Vec<crate::agent::Image>) {
+        self.push_user(super::waiting_summary(text, images.len()), images);
+    }
+}
+
+pub(super) fn format_plan(
+    language: Language,
+    plan: crate::agent::tools::TaskPlan,
+    plan_details: &mut String,
+) -> (Option<String>, bool) {
+    let completed = plan.is_completed();
+    if plan.plan.is_empty() {
+        return (None, completed);
+    }
+    use crate::agent::tools::StepStatus;
+    let current = plan
+        .plan
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.status == StepStatus::InProgress)
+        .or_else(|| {
+            plan.plan
+                .iter()
+                .enumerate()
+                .find(|(_, step)| step.status == StepStatus::Pending)
+        })
+        .unwrap_or((plan.plan.len() - 1, plan.plan.last().unwrap()));
+    let marker = if completed { "✓" } else { "→" };
+    let content = format!(
+        "{} · {}/{} · {marker} {}",
+        language.pick("Plan", "План"),
+        current.0 + 1,
+        plan.plan.len(),
+        current
+            .1
+            .step
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let mut details = Vec::new();
+    if let Some(explanation) = plan.explanation {
+        details.push(explanation);
+    }
+    details.extend(plan.plan.iter().map(|step| {
+        let marker = match step.status {
+            StepStatus::Completed => "✓",
+            StepStatus::InProgress => "→",
+            StepStatus::Pending => "○",
+        };
+        format!("{marker} {}", step.step)
+    }));
+    *plan_details = details.join("\n");
+    (Some(content), completed)
 }
 
 impl App {
@@ -780,14 +875,6 @@ impl App {
         );
     }
 
-    pub fn finish_stream(&mut self, content: String) {
-        if let Some(index) = self.streaming_message.take() {
-            self.messages[index].content = content;
-        } else {
-            self.push_kodrik_message(content);
-        }
-    }
-
     pub fn consume_pending_inputs(&mut self) -> bool {
         let pending = std::mem::take(&mut self.waiting_messages);
         let changed = !pending.is_empty();
@@ -816,91 +903,35 @@ impl App {
         if !matches!(self.status, Status::Working) {
             self.task_started_at = Some(chrono::Utc::now());
             self.task_finished_at = None;
-            self.task_first_row = Some(self.messages.len());
+            self.task_first_row = Some(self.transcript.messages.len());
         }
         self.status = Status::Working;
         self.animation_frame = 0;
     }
 
-    pub fn push_user_message(&mut self, content: String) {
+    fn clear_completed_plan(&mut self) {
         if self.plan_completed {
             self.plan = None;
             self.plan_completed = false;
         }
-        self.messages.push(AppMessage {
-            role: AppMessageRole::User,
-            content,
-        });
+    }
+
+    pub fn push_user_message(&mut self, content: String) {
+        self.clear_completed_plan();
+        self.transcript.push_user(content, Vec::new());
     }
 
     pub(super) fn push_user_with_images(&mut self, text: &str, images: Vec<crate::agent::Image>) {
-        let index = self.messages.len();
-        self.push_user_message(super::waiting_summary(text, images.len()));
-        if !images.is_empty() {
-            self.history_images.insert(index, images);
-        }
+        self.clear_completed_plan();
+        self.transcript.push_user_with_images(text, images);
     }
 
     pub fn update_plan(&mut self, plan: crate::agent::tools::TaskPlan) {
-        self.plan_completed = plan.is_completed();
-        if plan.plan.is_empty() {
-            self.plan = None;
-            return;
-        }
-        use crate::agent::tools::StepStatus;
-        let current = plan
-            .plan
-            .iter()
-            .enumerate()
-            .find(|(_, step)| step.status == StepStatus::InProgress)
-            .or_else(|| {
-                plan.plan
-                    .iter()
-                    .enumerate()
-                    .find(|(_, step)| step.status == StepStatus::Pending)
-            })
-            .unwrap_or((plan.plan.len() - 1, plan.plan.last().unwrap()));
-        let marker = if self.plan_completed { "✓" } else { "→" };
-        let content = format!(
-            "{} · {}/{} · {marker} {}",
-            self.language.pick("Plan", "План"),
-            current.0 + 1,
-            plan.plan.len(),
-            current
-                .1
-                .step
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        let mut details = Vec::new();
-        if let Some(explanation) = plan.explanation {
-            details.push(explanation);
-        }
-        details.extend(plan.plan.iter().map(|step| {
-            let marker = match step.status {
-                StepStatus::Completed => "✓",
-                StepStatus::InProgress => "→",
-                StepStatus::Pending => "○",
-            };
-            format!("{marker} {}", step.step)
-        }));
-        self.plan_details = details.join("\n");
-        self.plan = Some(content);
+        (self.plan, self.plan_completed) = format_plan(self.language, plan, &mut self.plan_details);
     }
 
     pub fn push_kodrik_message(&mut self, content: String) {
-        self.messages.push(AppMessage {
-            role: AppMessageRole::Kodrik,
-            content,
-        });
-    }
-
-    pub fn push_tool_message(&mut self, content: String) {
-        self.messages.push(AppMessage {
-            role: AppMessageRole::Tool(ToolState::Running),
-            content,
-        });
+        self.transcript.push_kodrik_message(content);
     }
 
     fn update_remote_grant(&mut self, key: KeyEvent) -> Option<String> {
@@ -1524,7 +1555,7 @@ mod tests {
             Some("/attach deny")
         );
         assert!(app.remote_grant.is_none());
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
         assert_eq!(
             app.audit_mode,
             crate::agent::command_audit::CommandAuditMode::default()
@@ -1638,7 +1669,7 @@ mod tests {
             assert_eq!(app.plan.as_deref(), Some("Plan · 1/1 · ✓ Inspect"));
             key(&mut app, KeyCode::Enter);
             assert_eq!(app.plan.as_deref(), Some("Plan · 1/1 · ✓ Inspect"));
-            assert!(app.messages.is_empty());
+            assert!(app.transcript.messages.is_empty());
         }
     }
 
@@ -1710,8 +1741,8 @@ mod tests {
         key(&mut app, KeyCode::Down);
         assert_eq!(app.composer.input, "draft");
         assert_eq!(app.composer.input_cursor, 2);
-        assert_eq!(app.messages.len(), 3);
-        assert_eq!(app.messages[0].content, "first");
+        assert_eq!(app.transcript.messages.len(), 3);
+        assert_eq!(app.transcript.messages[0].content, "first");
     }
 
     #[test]
@@ -1734,7 +1765,7 @@ mod tests {
         key(&mut app, KeyCode::Up);
         assert_eq!(key(&mut app, KeyCode::Enter), None);
         assert_eq!(app.composer.input, "first");
-        assert_eq!(app.messages.len(), 3);
+        assert_eq!(app.transcript.messages.len(), 3);
         app.insert_input(" edited");
         key(&mut app, KeyCode::Esc);
         assert_eq!(app.composer.input, "draft");
@@ -1748,7 +1779,7 @@ mod tests {
             Some("second edited")
         );
         assert_eq!(
-            app.messages.len(),
+            app.transcript.messages.len(),
             3,
             "edits are displayed only after durable admission"
         );
@@ -1803,7 +1834,7 @@ mod tests {
             };
             app.insert_input(input);
             assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some(input));
-            assert!(app.messages.is_empty());
+            assert!(app.transcript.messages.is_empty());
             assert!(matches!(app.status, Status::Working));
             assert!(app.composer.input.is_empty());
         }
@@ -1847,7 +1878,7 @@ mod tests {
                 "{input}"
             );
             assert!(app.composer.input.is_empty());
-            assert!(app.messages.is_empty());
+            assert!(app.transcript.messages.is_empty());
             assert!(matches!(app.status, Status::Ready));
             assert!(
                 app.update(KeyEvent::new_with_kind(
@@ -1885,7 +1916,7 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         key(&mut app, KeyCode::Esc);
         assert!(key(&mut app, KeyCode::Enter).is_none());
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
     }
 
     #[test]
@@ -1919,7 +1950,7 @@ mod tests {
         app.update(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         assert!(app.sessions_error.is_none());
         assert!(matches!(app.status, Status::Working));
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
         key(&mut app, KeyCode::Esc);
         assert!(app.overlay.sessions().is_none());
         assert!(!app.sessions_loading);
@@ -1936,7 +1967,7 @@ mod tests {
             app.remote_environment = Some("laptop".into());
             assert_eq!(app.command_suggestion().unwrap().0, command);
             assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some(command));
-            assert!(app.messages.is_empty());
+            assert!(app.transcript.messages.is_empty());
             assert!(matches!(app.status, Status::Ready));
         }
     }
@@ -1976,7 +2007,7 @@ mod tests {
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Tab);
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("/sessions"));
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
         assert!(matches!(app.status, Status::Ready));
         app.insert_input("/s");
         assert_eq!(
@@ -2055,7 +2086,7 @@ mod tests {
             assert!(key(&mut app, accept).is_none());
             assert_eq!(app.composer.input, "/new");
             assert_eq!(app.composer.input_cursor, 4);
-            assert!(app.messages.is_empty());
+            assert!(app.transcript.messages.is_empty());
             assert!(app.command_suggestion().is_none());
             app.status = Status::Working;
             assert!(key(&mut app, KeyCode::Enter).is_none());
@@ -2090,7 +2121,7 @@ mod tests {
                 app.insert_input(input);
                 assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some(input));
                 assert!(
-                    app.messages.is_empty(),
+                    app.transcript.messages.is_empty(),
                     "approval controls must not become model input"
                 );
             }
@@ -2193,7 +2224,7 @@ mod tests {
         key(&mut app, KeyCode::End);
         let expected = "Привет\nмир\n三\nновый !";
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some(expected));
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
         assert_eq!(app.waiting_messages, [expected]);
         assert!(app.composer.input.is_empty());
         assert_eq!(app.composer.input_cursor, 0);
@@ -2242,7 +2273,7 @@ mod tests {
             app.insert_input(text);
             assert!(key(&mut app, KeyCode::Enter).is_none());
             assert_eq!(app.composer.input, text);
-            assert!(app.messages.is_empty());
+            assert!(app.transcript.messages.is_empty());
         }
     }
 

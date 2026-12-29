@@ -1063,7 +1063,7 @@ mod tests {
             (ToolState::Success, Color::Green),
         ] {
             let mut app = App::default();
-            app.messages.push(AppMessage {
+            app.transcript.messages.push(AppMessage {
                 role: AppMessageRole::Tool(state),
                 content: "example_tool".into(),
             });
@@ -1091,7 +1091,7 @@ mod tests {
         app.push_user_message("earlier question".into());
         app.push_kodrik_message("earlier answer".into());
         app.push_user_message("edited question".into());
-        app.push_tool_message("hidden tool".into());
+        app.transcript.push_tool_message("hidden tool".into());
         app.push_kodrik_message("hidden answer".into());
         let mut terminal = Terminal::new(TestBackend::new(80, 32)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -1107,7 +1107,7 @@ mod tests {
         assert_eq!(app.view.document.blocks.len(), 3);
         find(&terminal, "earlier answer");
         find(&terminal, "edited question"); // Only the composer contains it now.
-        assert_eq!(app.messages.len(), 5);
+        assert_eq!(app.transcript.messages.len(), 5);
         let from = find(&terminal, "earlier answer");
         select(&mut app, from, (from.0 + 5, from.1));
         app.cancel_message_navigation();
@@ -1126,8 +1126,8 @@ mod tests {
             },
             ..Default::default()
         };
-        app.push_tool_message("compact tail".into());
-        app.full_tools.insert(
+        app.transcript.push_tool_message("compact tail".into());
+        app.transcript.full_tools.insert(
             0,
             "first sentinel\n".to_owned() + &"界ab\n".repeat(100_000) + "last sentinel",
         );
@@ -1144,7 +1144,7 @@ mod tests {
         app.scroll = usize::MAX;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         find(&terminal, "first sentinel");
-        assert_eq!(app.messages[0].content, "compact tail");
+        assert_eq!(app.transcript.messages[0].content, "compact tail");
     }
 
     #[test]
@@ -1182,7 +1182,8 @@ mod tests {
     #[test]
     fn tool_wrap_keeps_words_whole_and_copies_the_original_line() {
         let mut app = App::default();
-        app.push_tool_message("done\n$ echo привет конец".into());
+        app.transcript
+            .push_tool_message("done\n$ echo привет конец".into());
         let mut terminal = Terminal::new(TestBackend::new(15, 20)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let from = find(&terminal, "$ echo");
@@ -1214,7 +1215,7 @@ mod tests {
                     arguments: serde_json::json!({"cmd": command, "workdir": "/tmp"}),
                 },
             );
-            assert!(app.full_tools[&0].contains(&command));
+            assert!(app.transcript.full_tools[&0].contains(&command));
             app.tools_expanded = true;
             let message = app.display_messages().remove(0);
             assert!(message.content.contains(&command));
@@ -1456,9 +1457,11 @@ mod tests {
         app.start_pending_input("first question");
         app.task_started_at = Some(start);
         app.consume_pending_inputs();
-        app.push_tool_message("read_file — earlier call".into());
+        app.transcript
+            .push_tool_message("read_file — earlier call".into());
         app.push_user_message("first correction".into());
-        app.push_tool_message("search_files — middle call".into());
+        app.transcript
+            .push_tool_message("search_files — middle call".into());
         app.push_user_message("last correction".into());
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
         for title in ["Working", "Worked for 15s"] {
@@ -1513,7 +1516,8 @@ mod tests {
         let mut app = App::default();
         app.start_pending_input("question");
         app.consume_pending_inputs();
-        app.push_tool_message("read_file — interrupted".into());
+        app.transcript
+            .push_tool_message("read_file — interrupted".into());
         app.status = Status::Stopped;
         app.task_finished_at = Some(chrono::Utc::now());
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -1672,7 +1676,8 @@ mod tests {
             &mut app,
             crate::agent::AgentEvent::ReasoningDelta("Checking the inputs".into()),
         );
-        app.push_tool_message("read_file — done\nresult".into());
+        app.transcript
+            .push_tool_message("read_file — done\nresult".into());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let question_bottom = find(&terminal, "question").1 + 1;
@@ -1757,11 +1762,11 @@ mod tests {
         .enumerate()
         {
             let full = format!("{arg}\n│ result-{index}");
-            app.messages.push(AppMessage {
+            app.transcript.messages.push(AppMessage {
                 role: AppMessageRole::Tool(state),
                 content: format!("{tool} — {status}\n{full}"),
             });
-            app.full_tools.insert(index, full);
+            app.transcript.full_tools.insert(index, full);
         }
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let click = |app: &mut App, (x, y)| {
@@ -1854,7 +1859,7 @@ mod tests {
         let content = "alpha  beta   界🙂 e\u{301} omega";
         for width in [10, 11, 12, 15, 20, 40] {
             let mut app = App::default();
-            app.messages.push(AppMessage {
+            app.transcript.messages.push(AppMessage {
                 role: AppMessageRole::Approval,
                 content: content.into(),
             });
@@ -1914,7 +1919,7 @@ mod tests {
             select(&mut app, (x, y), (x + 7, y)).as_deref(),
             Some("original")
         );
-        app.messages[0].content = "updated reply".into();
+        app.transcript.messages[0].content = "updated reply".into();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert_eq!(app.view.selected_text().as_deref(), Some("original"));
         assert_eq!(find(&terminal, "original"), (x, y));
@@ -2134,7 +2139,8 @@ mod tests {
     #[test]
     fn tool_rows_copy_indentation_and_menu_descriptions_are_selectable() {
         let mut app = App::default();
-        app.push_tool_message("run\n    界🙂\nnext".into());
+        app.transcript
+            .push_tool_message("run\n    界🙂\nnext".into());
         let mut terminal = Terminal::new(TestBackend::new(60, 25)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let from = find(&terminal, "run");

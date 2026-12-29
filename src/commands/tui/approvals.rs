@@ -131,7 +131,7 @@ pub(super) fn show(app: &mut App, session: &SessionId, approval: &CommandApprova
         ));
     }
     let summary = literal_line(&approval.summary_text(language));
-    app.messages.push(AppMessage {
+    app.transcript.messages.push(AppMessage {
         role: AppMessageRole::Approval,
         content: format!(
             "{}\n\n{summary}\n\n{}:\n{}: {}\n{}\n\n{}:\n{}: {} · ID: {}",
@@ -528,7 +528,7 @@ mod tests {
             description_ru: None,
         };
         show(&mut app, &SessionId::new("owner"), &approval);
-        let content = &app.messages.last().unwrap().content;
+        let content = &app.transcript.messages.last().unwrap().content;
         assert!(content.contains("\n\nPrints text. May delete data, overwrite work or change a live service\n\nExact invocation:"));
         assert!(
             content.contains("Command:\n  printf 'hello\\n'\n  echo \"world\"\\u{1b}[2J\\u{202e}")
@@ -542,7 +542,7 @@ mod tests {
             Some("{\n  \"patch\": \"*** Begin Patch\\n*** End Patch\"\n}".into());
         show(&mut app, &SessionId::new("owner"), &approval);
         assert!(
-            app.messages.last().unwrap().content.contains(
+            app.transcript.messages.last().unwrap().content.contains(
                 "Arguments:\n  {\n    \"patch\": \"*** Begin Patch\\n*** End Patch\"\n  }"
             )
         );
@@ -656,7 +656,7 @@ mod tests {
                 .contains(ratatui::style::Modifier::BOLD)
         );
         assert!(!terminal.backend().cursor_visible());
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
         assert!(store.load(&conversation).await.unwrap().is_none());
         assert_eq!(app.composer.input, "draft");
         for (width, height) in [(1, 1), (8, 1), (8, 5), (40, 10)] {
@@ -849,7 +849,8 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .last()
                 .unwrap()
                 .content
@@ -971,7 +972,7 @@ mod tests {
         );
         app.language = crate::i18n::Language::Ru;
         assert!(handle_command(&mut app, &runner, &conversation, "/audit impossible").await);
-        let error = &app.messages.last().unwrap().content;
+        let error = &app.transcript.messages.last().unwrap().content;
         assert!(error.starts_with("Не удалось"));
         assert!(
             !error.contains("Session unavailable") && !error.contains("Command control failed")
@@ -1049,7 +1050,8 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .last()
                 .unwrap()
                 .content
@@ -1061,7 +1063,8 @@ mod tests {
         ));
         refresh(&mut app, &runner, &conversation).await.unwrap();
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .last()
                 .unwrap()
                 .content
@@ -1096,7 +1099,8 @@ mod tests {
         refresh(&mut app, &runner, &conversation).await.unwrap();
         let current_id = app.approval.as_ref().unwrap().id.clone();
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .last()
                 .unwrap()
                 .content
@@ -1109,7 +1113,8 @@ mod tests {
         refresh(&mut app, &runner, &conversation).await.unwrap();
         assert_eq!(app.approval.as_ref().unwrap().id, approval.id);
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .last()
                 .unwrap()
                 .content
@@ -1315,7 +1320,7 @@ mod tests {
                 .unwrap();
         }
         app.language = crate::i18n::Language::En;
-        let displayed = app.messages.last().unwrap();
+        let displayed = app.transcript.messages.last().unwrap();
         assert!(
             displayed.content.contains(&command.replace('\n', "\n  ")),
             "even long commands must be shown completely"
@@ -1341,7 +1346,8 @@ mod tests {
         assert!(super::super::refresh_history(&mut app, &session));
         assert!(refresh(&mut app, &runner, &session_id).await.unwrap());
         assert!(
-            app.messages
+            app.transcript
+                .messages
                 .last()
                 .unwrap()
                 .content

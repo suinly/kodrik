@@ -235,7 +235,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     let history = &messages;
     app.view.preview_sizes.clear();
     if let Some(cell) = app.view.image_cell {
-        for (&message, images) in &app.history_images {
+        for (&message, images) in &app.transcript.history_images {
             if message >= history_messages {
                 continue;
             }
@@ -377,7 +377,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         }
     }
     let empty_hint = (composer_hints
-        && app.messages.is_empty()
+        && app.transcript.messages.is_empty()
         && app.waiting_messages.is_empty()
         && app.composer.input.is_empty())
     .then(|| language.pick("/ commands  @ files", "/ команды  @ файлы"));
@@ -459,7 +459,7 @@ fn render_sessions(app: &mut App, frame: &mut Frame, area: Rect) -> bool {
     let language = app.language;
 
     app.view
-        .prepare(&app.messages, area, 0, &mut app.scroll, true);
+        .prepare(&app.transcript.messages, area, 0, &mut app.scroll, true);
     let today = chrono::Local::now().date_naive();
     let mut previous = String::new();
     let mut items = Vec::new();
@@ -586,8 +586,8 @@ fn prepare_messages(app: &mut App) -> (Vec<AppMessage>, usize, bool) {
     let mut messages = app.display_messages();
     app.view
         .tool_started
-        .retain(|id, _| app.pending_tools.contains_key(id));
-    for (id, index) in &app.pending_tools {
+        .retain(|id, _| app.transcript.pending_tools.contains_key(id));
+    for (id, index) in &app.transcript.pending_tools {
         let start = app
             .view
             .tool_started
@@ -1058,7 +1058,7 @@ fn render_remote_grant(app: &mut App, frame: &mut Frame) {
     let area = content_area(frame.area());
     app.view.clear_selection();
     app.view
-        .prepare(&app.messages, area, 0, &mut app.scroll, true);
+        .prepare(&app.transcript.messages, area, 0, &mut app.scroll, true);
     let layout = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(0),
@@ -1382,7 +1382,7 @@ mod tests {
     #[test]
     fn answered_question_uses_user_background_and_only_marks_the_question() {
         let mut app = App::default();
-        app.messages.push(AppMessage {
+        app.transcript.messages.push(AppMessage {
             role: AppMessageRole::QuestionReply,
             content: "> Choose a direction\n\nSouth".into(),
         });
@@ -1405,7 +1405,7 @@ mod tests {
     #[test]
     fn wrapped_question_reply_indents_continuations_without_repeating_the_marker() {
         let mut app = App::default();
-        app.messages.push(AppMessage {
+        app.transcript.messages.push(AppMessage {
             role: AppMessageRole::QuestionReply,
             content: "> Choose a direction for the next part of this test.\n\nSouth, then east and back to the start.".into(),
         });
@@ -1536,13 +1536,14 @@ mod tests {
             ("read_file", ToolState::Success),
             ("custom_tool_with_a_long_name", ToolState::Failed),
         ] {
-            app.messages.push(AppMessage {
+            app.transcript.messages.push(AppMessage {
                 role: AppMessageRole::Tool(state),
                 content: format!("{tool} — status\nprivate result"),
             });
         }
         app.push_kodrik_message("Divider".into());
-        app.push_tool_message("custom_tool_with_a_long_name — running\nother result".into());
+        app.transcript
+            .push_tool_message("custom_tool_with_a_long_name — running\nother result".into());
         let mut terminal = Terminal::new(TestBackend::new(20, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let rows = screen_lines(&terminal).collect::<Vec<_>>();
@@ -1575,11 +1576,11 @@ mod tests {
             tools_expanded: true,
             ..Default::default()
         };
-        app.messages.push(AppMessage {
+        app.transcript.messages.push(AppMessage {
             role: AppMessageRole::Tool(ToolState::Success),
             content: "apply_patch — Edited warning.rs\n│ +new\n│ -old".into(),
         });
-        app.full_tools.insert(0, "│ +new\n│ -old".into());
+        app.transcript.full_tools.insert(0, "│ +new\n│ -old".into());
         let text = message_text(&app.display_messages()[0]);
         assert_eq!(text.lines[1].spans[1].style.fg, Some(Color::Green));
         assert_eq!(text.lines[2].spans[1].style.fg, Some(Color::Red));
@@ -1980,7 +1981,8 @@ mod tests {
     #[test]
     fn status_and_command_output_use_readable_secondary_text() {
         let mut app = App::default();
-        app.push_tool_message("exec_command: pwd\n  stdout │ /work".into());
+        app.transcript
+            .push_tool_message("exec_command: pwd\n  stdout │ /work".into());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         app.status = Status::Working;
@@ -3345,7 +3347,7 @@ mod tests {
             .collect::<String>();
         assert!(!text.contains("Plan ·"));
         assert!(!text.contains("Inspect"));
-        assert!(app.messages.is_empty());
+        assert!(app.transcript.messages.is_empty());
     }
 
     #[test]

@@ -233,7 +233,7 @@ mod tests {
             );
             assert_eq!(app.waiting_messages, [expected]);
             app.consume_pending_inputs();
-            assert_eq!(app.messages[0].content, expected);
+            assert_eq!(app.transcript.messages[0].content, expected);
         }
     }
 
@@ -253,8 +253,11 @@ mod tests {
         }
         let mut app = App::default();
         super::super::restore_history(&mut app, &session);
-        assert_eq!(app.messages[0].content, "[Image 3]");
-        assert_eq!(app.messages[1].content, "Compare [Image 3][Image 4]");
+        assert_eq!(app.transcript.messages[0].content, "[Image 3]");
+        assert_eq!(
+            app.transcript.messages[1].content,
+            "Compare [Image 3][Image 4]"
+        );
     }
 
     #[test]

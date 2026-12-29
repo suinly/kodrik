@@ -723,7 +723,7 @@ async fn switching_to_an_unwritten_canceled_version_keeps_the_current_message() 
     );
     assert_eq!(store.active_id(&id).await.unwrap(), id);
     assert!(app.navigation.selected.is_some());
-    assert_eq!(app.messages[0].content, "original");
+    assert_eq!(app.transcript.messages[0].content, "original");
     app.cancel_message_navigation();
     assert_eq!(app.composer.input, "draft");
 }
@@ -776,7 +776,8 @@ async fn switching_message_versions_preserves_the_draft_and_groups_the_conversat
         .unwrap();
     assert_eq!(app.selected_versions().unwrap().current, 0);
     assert!(
-        app.messages
+        app.transcript
+            .messages
             .iter()
             .any(|message| message.content == "original answer")
     );
@@ -841,7 +842,7 @@ async fn rejected_edit_preserves_the_editor_and_the_original_draft() {
     );
     assert_eq!(app.composer.input, "/audit ask");
     assert!(app.navigation.editing.is_some());
-    assert_eq!(app.messages.len(), 1);
+    assert_eq!(app.transcript.messages.len(), 1);
     app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert_eq!(app.composer.input, "draft");
     assert_eq!(store.active_id(&id).await.unwrap(), id);

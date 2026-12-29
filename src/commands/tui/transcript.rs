@@ -249,8 +249,25 @@ fn preview_lines<'a>(
     preview.join("\n")
 }
 
-impl App {
-    pub(super) fn note_reasoning(&mut self) {
+pub(super) fn merge_job_updates(
+    jobs: &mut HashMap<uuid::Uuid, serde_json::Value>,
+    updates: impl IntoIterator<Item = (uuid::Uuid, serde_json::Value)>,
+) -> bool {
+    let mut changed = false;
+    for (id, output) in updates {
+        if jobs.get(&id).is_some_and(|old| {
+            old == &output || (old["status"] != "stopping" && output["status"] == "stopping")
+        }) {
+            continue;
+        }
+        jobs.insert(id, output);
+        changed = true;
+    }
+    changed
+}
+
+impl super::app::TranscriptState {
+    pub(super) fn note_reasoning(&mut self, language: crate::i18n::Language) {
         if self.streaming_message.is_none()
             && !self
                 .messages
@@ -259,11 +276,57 @@ impl App {
         {
             self.messages.push(AppMessage {
                 role: AppMessageRole::Reasoning,
-                content: self.language.pick("Reasoning", "Рассуждение").into(),
+                content: language.pick("Reasoning", "Рассуждение").into(),
             });
         }
     }
 
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn remove_metadata(&mut self, index: usize) {
+        remove_row(&mut self.full_tools, index);
+        remove_row(&mut self.job_rows, index);
+        remove_row(&mut self.live_tools, index);
+        remove_row(&mut self.history_images, index);
+    }
+
+    fn remove_stream_row(&mut self, index: usize) {
+        self.messages.remove(index);
+        self.remove_metadata(index);
+        for pending in self.pending_tools.values_mut() {
+            if *pending > index {
+                *pending -= 1;
+            }
+        }
+    }
+
+    pub(super) fn keep_session_suffix(&mut self, boundary: usize) {
+        self.messages = self.messages.split_off(boundary);
+        keep_suffix(&mut self.full_tools, boundary);
+        keep_suffix(&mut self.job_rows, boundary);
+        keep_suffix(&mut self.history_images, boundary);
+        self.streaming_message = None;
+        self.pending_tools.clear();
+        self.live_tools.clear();
+    }
+
+    pub(super) fn append_delta(&mut self, delta: &str) {
+        let index = match self.streaming_message {
+            Some(index) => index,
+            None => {
+                let index = self.messages.len();
+                self.push_kodrik_message(String::new());
+                self.streaming_message = Some(index);
+                index
+            }
+        };
+        self.messages[index].content.push_str(delta);
+    }
+}
+
+impl App {
     pub(super) fn remember_completed_work(&mut self) {
         let stopped = matches!(self.status, Status::Stopped);
         if !stopped && !matches!(self.status, Status::Done) {
@@ -280,10 +343,10 @@ impl App {
         {
             return;
         }
-        let Some(last) = self.messages.len().checked_sub(1) else {
+        let Some(last) = self.transcript.messages.len().checked_sub(1) else {
             return;
         };
-        if !stopped && self.messages[last].role != AppMessageRole::Kodrik {
+        if !stopped && self.transcript.messages[last].role != AppMessageRole::Kodrik {
             return;
         }
         let first = self.work_start();
@@ -303,7 +366,7 @@ impl App {
             && self.view.completed_work.iter().any(|work| {
                 work.stopped
                     && Some(work.finish) == self.task_finished_at
-                    && work.last < self.messages.len()
+                    && work.last < self.transcript.messages.len()
             })
     }
 
@@ -315,7 +378,8 @@ impl App {
             .map_or(0, |work| work.last + 1);
         self.task_first_row
             .unwrap_or_else(|| {
-                self.messages
+                self.transcript
+                    .messages
                     .get(after_completed..)
                     .unwrap_or_default()
                     .iter()
@@ -323,7 +387,7 @@ impl App {
                     .map_or(after_completed, |index| after_completed + index + 1)
             })
             .max(after_completed)
-            .min(self.messages.len())
+            .min(self.transcript.messages.len())
     }
 
     fn fold_earlier_work(
@@ -336,7 +400,7 @@ impl App {
         let mut first = range.start;
         let mut steered = false;
         for index in range {
-            if self.messages[index].role == AppMessageRole::User {
+            if self.transcript.messages[index].role == AppMessageRole::User {
                 if first < index {
                     steered = true;
                     self.fold_work_range(
@@ -358,7 +422,7 @@ impl App {
         messages: &mut Vec<AppMessage>,
         tool_rows: &mut HashMap<usize, ToolRow>,
     ) -> bool {
-        let end = self.messages.len();
+        let end = self.transcript.messages.len();
         for work in &self.view.completed_work {
             if work.last < messages.len() && work.last < end {
                 let (first, steered) = self.fold_earlier_work(
@@ -388,13 +452,13 @@ impl App {
         if messages
             .get(end)
             .is_some_and(|row| row.role == AppMessageRole::PendingUser)
-            && self.messages[first..]
+            && self.transcript.messages[first..]
                 .last()
                 .is_none_or(|row| row.role == AppMessageRole::Kodrik)
-            && self.streaming_message.is_none()
+            && self.transcript.streaming_message.is_none()
         {
             self.fold_work_range(messages, tool_rows, end..end, start, WorkState::Working);
-        } else if !self.messages.is_empty() {
+        } else if !self.transcript.messages.is_empty() {
             self.fold_work_range(messages, tool_rows, first..end, start, WorkState::Working);
         } else {
             return false;
@@ -410,7 +474,7 @@ impl App {
         start: Timestamp,
         state: WorkState,
     ) {
-        let Some(source) = self.messages.get(range.clone()) else {
+        let Some(source) = self.transcript.messages.get(range.clone()) else {
             return;
         };
         let lang = self.language;
@@ -476,12 +540,13 @@ impl App {
         }
         if working
             && let Some(&index) = self
+                .transcript
                 .pending_tools
                 .values()
                 .filter(|index| range.contains(index))
                 .max()
         {
-            let content = &self.messages[index].content;
+            let content = &self.transcript.messages[index].content;
             let tool = super::tool_call_name(content);
             label.push_str(&format!(" · {tool}"));
             if let Some(arg) = content
@@ -549,29 +614,26 @@ impl App {
     }
 
     pub fn remove_full_tool(&mut self, index: usize) {
-        remove_row(&mut self.full_tools, index);
+        self.transcript.remove_metadata(index);
         remove_row(&mut self.view.tool_overrides, index);
         remove_row(&mut self.view.tool_groups, index);
-        remove_row(&mut self.job_rows, index);
-        remove_row(&mut self.live_tools, index);
-        remove_row(&mut self.history_images, index);
+    }
+
+    pub(super) fn discard_stream(&mut self) -> bool {
+        let Some(index) = self.transcript.streaming_message.take() else {
+            return false;
+        };
+        self.transcript.remove_stream_row(index);
+        remove_row(&mut self.view.tool_overrides, index);
+        remove_row(&mut self.view.tool_groups, index);
+        true
     }
 
     pub(super) fn merge_job_updates(
         &mut self,
         updates: impl IntoIterator<Item = (uuid::Uuid, serde_json::Value)>,
     ) -> bool {
-        let mut changed = false;
-        for (id, output) in updates {
-            if self.job_updates.get(&id).is_some_and(|old| {
-                old == &output || (old["status"] != "stopping" && output["status"] == "stopping")
-            }) {
-                continue;
-            }
-            self.job_updates.insert(id, output);
-            changed = true;
-        }
-        changed
+        merge_job_updates(&mut self.job_updates, updates)
     }
 
     pub fn tool_details_key(&mut self, key: KeyEvent) -> bool {
@@ -599,7 +661,7 @@ impl App {
             return rows;
         }
         let name = |index: usize| {
-            let message = self.messages.get(index)?;
+            let message = self.transcript.messages.get(index)?;
             let header = message.content.lines().next()?;
             let tool = super::tool_call_name(header);
             (matches!(message.role, AppMessageRole::Tool(_))
@@ -673,15 +735,17 @@ impl App {
             .editing
             .as_ref()
             .and_then(|edit| {
-                self.messages
+                self.transcript
+                    .messages
                     .iter()
                     .enumerate()
                     .filter(|(_, message)| message.role == super::app::AppMessageRole::User)
                     .nth(edit.user_turn)
                     .map(|(index, _)| index)
             })
-            .unwrap_or(self.messages.len());
+            .unwrap_or(self.transcript.messages.len());
         let mut messages: Vec<_> = self
+            .transcript
             .messages
             .iter()
             .take(end)
@@ -689,7 +753,7 @@ impl App {
             .map(|(index, message)| {
                 let expanded = self.tool_expanded(index);
                 let mut message = message.clone();
-                if let Some(full) = self.full_tools.get(&index) {
+                if let Some(full) = self.transcript.full_tools.get(&index) {
                     let (header, compact) = message
                         .content
                         .split_once('\n')
@@ -706,6 +770,7 @@ impl App {
                     }
                 }
                 if let Some(output) = self
+                    .transcript
                     .job_rows
                     .get(&index)
                     .and_then(|id| self.job_updates.get(id))
@@ -725,7 +790,7 @@ impl App {
                     };
                     super::append_tool_details(&mut message.content, &details);
                 }
-                if let Some(output) = self.live_tools.get(&index) {
+                if let Some(output) = self.transcript.live_tools.get(&index) {
                     for (stream, text) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
                         if text.is_empty() {
                             continue;
@@ -765,6 +830,34 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn consuming_stream_reindexes_later_tool_rows() {
+        let mut app = App::default();
+        app.transcript.append_delta("partial");
+        app.transcript.push_tool_message("running".into());
+        app.transcript.pending_tools.insert("call".into(), 1);
+        app.transcript.full_tools.insert(1, "arguments".into());
+        app.transcript.history_images.insert(1, vec![]);
+        app.transcript.job_rows.insert(1, uuid::Uuid::nil());
+        app.transcript.live_tools.insert(1, Default::default());
+        app.view.tool_groups.insert(1, ());
+        app.view.tool_overrides.insert(1, ());
+        assert!(app.discard_stream());
+        assert!(!app.discard_stream());
+        assert_eq!(app.transcript.messages[0].content, "running");
+        assert_eq!(app.transcript.pending_tools["call"], 0);
+        assert_eq!(app.transcript.full_tools[&0], "arguments");
+        assert!(app.transcript.history_images.contains_key(&0));
+        assert!(app.transcript.job_rows.contains_key(&0));
+        assert!(app.transcript.live_tools.contains_key(&0));
+        assert!(app.view.tool_groups.contains_key(&0));
+        assert!(app.view.tool_overrides.contains_key(&0));
+        app.transcript.clear();
+        assert!(app.transcript.messages.is_empty());
+        assert!(app.transcript.pending_tools.is_empty());
+        assert!(app.transcript.live_tools.is_empty());
+    }
+
     use super::*;
     #[test]
     fn editing_hides_the_selected_turn_and_suffix_until_cancelled() {
@@ -776,8 +869,10 @@ mod tests {
             app.push_user_message("first".into());
             app.push_kodrik_message("first answer".into());
             app.push_user_message("second".into());
-            app.push_tool_message("later tool".into());
-            app.full_tools.insert(3, "full later tool".into());
+            app.transcript.push_tool_message("later tool".into());
+            app.transcript
+                .full_tools
+                .insert(3, "full later tool".into());
             app.push_kodrik_message("later answer".into());
             app.composer.input = "draft".into();
             app.composer.input_cursor = 5;
@@ -789,7 +884,11 @@ mod tests {
             );
             app.update_message_navigation(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             assert_eq!(app.display_messages().len(), 2);
-            assert_eq!(app.messages.len(), 5, "saved history must stay intact");
+            assert_eq!(
+                app.transcript.messages.len(),
+                5,
+                "saved history must stay intact"
+            );
             app.cancel_message_navigation();
             assert_eq!(app.display_messages().len(), 5);
             assert_eq!(app.composer.input, "draft");
@@ -820,9 +919,11 @@ mod tests {
             scroll: 42,
             ..Default::default()
         };
-        app.push_tool_message("compact".into());
-        app.full_tools.insert(0, "complete payload".into());
-        app.push_tool_message("no details".into());
+        app.transcript.push_tool_message("compact".into());
+        app.transcript
+            .full_tools
+            .insert(0, "complete payload".into());
+        app.transcript.push_tool_message("no details".into());
         assert_eq!(
             app.display_messages()[0].content,
             "compact\nCtrl+T to expand"
@@ -837,7 +938,7 @@ mod tests {
                 .content
                 .contains("complete payload")
         );
-        assert_eq!(app.messages[0].content, "compact");
+        assert_eq!(app.transcript.messages[0].content, "compact");
         app.update(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
         assert_eq!(app.composer.input, "draftx");
         app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
