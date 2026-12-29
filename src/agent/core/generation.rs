@@ -24,6 +24,8 @@ impl ClassicRun<'_> {
                 .is_some_and(|request| request.create_new);
             if let Some(target) = cp.apply_handoff(session, &agent.context).await? {
                 *session = target;
+                self.tool_history = Default::default();
+                self.instructions = None;
                 self.turn_model = None;
                 cp.record.turn_model = None;
                 self.overflow_retry_used = false;
@@ -206,13 +208,16 @@ impl ClassicRun<'_> {
         } else {
             registry.without(&["ask_user"])
         };
-        let tools = registry
-            .for_model(session.messages())?
-            .into_iter()
-            .filter(|tool| {
-                (allow_model_selection && fixed_model.is_none()) || tool.name() != "select_model"
-            })
-            .collect::<Vec<_>>();
+        self.tool_history.update(session.messages());
+        let select = |history: &crate::agent::tools::ToolHistory| -> anyhow::Result<_> {
+            let mut selected = registry.for_history(history)?;
+            if !allow_model_selection || fixed_model.is_some() {
+                selected.retain(|tool| tool.name() != "select_model");
+            }
+            Ok(selected)
+        };
+        let mut selected_tools = select(&self.tool_history)?;
+        let mut tools: Vec<_> = selected_tools.iter().copied().map(Arc::as_ref).collect();
         let messages = if let Some(cp) = checkpoint
             .as_ref()
             .filter(|cp| !cp.record.pending_calls.is_empty())
@@ -224,6 +229,9 @@ impl ClassicRun<'_> {
                 .map(Message::ToolCall)
                 .collect::<Vec<_>>()
         } else {
+            // Durable compaction may replace the entire session with a saved copy.
+            // No appends occur across this boundary; ordinary pushes can reallocate freely.
+            let before = session.messages().as_ptr() as usize;
             if let Some(from) = self.overflow_compaction_from {
                 anyhow::ensure!(
                     agent.limits.is_none()
@@ -285,6 +293,13 @@ impl ClassicRun<'_> {
                     .await?;
                 }
             }
+            if session.messages().as_ptr() as usize != before {
+                self.tool_history = Default::default();
+                self.instructions = None;
+                self.tool_history.update(session.messages());
+                selected_tools = select(&self.tool_history)?;
+                tools = selected_tools.iter().copied().map(Arc::as_ref).collect();
+            }
             if let Some(cp) = checkpoint.as_deref_mut() {
                 if let Some(at) = cp.record.next_retry_at {
                     if let Ok(delay) = (at - chrono::Utc::now()).to_std() {
@@ -304,7 +319,14 @@ impl ClassicRun<'_> {
             } else {
                 agent.llm.clone()
             };
-            let mut context = agent.context.build(session);
+            let instructions = self.instructions.get_or_insert_with(|| {
+                agent
+                    .context
+                    .run_instructions(session, self.source_wakeup, |name| registry.contains(name))
+            });
+            let mut context = agent
+                .context
+                .build_with(session, std::borrow::Cow::Borrowed(instructions));
             if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
                 llm.append_developer_note(
                     &mut context,
@@ -560,9 +582,7 @@ impl ClassicRun<'_> {
                 anyhow::ensure!(
                     !call.call_id.is_empty()
                         && ids.insert(&call.call_id)
-                        && !session.messages().iter().any(
-                            |m| matches!(m, Message::ToolCall(old) if old.call_id == call.call_id)
-                        ),
+                        && !self.tool_history.contains_call(&call.call_id),
                     "Duplicate or empty tool call ID"
                 );
             }
@@ -628,9 +648,12 @@ impl ClassicRun<'_> {
             }
         }
         let advertised = if calls.is_empty() {
-            Vec::new()
+            Default::default()
         } else {
-            tools.iter().map(|tool| tool.name()).collect()
+            selected_tools
+                .into_iter()
+                .map(|tool| (tool.name(), Arc::clone(tool)))
+                .collect()
         };
         Ok(Turn::Reply {
             answer,

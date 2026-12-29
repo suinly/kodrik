@@ -20,15 +20,10 @@ impl ClassicRun<'_> {
             ..
         } = context;
         let allow_model_selection = *allow_model_selection;
-        let tools = advertised
-            .iter()
-            .map(|name| registry.advertised_tool(name))
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let tool = advertised.get(&call.name);
         use crate::agent::command_audit::Permission;
         if let Some(target) = registry.audit_target(&call.name)
-            && !tools
-                .iter()
-                .any(|tool| tool.name() == call.name && tool.available())
+            && !tool.is_some_and(|tool| tool.available())
         {
             return Err(crate::remote::tools::EnvironmentUnavailable {
                 key: target.environment,
@@ -38,16 +33,9 @@ impl ClassicRun<'_> {
         }
         let replay = registry.replay_policy(&call.name);
         let permission = context
-            .authorize(
-                agent,
-                session,
-                checkpoint.as_deref_mut(),
-                &call,
-                &tools,
-                replay,
-            )
+            .authorize(agent, session, checkpoint.as_deref_mut(), &call, replay)
             .await?;
-        let name = if tools.iter().any(|tool| tool.name() == call.name) {
+        let name = if tool.is_some() {
             call.name.as_str()
         } else {
             "unknown_tool"
@@ -125,9 +113,7 @@ impl ClassicRun<'_> {
             )),
             Permission::Unavailable => {
                 if let Some(target) = registry.audit_target(&call.name)
-                    && !tools
-                        .iter()
-                        .any(|tool| tool.name() == call.name && tool.available())
+                    && !tool.is_some_and(|tool| tool.available())
                 {
                     Err(crate::remote::tools::EnvironmentUnavailable {
                         key: target.environment,

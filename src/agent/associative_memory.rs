@@ -28,7 +28,13 @@ const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 6000;
 const SCAN_LIMIT: usize = 2048;
 const HIT_LIMIT: usize = 3;
-const MIN_SIMILARITY: f32 = 0.45;
+const MAX_SOURCE_READS: usize = 48;
+const MIN_SIMILARITY: f32 = 0.62;
+const MAX_SCORE_GAP: f32 = 0.12;
+const USER_BYTES: usize = 480;
+const ASSISTANT_BYTES: usize = 800;
+const MAX_VISIBLE_HITS: usize = 6;
+const MAX_VISIBLE_BYTES: usize = 8192;
 
 pub(crate) struct AssociativeMemory {
     enabled: bool,
@@ -45,7 +51,6 @@ pub(crate) struct AssociativeMemory {
 /// Owned so the shadow pass can carry it across tasks. Never persisted.
 #[derive(Clone)]
 pub(crate) struct RecallHit {
-    key: [u8; 32],
     date: chrono::NaiveDate,
     session_id: String,
     generation: String,
@@ -68,6 +73,109 @@ impl RecallHit {
             self.assistant,
         )
     }
+}
+
+// The date and source vary across copies of a turn. Compare the actual rendered
+// exchange, not the full (possibly clipped) source or just the user question.
+fn excerpt_key(snippet: &str) -> [u8; 32] {
+    exchange_key(snippet.splitn(3, '\n').nth(2).unwrap_or(snippet))
+}
+
+fn exchange_key(text: &str) -> [u8; 32] {
+    let normalized = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    Sha256::digest(normalized.as_bytes()).into()
+}
+
+struct RecallBudget {
+    remaining: usize,
+    bytes: usize,
+    seen: HashSet<[u8; 32]>,
+}
+
+impl Default for RecallBudget {
+    fn default() -> Self {
+        Self {
+            remaining: MAX_VISIBLE_HITS,
+            // Reserve the header and JSON array brackets for the next note.
+            bytes: MAX_VISIBLE_BYTES - super::associative_turn::RECALL_NOTE_PREFIX.len() - 2,
+            seen: HashSet::new(),
+        }
+    }
+}
+
+impl RecallBudget {
+    fn visible(session: &Session) -> Self {
+        let mut budget = Self::default();
+        let through = session.compaction().map_or(0, |(through, _)| through);
+        let mut reply = None;
+        for (index, message) in session.messages().iter().enumerate().skip(through).rev() {
+            let user = match message {
+                Message::Assistant(answer) if !answer.content.trim().is_empty() => {
+                    reply.get_or_insert(clip(answer.content.trim(), ASSISTANT_BYTES));
+                    continue;
+                }
+                Message::User(user) => user,
+                _ => continue,
+            };
+            // A copied exchange can also be present as ordinary conversation.
+            if let Some(answer) = reply.take() {
+                let question = clip(user.content.trim(), USER_BYTES);
+                budget.seen.insert(exchange_key(&format!(
+                    "User: {question}\nAssistant: {answer}"
+                )));
+            }
+            let Some(note) = session.recall_note(index) else {
+                continue;
+            };
+            budget.bytes = budget.bytes.saturating_sub(note.len());
+            if budget.bytes == 0 {
+                break;
+            }
+            if let Some(excerpts) = super::associative_turn::recall_excerpts(note) {
+                budget.remaining = budget.remaining.saturating_sub(excerpts.len());
+                budget
+                    .seen
+                    .extend(excerpts.iter().map(|text| excerpt_key(text)));
+                if budget.remaining == 0 {
+                    break;
+                }
+            }
+        }
+        budget
+    }
+
+    fn admit(&mut self, hit: &RecallHit) -> bool {
+        let snippet = hit.snippet();
+        // Include JSON escaping and reserve a separator, even for the first hit.
+        let size = serde_json::json!(snippet).to_string().len() + 1;
+        if self.remaining == 0 || size > self.bytes || !self.seen.insert(excerpt_key(&snippet)) {
+            return false;
+        }
+        self.remaining -= 1;
+        self.bytes -= size;
+        true
+    }
+}
+
+// Recent context can otherwise make a bare acknowledgement look highly relevant.
+fn recall_query(text: &str) -> bool {
+    let words = text.trim_matches(|c: char| !c.is_alphanumeric());
+    !words.is_empty()
+        && !matches!(
+            words.to_lowercase().as_str(),
+            "ok" | "okay"
+                | "thanks"
+                | "thank you"
+                | "got it"
+                | "спасибо"
+                | "ок"
+                | "понял"
+                | "поняла"
+        )
 }
 
 impl AssociativeMemory {
@@ -199,11 +307,18 @@ impl AssociativeMemory {
         if !self.enabled
             || !personal_store(store)
             || !personal_session(session)
-            || query.is_empty()
+            || !recall_query(clip(query, MAX_INPUT_BYTES))
             || is_wakeup_event(query)
         {
             return Vec::new();
         }
+        let mut budget = RecallBudget::visible(session);
+        if budget.remaining == 0 || budget.bytes == 0 {
+            return Vec::new();
+        }
+        budget
+            .seen
+            .extend(excluded.iter().map(|hit| excerpt_key(&hit.snippet())));
         let current = session.id().as_str().to_owned();
         let namespace = self.namespace.clone();
         let has_candidates = store.with_connection({
@@ -233,9 +348,8 @@ impl AssociativeMemory {
         let Some(vector) = vectors.pop() else {
             return Vec::new();
         };
-        let excluded = excluded.iter().map(|hit| hit.key).collect();
         store
-            .with_connection(move |db| ranked_hits(db, &namespace, &current, &vector, excluded))
+            .with_connection(move |db| ranked_hits(db, &namespace, &current, &vector, budget))
             .await
             .unwrap_or_default()
     }
@@ -490,7 +604,6 @@ struct Turn {
     generation: String,
     message_index: usize,
     prefix: [u8; 32],
-    key: [u8; 32],
     finished_at: DateTime<Utc>,
     user: String,
     assistant: String,
@@ -503,13 +616,12 @@ impl Turn {
 
     fn hit(self, session_id: String) -> RecallHit {
         RecallHit {
-            key: self.key,
             date: self.finished_at.date_naive(),
             session_id,
             generation: self.generation,
             message_index: self.message_index,
-            user: clip(&self.user, 480).to_owned(),
-            assistant: clip(&self.assistant, 800).to_owned(),
+            user: clip(&self.user, USER_BYTES).to_owned(),
+            assistant: clip(&self.assistant, ASSISTANT_BYTES).to_owned(),
         }
     }
 }
@@ -617,15 +729,10 @@ fn extract_turn(session: &Session, run: &SourceRun) -> Option<Turn> {
     }
     let user = clip(user, MAX_INPUT_BYTES / 2).to_owned();
     let assistant = clip(assistant, MAX_INPUT_BYTES / 2).to_owned();
-    let mut key = Sha256::new();
-    key.update((user.len() as u64).to_le_bytes());
-    key.update(user.as_bytes());
-    key.update(assistant.as_bytes());
     Some(Turn {
         generation: session.generation().to_owned(),
         message_index: start,
         prefix: hash.finalize().into(),
-        key: key.finalize().into(),
         finished_at,
         user,
         assistant,
@@ -712,7 +819,7 @@ fn ranked_hits(
     namespace: &str,
     current: &str,
     query: &[f32],
-    mut seen: HashSet<[u8; 32]>,
+    mut budget: RecallBudget,
 ) -> anyhow::Result<Vec<RecallHit>> {
     let tx = db.transaction()?;
     // Exclude the current session and other branches of it (which share history).
@@ -750,15 +857,26 @@ fn ranked_hits(
     // The scan was newest-first; ties retain that order.
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut hits = Vec::new();
-    for (_, run, session, generation, prefix, finished) in candidates {
+    let mut floor = MIN_SIMILARITY;
+    for (score, run, session, generation, prefix, finished) in
+        candidates.into_iter().take(MAX_SOURCE_READS)
+    {
+        if score < floor {
+            break;
+        }
         if let Some(turn) = source_turn(&tx, &run, &session)?
             && turn.generation == generation
             && turn.prefix.as_slice() == prefix
             && turn.finished_at.timestamp_micros() == finished
-            && seen.insert(turn.key)
         {
-            hits.push(turn.hit(session));
-            if hits.len() == HIT_LIMIT {
+            // Only a validated source can set the relevance window.
+            floor = floor.max(score - MAX_SCORE_GAP);
+            let hit = turn.hit(session);
+            if !budget.admit(&hit) {
+                continue;
+            }
+            hits.push(hit);
+            if hits.len() == HIT_LIMIT || budget.remaining == 0 {
                 break;
             }
         }
@@ -774,6 +892,39 @@ mod tests {
         run_state::{Checkpoint, RunPhase},
         session::{SessionId, SessionStore},
     };
+
+    #[test]
+    fn skips_acknowledgements_but_keeps_short_questions() {
+        for query in ["Thanks!", "👍", "ОК.", "..."] {
+            assert!(!recall_query(query));
+        }
+        for query in ["When?", "Паром?", "Thanks, when does it leave?"] {
+            assert!(recall_query(query));
+        }
+    }
+
+    #[test]
+    fn visible_budget_counts_real_serialized_bytes_and_excerpts() {
+        let mut budget = RecallBudget::default();
+        let mut hit = RecallHit {
+            date: Utc::now().date_naive(),
+            session_id: "past".into(),
+            generation: "abc".into(),
+            message_index: 0,
+            user: "the evening ferry".into(),
+            assistant: "Seven".into(),
+        };
+        hit.assistant = "\u{1}".repeat(800);
+        assert!(budget.admit(&hit));
+        hit.user = "morning ferry".into();
+        assert!(!budget.admit(&hit)); // escaped controls would overflow the total
+        for i in 1..MAX_VISIBLE_HITS {
+            hit.assistant = format!("Leaves at {i}");
+            assert!(budget.admit(&hit));
+        }
+        hit.assistant = "Another time".into();
+        assert!(!budget.admit(&hit));
+    }
 
     #[test]
     fn validates_literal_loopback_and_v1() {
@@ -999,6 +1150,24 @@ mod tests {
         current.push(input("Thanks!"));
         store.save(&current).await.unwrap();
         let restored = store.load(current.id()).await.unwrap().unwrap();
+        let mut budget = RecallBudget::visible(&restored);
+        assert_eq!(budget.remaining, MAX_VISIBLE_HITS - 1);
+        assert_eq!(
+            budget.bytes + restored.recall_note(4).unwrap().len(),
+            RecallBudget::default().bytes
+        );
+        let mut copy = hits[0].clone();
+        copy.session_id = "other".into();
+        copy.user = "THE   evening ferry".into();
+        assert!(!budget.admit(&copy));
+        copy.assistant = "Leaves at eight.".into();
+        assert!(budget.admit(&copy));
+        copy.user = "When does it leave?".into();
+        copy.assistant = "Seven.".into();
+        assert!(!budget.admit(&copy));
+        let mut compacted = restored.clone();
+        compacted.set_compaction(6, "Older conversation".into());
+        assert!(RecallBudget::visible(&compacted).admit(&hits[0]));
         let later = builder.build(&restored);
         assert_eq!(later.instructions, instructions);
         assert_eq!(
@@ -1038,13 +1207,20 @@ mod tests {
                 assert_eq!(second.iter().filter(|work| work.turn.is_some()).count(), 1);
                 finish_batch(db, "test", second, vec![vec![1.0]])?;
                 assert!(next_batch(db, "test", i64::MAX)?.is_empty());
-                let hits = ranked_hits(db, "test", "current", &[1.0], HashSet::new())?;
+                assert!(
+                    ranked_hits(db, "test", "current", &[0.55], RecallBudget::default())?
+                        .is_empty()
+                );
+                let hits = ranked_hits(db, "test", "current", &[1.0], RecallBudget::default())?;
                 assert_eq!(hits.len(), 1);
                 assert!(hits[0].snippet().contains("the evening ferry"));
-                assert!(ranked_hits(db, "test", "personal", &[1.0], HashSet::new())?.is_empty());
                 assert!(
-                    ranked_hits(db, "test", "current", &[1.0], [hits[0].key].into())?.is_empty()
+                    ranked_hits(db, "test", "personal", &[1.0], RecallBudget::default())?
+                        .is_empty()
                 );
+                let mut budget = RecallBudget::default();
+                assert!(budget.admit(&hits[0]));
+                assert!(ranked_hits(db, "test", "current", &[1.0], budget)?.is_empty());
                 Ok(())
             })
             .await
@@ -1052,7 +1228,9 @@ mod tests {
         other
             .with_connection(|db| {
                 init(db)?;
-                assert!(ranked_hits(db, "test", "current", &[1.0], HashSet::new())?.is_empty());
+                assert!(
+                    ranked_hits(db, "test", "current", &[1.0], RecallBudget::default())?.is_empty()
+                );
                 Ok(())
             })
             .await
@@ -1062,10 +1240,10 @@ mod tests {
         }));
         store.save(&history).await.unwrap();
         store.with_connection(|db| {
-            assert_eq!(ranked_hits(db, "test", "current", &[1.0], HashSet::new())?.len(), 1);
+            assert_eq!(ranked_hits(db, "test", "current", &[1.0], RecallBudget::default())?.len(), 1);
             // A same-generation rewrite with unchanged timestamps must still invalidate the vector.
             db.execute("UPDATE sessions SET payload=CAST(json_set(payload,'$.messages[0].User.content','replaced') AS BLOB) WHERE id='personal'", [])?;
-            assert!(ranked_hits(db, "test", "current", &[1.0], HashSet::new())?.is_empty());
+            assert!(ranked_hits(db, "test", "current", &[1.0], RecallBudget::default())?.is_empty());
             Ok(())
         }).await.unwrap();
         store.delete(history.id()).await.unwrap();

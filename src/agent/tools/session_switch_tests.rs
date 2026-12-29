@@ -29,6 +29,10 @@ impl LlmProvider<crate::agent::llm::Kodrik> for HandoffModel {
             tools.iter().any(|tool| tool.name() == "switch_session"),
             self.expects_switch_tool
         );
+        if matches!(context.messages.first(), Some(Message::User(u)) if u.content == "target question")
+        {
+            assert!(context.instructions.starts_with("target-specific rules"));
+        }
         self.seen.lock().unwrap().push(context.messages.to_vec());
         let messages = if self.calls.fetch_add(1, SeqCst) == 0 {
             vec![
@@ -129,6 +133,7 @@ async fn handoff_core_moves_after_whole_batch_and_future_input_uses_target_histo
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteSessionStore::open(dir.path().join("sessions")).unwrap();
     let mut target = Session::new(SessionId::new("target"));
+    target.initialize_system_prompt("target-specific rules");
     target.push(Message::User(user("target question")));
     target.push(Message::Assistant(AssistantMessage {
         content: "target answer".into(),

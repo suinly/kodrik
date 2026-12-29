@@ -40,6 +40,7 @@ pub use exec_command::ExecCommandTool;
 pub use exec_jobs::ExecJobTool;
 pub use memory::MemoryTool;
 pub use publish_page::PublishPageTool;
+pub(crate) use registry::ToolHistory;
 pub use registry::{ReplayPolicy, Tool, ToolOutput, ToolRegistry};
 pub use session_search::SessionSearchTool;
 pub(crate) use show_ui::ShowUiTool;

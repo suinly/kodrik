@@ -1,6 +1,6 @@
 ---
 name: skill-creator
-description: Create or update a Kodrik skill when the user asks to add a reusable workflow, write SKILL.md instructions, or improve an existing skill.
+description: User requests to create or improve Kodrik skills, add reusable workflows, or write SKILL.md instructions.
 ---
 
 # Create a Kodrik skill

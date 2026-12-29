@@ -21,6 +21,14 @@ Excerpts sent to the chat model are saved with the receiving conversation. In We
 
 The lookup starts with the latest user message and adds short excerpts from up to two recent exchanges in the same conversation. It does not include compacted history, tool output, attachments, webhook or wakeup exchanges, or previously retrieved memories. It uses one embedding request and the same time budget as before; no index rebuild is needed.
 
+Short acknowledgements such as “thanks” skip the normal lookup. Candidates
+must score at least 0.62 and be within 0.12 of the best validated match.
+Repeated exchanges already visible in chat or recalled notes are suppressed.
+Each lookup adds at most three excerpts. Admission stops at six excerpts or
+8 KiB of serialized notes across the visible history. Compaction frees that
+budget without deleting stored excerpts. These heuristics can miss borderline
+matches; use session_search when explicit historical lookup is needed.
+
 New excerpts include a `Source` line with the original session ID, its generation and the zero-based user-message index. The line appears in Web Chat and in the model's context. Kodrik can pass those fields to `context_read` to read the original message or nearby messages within the same conversation space. Previously saved excerpts are not rewritten.
 
 Each Telegram chat has its own memory. CLI/TUI share the configured owner's space. Paths below are relative to the current [space directory](storage.md#chat-spaces):

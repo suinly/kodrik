@@ -1,19 +1,39 @@
 # Service context budget
 
-New sessions use compact skill catalogs (one JSON object per line, paths relative
-to the declared skills root). Complete descriptions remain available for skill
-selection; skill bodies are still read on demand. Native and sandbox catalogs
-share the renderer. Remote laptop catalogs retain their own format.
+## Current behavior
 
-Companion prompt snapshots contain facts and active interest topics only. Research
-findings, questions, explanations, IDs and source evidence remain in the journal
-and are available through `companion list`. A fact exactly matching a user or
-memory entry is omitted from the companion snapshot, not deleted from storage.
-Semantic or conflicting facts are not automatically merged.
+A new bundled session stores the short base instructions. During a run, the
+host adds relevant guidance for the channel, wakeup mode and registered tools.
+Private Telegram routing follows actual handoff eligibility, not just session
+origin. The rendered instructions are reused across tool steps and discarded
+on handoff. History, remote evidence, browser and audit state are request-local.
+Discovery indexes appended messages within a run; it does not cache permissions
+or availability. Recovery reconstructs the index from saved messages.
 
-Snapshots remain frozen: resuming an existing session does not replace its saved
-instructions, catalog or memory. Start a new session to receive the smaller
-snapshots. This change does not migrate saved conversations or modify user data.
+Named-reader catalogs list skill names and quoted descriptions. The session
+keeps the path map for read_skill. Sandboxed and delegated shell readers still
+need paths. Common description lead-ins are shortened without cutting late
+triggers. Saved snapshots are not migrated; start a new session to pick up
+new defaults. Companion lessons matching memory after conservative formatting
+normalization are omitted from the prompt only. Distinct or conflicting values
+are retained. Prefer explicit memory over inferred lessons.
+
+Compared with `b5c8253`, the bundled base and progress instructions went from
+11,570 to 2,738 UTF-8 bytes. Including clock and image guidance plus all
+applicable capability blocks for an interactive TUI (datasets, show_ui,
+publish_page, research, wakeups and delegation), the static text went from
+12,612 to 4,588 bytes. This source-text comparison excludes personality,
+project rules, user snapshots, skill catalogs, history, dynamic developer notes
+and tool schemas. It does not measure provider tokens, cache hits or latency.
+
+For an end-to-end comparison, use fresh sessions with identical model, tools,
+permissions and fixtures. Replay a simple question, multi-step repository task,
+private Telegram handoff, deferred tool lookup and a compacted follow-up. Score
+correctness and tool choice separately from first-token and total latency,
+model request count, cached and uncached input tokens. Compare cold and warm
+runs separately. Do not replay real side effects.
+
+## Historical measurements (before run-scoped instructions)
 
 For an anonymized three-turn test session, replaying the snapshot rendering gives:
 

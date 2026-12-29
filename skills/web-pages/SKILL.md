@@ -1,6 +1,6 @@
 ---
 name: web-pages
-description: Use when the user wants a page, dashboard, report, interactive table or visualization in Kodrik web chat, or wants to publish or update a persistent page.
+description: Kodrik web chat pages, dashboards, reports, interactive tables or visualizations; publish or update persistent pages.
 ---
 
 # Web Pages

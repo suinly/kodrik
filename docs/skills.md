@@ -31,9 +31,11 @@ Shared skills are not imported into isolated chats. Use `/new`
 after adding, removing or changing skill metadata. Existing sessions keep
 their saved catalog; older sessions without one load it on their next request.
 
-The prompt catalog uses compact `name (path): quoted description` bullets instead
-of repeating JSON field names. Descriptions retain escaped quotes and newlines;
-the catalog is reference data, not instructions.
+Ordinary chats list `name: quoted description`; isolated chats keep the path
+beside the name for shell reads. Common lead-ins are shortened without cutting
+off examples or exclusions. Descriptions retain escaped quotes and newlines;
+the catalog is reference data, not instructions. For simple tasks, skip general
+process skills unless explicitly requested or required.
 
 In ordinary chats, agents read a skill with `read_skill({"name":"code-review"})`.
 To read a supporting text file on demand, use the same tool with a path relative
@@ -137,8 +139,8 @@ say so explicitly.
 ```
 
 Ask Kodrik to “use code-review to review these changes”, or let it select a skill
-from its description. Only the name, description and absolute file path enter
-the initial context. Kodrik loads instructions with `read_skill` in ordinary
+from its description. Skill bodies stay out of the initial context.
+Kodrik loads instructions with `read_skill` in ordinary
 chats or `exec_command` in isolated mode. Applying a skill again does not require
 another read. For each file, Kodrik is instructed to reuse the full, unchanged
 text in the current context and reread it only if the text is missing or incomplete

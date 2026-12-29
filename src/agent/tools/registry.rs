@@ -1,7 +1,7 @@
 use crate::agent::message::Message;
 pub use agent_tools::{ReplayPolicy, Tool, ToolOutput};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::Arc,
 };
 
@@ -13,6 +13,65 @@ mod tests;
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     deferred_builtins: HashSet<String>,
+}
+
+/// Index of one run's append-only, unprojected message history. Keep ranks, not
+/// the selected tools: a lease or the effective catalog can change every turn.
+#[derive(Default)]
+pub(crate) struct ToolHistory {
+    through: usize,
+    // Presence also serves duplicate-ID validation. True means an unmatched search.
+    calls: HashMap<String, bool>,
+    loaded: HashMap<String, (usize, usize)>,
+}
+
+impl ToolHistory {
+    pub(crate) fn contains_call(&self, id: &str) -> bool {
+        self.calls.contains_key(id)
+    }
+
+    pub(crate) fn update(&mut self, messages: &[Message]) {
+        if messages.len() < self.through {
+            *self = Self::default();
+        }
+        for (offset, message) in messages[self.through..].iter().enumerate() {
+            match message {
+                Message::ToolCall(call) => {
+                    self.calls
+                        .insert(call.call_id.clone(), call.name == super::mcp_search::NAME);
+                }
+                Message::ToolResult(result) => {
+                    let Some(search) = self.calls.get_mut(&result.call_id) else {
+                        continue;
+                    };
+                    if !std::mem::take(search) || result.content.output.get("error").is_some() {
+                        continue;
+                    }
+                    if let Some(names) = result
+                        .content
+                        .output
+                        .get("loaded_tools")
+                        .and_then(|v| v.as_array())
+                    {
+                        // Within a result the first match wins, including repeated names.
+                        for (rank, name) in names
+                            .iter()
+                            .take(super::mcp_search::MAX_RESULTS)
+                            .rev()
+                            .enumerate()
+                        {
+                            if let Some(name) = name.as_str() {
+                                self.loaded
+                                    .insert(name.to_owned(), (self.through + offset, rank));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.through = messages.len();
+    }
 }
 
 impl ToolRegistry {
@@ -122,77 +181,50 @@ impl ToolRegistry {
         tools
     }
 
-    pub(crate) fn advertised_tool(&self, name: &str) -> anyhow::Result<&dyn Tool> {
-        self.tools
-            .get(name)
+    pub(crate) fn for_model(&self, messages: &[Message]) -> anyhow::Result<Vec<&dyn Tool>> {
+        let mut history = ToolHistory::default();
+        history.update(messages);
+        Ok(self
+            .for_history(&history)?
+            .into_iter()
             .map(Arc::as_ref)
-            .ok_or_else(|| anyhow::anyhow!("Advertised tool missing: {name}"))
+            .collect())
     }
 
-    pub(crate) fn for_model(&self, messages: &[Message]) -> anyhow::Result<Vec<&dyn Tool>> {
-        let mut tools = self
-            .list()
-            .into_iter()
-            .filter(|tool| !self.schema_deferred(*tool))
-            .collect::<Vec<_>>();
+    pub(crate) fn for_history(&self, history: &ToolHistory) -> anyhow::Result<Vec<&Arc<dyn Tool>>> {
+        let mut tools = Vec::new();
+        let mut discovered = Vec::new();
+        let mut has_deferred = false;
+        for (name, tool) in &self.tools {
+            if !tool.available() {
+                continue;
+            }
+            if tool.deferred() || self.deferred_builtins.contains(name) {
+                has_deferred = true;
+                if let Some(&rank) = history.loaded.get(name) {
+                    discovered.push((rank, tool));
+                }
+            } else {
+                tools.push(tool);
+            }
+        }
         anyhow::ensure!(
             tools.len() <= 128,
             "More than 128 non-deferred tools; reduce the advertised catalog"
         );
         let capacity = 32.min(128 - tools.len());
         anyhow::ensure!(
-            capacity > 0
-                || !self
-                    .tools
-                    .values()
-                    .any(|tool| self.schema_deferred(tool.as_ref()) && tool.available()),
+            capacity > 0 || !has_deferred,
             "Non-deferred tools leave no capacity for tool discovery; reduce the advertised catalog"
         );
-        let mut selected = VecDeque::new();
-        let mut searches = HashSet::new();
-        for message in messages {
-            match message {
-                Message::ToolCall(call) => {
-                    searches.remove(&call.call_id);
-                    if call.name == super::mcp_search::NAME {
-                        searches.insert(call.call_id.clone());
-                    }
-                }
-                Message::ToolResult(result)
-                    if searches.remove(&result.call_id)
-                        && result.content.output.get("error").is_none() =>
-                {
-                    if let Some(names) = result
-                        .content
-                        .output
-                        .get("loaded_tools")
-                        .and_then(|v| v.as_array())
-                    {
-                        for name in names
-                            .iter()
-                            .take(super::mcp_search::MAX_RESULTS)
-                            .rev()
-                            .filter_map(|v| v.as_str())
-                        {
-                            let Some(tool) = self.tools.get(name).filter(|tool| {
-                                self.schema_deferred(tool.as_ref()) && tool.available()
-                            }) else {
-                                continue;
-                            };
-                            selected.retain(|selected| *selected != name);
-                            selected.push_back(tool.name());
-                            if selected.len() > capacity {
-                                selected.pop_front();
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        for name in selected {
-            tools.push(self.tools[&name].as_ref());
-        }
+        discovered.sort_unstable_by_key(|(rank, _)| *rank);
+        tools.extend(
+            discovered
+                .into_iter()
+                .rev()
+                .take(capacity)
+                .map(|(_, tool)| tool),
+        );
         tools.sort_by_cached_key(|tool| tool.name());
         Ok(tools)
     }

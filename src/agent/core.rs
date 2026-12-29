@@ -540,7 +540,9 @@ impl Agent {
             .and_then(|cp| cp.record.overflow_compaction_from);
 
         let mut host = ClassicRun {
+            instructions: None,
             agent: self,
+            tool_history: Default::default(),
             session,
             progress,
             incoming,
@@ -554,12 +556,13 @@ impl Agent {
             overflow_retry_used,
             overflow_compaction_from,
         };
-        // Product progress and durable completion are handled outside loop lifecycle events.
-        agent_runtime::run(&mut host, |_| {}).await
+        agent_core::run(&mut host).await
     }
 }
 
 struct ClassicRun<'a> {
+    instructions: Option<String>,
+    tool_history: super::tools::ToolHistory,
     agent: &'a Agent,
     session: &'a mut Session,
     progress: Option<&'a mpsc::Sender<AgentEvent>>,
@@ -577,7 +580,7 @@ struct ClassicRun<'a> {
 
 struct ToolContext {
     registry: ToolRegistry,
-    advertised: Vec<String>,
+    advertised: std::collections::BTreeMap<String, Arc<dyn super::tools::Tool>>,
     environment: Option<crate::remote::tools::EnvironmentScope>,
     verdicts: HashMap<String, String>,
     fixed_model: Option<String>,
@@ -636,6 +639,78 @@ mod tests {
         session::SessionId,
         tools::{Tool, UpdatePlanTool},
     };
+
+    #[tokio::test]
+    async fn advertised_tool_revoked_by_first_call_is_not_executed_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Once(AtomicBool);
+        #[async_trait::async_trait]
+        impl Tool for Once {
+            fn name(&self) -> String {
+                "once".into()
+            }
+            fn description(&self) -> String {
+                "One use".into()
+            }
+            fn parameters(&self) -> serde_json::Value {
+                serde_json::json!({"type":"object"})
+            }
+            fn available(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+            async fn execute(
+                &self,
+                _: serde_json::Value,
+            ) -> anyhow::Result<agent_tools::ToolOutput> {
+                assert!(self.0.swap(false, Ordering::SeqCst));
+                Ok(serde_json::json!("used").into())
+            }
+        }
+        struct Model;
+        #[async_trait::async_trait]
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
+            async fn generate(
+                &self,
+                context: &LlmContext<'_>,
+                tools: &[&dyn Tool],
+                _: Option<&mpsc::Sender<AgentEvent>>,
+            ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                if context.messages.len() == 1 {
+                    assert!(tools.iter().any(|t| t.name() == "once"));
+                    let calls = ["first", "second"]
+                        .into_iter()
+                        .map(|id| {
+                            Message::ToolCall(ToolCall {
+                                call_id: id.into(),
+                                name: "once".into(),
+                                arguments: serde_json::json!({}),
+                            })
+                        })
+                        .collect();
+                    return Ok((calls, None));
+                }
+                assert!(!tools.iter().any(|t| t.name() == "once"));
+                assert!(matches!(context.messages.as_ref(),
+                    [.., Message::ToolResult(a), Message::ToolResult(b)]
+                    if a.content.output == "used" && b.content.output["error"].is_string()
+                ));
+                Ok((
+                    vec![Message::Assistant(AssistantMessage {
+                        content: "done".into(),
+                    })],
+                    None,
+                ))
+            }
+        }
+        let agent = Agent::new(
+            Arc::new(Model),
+            ToolRegistry::default().register(Arc::new(Once(AtomicBool::new(true)))),
+            ContextBuilder::new("test"),
+        );
+        let mut session = Session::new(SessionId::new("revoked"));
+        let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
+        agent.run(&mut session, input, None, None).await.unwrap();
+    }
 
     #[tokio::test]
     async fn mixed_reply_feeds_failed_and_successful_calls_back_in_order() {

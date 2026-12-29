@@ -1,10 +1,6 @@
 use super::*;
 
-use crate::agent::{
-    command_audit::Permission,
-    message::ToolCall,
-    tools::{ReplayPolicy, Tool},
-};
+use crate::agent::{command_audit::Permission, message::ToolCall, tools::ReplayPolicy};
 
 impl ToolContext {
     pub(super) async fn authorize(
@@ -13,7 +9,6 @@ impl ToolContext {
         session: &Session,
         mut checkpoint: Option<&mut Checkpoint>,
         call: &ToolCall,
-        tools: &[&dyn Tool],
         replay: ReplayPolicy,
     ) -> anyhow::Result<Permission> {
         let Self {
@@ -27,6 +22,8 @@ impl ToolContext {
             }
             let permission = if let Some(auditor) = &agent.command_auditor {
                 if let Some(cp) = checkpoint.as_deref_mut() {
+                    // Only the interactive auditor needs a borrowed slice of the reply's tools.
+                    let tools: Vec<_> = self.advertised.values().map(Arc::as_ref).collect();
                     charge::scope(
                         audit_charge.clone(),
                         crate::agent::command_audit::wait_for_decision(
@@ -35,7 +32,7 @@ impl ToolContext {
                             session,
                             call,
                             agent.isolated(),
-                            tools,
+                            &tools,
                             &self.registry,
                         ),
                     )

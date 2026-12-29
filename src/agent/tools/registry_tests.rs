@@ -81,6 +81,42 @@ fn names(registry: &ToolRegistry, messages: &[Message]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn incremental_discovery_pairs_across_turns_and_reselects_for_the_live_catalog() {
+    let full = registry(1, 3);
+    let tight = registry(126, 3); // one discovery slot
+    let mut messages = Vec::new();
+    let mut history = ToolHistory::default();
+    let selected = |registry: &ToolRegistry, history: &ToolHistory| {
+        registry
+            .for_history(history)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name())
+            .collect::<Vec<_>>()
+    };
+    for group in 0..3 {
+        discover(&full, &mut messages, &format!("group{group}"), 16).await;
+        let prefix = &messages[..messages.len() - 1];
+        history.update(prefix);
+        assert_eq!(selected(&full, &history), names(&full, prefix));
+        history.update(&messages);
+        history.update(&messages); // retry without appends
+        assert_eq!(selected(&full, &history), names(&full, &messages));
+        assert_eq!(history.through, messages.len());
+    }
+    let first = "mcp__rustrak__group2_tool00";
+    let second = "mcp__rustrak__group2_tool01";
+    assert!(selected(&tight, &history).contains(&first.to_owned()));
+    assert!(selected(&tight.without(&[first]), &history).contains(&second.to_owned()));
+    assert_eq!(selected(&full, &history).len(), 34);
+    // Truncation must drop both discoveries and the duplicate-ID index.
+    assert!(history.contains_call("search-0"));
+    history.update(&[]);
+    assert!(!history.contains_call("search-0"));
+    assert_eq!(selected(&full, &history), ["mcp_search", "show_ui"]);
+}
+
+#[tokio::test]
 async fn mcp_discovery_selection_is_per_history_bounded_and_reloadable() {
     let registry = registry(1, 3);
     assert_eq!(names(&registry, &[]), ["mcp_search", "show_ui"]);

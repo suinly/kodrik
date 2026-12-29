@@ -1,6 +1,6 @@
 ---
 name: herdr-app
-description: Use only on explicit request to list local Herdr App panes and coding agents with status, read a selected pane's screen, or send an authorized normal task prompt to an idle agent in Herdr App (not the legacy Herdr TUI).
+description: Explicit requests only. List local Herdr App panes and coding agents with status, read a selected pane's screen, or send an authorized normal task prompt to an idle agent. Not legacy Herdr TUI.
 ---
 
 # Herdr App from Kodrik chat

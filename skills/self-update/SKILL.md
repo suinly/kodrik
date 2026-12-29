@@ -1,6 +1,6 @@
 ---
 name: self-update
-description: Use when the user asks Kodrik to update itself, build its binary, or restart its running gateway.
+description: User asks Kodrik to update itself, build its binary, or restart its running gateway.
 ---
 
 # Update, Build, or Restart Kodrik
