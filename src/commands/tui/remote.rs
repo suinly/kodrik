@@ -790,7 +790,8 @@ impl Remote {
             older.environment_revision = self.snapshot.environment_revision;
             self.snapshot = older;
             self.update_preview_targets();
-            project_with_previews(app, &self.snapshot, self.previews.as_ref())?;
+            self.projection
+                .render(app, &self.snapshot, self.previews.as_ref(), true)?;
         }
         Ok(())
     }
@@ -1553,7 +1554,7 @@ async fn event_loop(
                 None => std::future::pending().await,
             }}=>{
                 if changed {
-                    project_with_previews(app, &remote.snapshot, remote.previews.as_ref())?;
+                    remote.projection.render(app, &remote.snapshot, remote.previews.as_ref(), true)?;
                 }
             },
             Some((id,result))=copies.finish()=>{
@@ -2391,6 +2392,16 @@ mod binding_tests {
         previews
             .cache
             .extend(keys.iter().map(|key| (*key, Some(image.clone()))));
+        let mut cached = ConfirmedHistory::new(&snapshot, Language::En, None);
+        check_projection(&mut cached, &snapshot, Language::En, None, 0);
+        check_projection(&mut cached, &snapshot, Language::En, Some(&previews), 0);
+        let mut duplicate = snapshot.clone();
+        duplicate.messages.push(snapshot.messages[0].clone());
+        check_projection(&mut cached, &duplicate, Language::En, Some(&previews), 2);
+        assert!(previews.remember(keys[0], None));
+        check_projection(&mut cached, &duplicate, Language::En, Some(&previews), 0);
+        assert!(previews.remember(keys[0], Some(image.clone())));
+        check_projection(&mut cached, &duplicate, Language::En, Some(&previews), 0);
         let (history, _) = projected_history(&snapshot, Language::En, Some(&previews));
         let Message::User(user) = &history.messages()[0] else {
             panic!("expected user");
@@ -2663,6 +2674,7 @@ mod binding_tests {
 
 #[derive(Default)]
 pub(super) struct Projection {
+    confirmed: Option<Box<ConfirmedHistory>>,
     session: Option<SessionId>,
     revision: Option<(i64, u64)>,
 }
@@ -2693,13 +2705,29 @@ impl Projection {
         if !self.accepts(snapshot, resynchronized) {
             return Ok(false);
         }
-        match previews {
-            Some(previews) => project_with_previews(app, snapshot, Some(previews))?,
-            None => project(app, snapshot)?,
-        }
+        self.render(app, snapshot, previews, resynchronized)?;
         self.session = Some(snapshot.session_id.clone());
         self.revision = Some((snapshot.revision, snapshot.environment_revision));
         Ok(true)
+    }
+
+    // Local repaints must not advance the observer revision fence. Only cache
+    // confirmed rows: live tools, notices, approvals and plans still reconcile.
+    fn render(
+        &mut self,
+        app: &mut App,
+        snapshot: &RemoteChatSnapshot,
+        previews: Option<&PreviewLoader>,
+        reset: bool,
+    ) -> anyhow::Result<()> {
+        if reset {
+            self.confirmed = None;
+        }
+        let history = self.confirmed.get_or_insert_with(|| {
+            Box::new(ConfirmedHistory::new(snapshot, app.language, previews))
+        });
+        history.update(snapshot, app.language, previews);
+        project_snapshot(app, snapshot, &history.session, history.versions.clone())
     }
 
     fn accepts(&self, snapshot: &RemoteChatSnapshot, resynchronized: bool) -> bool {
@@ -2721,6 +2749,7 @@ const MAX_PREVIEWS: usize = 12;
 const MAX_CACHED_PREVIEW_BYTES: usize = 24 * 1024 * 1024;
 
 struct PreviewLoader {
+    generation: Arc<()>,
     client: ImageClient,
     scope: Option<(SessionId, u64)>,
     targets: Vec<ImageAttachment>,
@@ -2732,6 +2761,7 @@ impl PreviewLoader {
     fn new(client: ImageClient) -> Self {
         Self {
             client,
+            generation: Arc::new(()),
             scope: None,
             targets: Vec::new(),
             cache: HashMap::new(),
@@ -2748,6 +2778,7 @@ impl PreviewLoader {
             self.jobs = JoinSet::new();
             self.scope = Some((session.clone(), epoch));
             self.cache.clear();
+            self.generation = Arc::new(());
         }
         self.targets.clear();
         if &snapshot.session_id == session {
@@ -2762,7 +2793,11 @@ impl PreviewLoader {
                 }
             }
         }
+        let before = self.cache.len();
         self.cache.retain(|key, _| self.targets.contains(key));
+        if self.cache.len() != before {
+            self.generation = Arc::new(());
+        }
         self.start_next();
     }
 
@@ -2798,7 +2833,8 @@ impl PreviewLoader {
 
     fn remember(&mut self, key: ImageAttachment, image: Option<crate::agent::Image>) -> bool {
         let mut changed = image.is_some();
-        self.cache.insert(key, image);
+        changed |= self.cache.insert(key, image).flatten().is_some();
+        self.generation = Arc::new(());
         let mut available = MAX_CACHED_PREVIEW_BYTES;
         for key in &self.targets {
             if let Some(entry @ Some(_)) = self.cache.get_mut(key) {
@@ -2927,10 +2963,12 @@ fn attachment_notice(part: &serde_json::Value, language: Language) -> String {
         .to_owned()
 }
 
+#[cfg(test)]
 pub(super) fn project(app: &mut App, snapshot: &RemoteChatSnapshot) -> anyhow::Result<()> {
     project_with_previews(app, snapshot, None)
 }
 
+#[cfg(test)]
 fn project_with_previews(
     app: &mut App,
     snapshot: &RemoteChatSnapshot,
@@ -2942,185 +2980,291 @@ fn project_with_previews(
 
 type Versions = HashMap<usize, crate::agent::session::branches::MessageVersions>;
 
+#[cfg(test)]
 fn projected_history(
     snapshot: &RemoteChatSnapshot,
     language: Language,
     previews: Option<&PreviewLoader>,
 ) -> (Session, Versions) {
-    use crate::agent::{
-        AssistantMessage, UserMessage,
-        message::{ToolCall, ToolOutput, ToolResult},
-    };
-    let mut session = Session::new(snapshot.session_id.clone());
-    let mut versions = Versions::new();
-    let mut user_turn = 0;
-    let mut seen = HashSet::new();
-    let mut source_rows = std::collections::BTreeMap::new();
-    let cache = previews
-        .filter(|previews| {
-            !previews.cache.is_empty()
-                && previews
-                    .scope
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == &snapshot.session_id)
-        })
-        .map(|previews| &previews.cache);
-    for row in &snapshot.messages {
-        let parts = row_parts(row);
-        let mut loaded = HashSet::new();
-        let mut images: HashMap<usize, Vec<crate::agent::Image>> = HashMap::new();
-        if let Some(cache) = cache {
-            for (position, key) in preview_parts(row, &snapshot.session_id) {
-                if let Some(Some(image)) = cache.get(&key) {
-                    loaded.insert(position);
-                    if seen.insert(key) {
-                        images.entry(key.message).or_default().push(image.clone());
+    let mut full = ConfirmedHistory::new(snapshot, language, previews);
+    full.append(snapshot, previews, 0);
+    (full.session, full.versions)
+}
+
+// Keep the entire wire prefix, not just row IDs: tools can finish in place.
+// Compare object iteration order too (tool JSON may be rendered verbatim).
+fn same_wire_value(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_wire_value(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((k, x), (l, y))| k == l && same_wire_value(x, y))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() && b.is_f64() => {
+            a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+        }
+        _ => a == b,
+    }
+}
+
+struct ConfirmedHistory {
+    rows: Vec<serde_json::Value>,
+    branches: serde_json::Value,
+    cursor: Option<String>,
+    language: Language,
+    generation: Option<Arc<()>>,
+    session: Session,
+    versions: Versions,
+    user_turn: usize,
+    seen: HashSet<ImageAttachment>,
+    source_rows: std::collections::BTreeMap<u64, usize>,
+}
+
+impl ConfirmedHistory {
+    fn new(
+        snapshot: &RemoteChatSnapshot,
+        language: Language,
+        previews: Option<&PreviewLoader>,
+    ) -> Self {
+        Self {
+            rows: Vec::new(),
+            branches: snapshot.versions.clone(),
+            cursor: snapshot.previous_cursor.clone(),
+            language,
+            generation: previews.map(|p| p.generation.clone()),
+            session: Session::new(snapshot.session_id.clone()),
+            versions: Versions::new(),
+            user_turn: 0,
+            seen: HashSet::new(),
+            source_rows: Default::default(),
+        }
+    }
+
+    // Returns the number of wire rows reused, including rows emitting no messages.
+    fn update(
+        &mut self,
+        snapshot: &RemoteChatSnapshot,
+        language: Language,
+        previews: Option<&PreviewLoader>,
+    ) -> usize {
+        let same_images = match (&self.generation, previews) {
+            (None, None) => true,
+            (Some(old), Some(loader)) => Arc::ptr_eq(old, &loader.generation),
+            _ => false,
+        };
+        if !same_images
+            || self.language != language
+            || self.session.id() != &snapshot.session_id
+            || self.cursor != snapshot.previous_cursor
+            || !same_wire_value(&self.branches, &snapshot.versions)
+            || self.rows.len() > snapshot.messages.len()
+            || !self
+                .rows
+                .iter()
+                .zip(&snapshot.messages)
+                .all(|(a, b)| same_wire_value(a, b))
+        {
+            *self = Self::new(snapshot, language, previews);
+        }
+        let start = self.rows.len();
+        if start < snapshot.messages.len() {
+            self.append(snapshot, previews, start);
+            self.rows.extend_from_slice(&snapshot.messages[start..]);
+        }
+        start
+    }
+
+    fn append(
+        &mut self,
+        snapshot: &RemoteChatSnapshot,
+        previews: Option<&PreviewLoader>,
+        start: usize,
+    ) {
+        use crate::agent::{
+            AssistantMessage, UserMessage,
+            message::{ToolCall, ToolOutput, ToolResult},
+        };
+
+        let language = self.language;
+        let Self {
+            session,
+            versions,
+            user_turn,
+            seen,
+            source_rows,
+            ..
+        } = self;
+        let cache = previews
+            .filter(|previews| {
+                !previews.cache.is_empty()
+                    && previews
+                        .scope
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &snapshot.session_id)
+            })
+            .map(|previews| &previews.cache);
+        for row in &snapshot.messages[start..] {
+            let parts = row_parts(row);
+            let mut loaded = HashSet::new();
+            let mut images: HashMap<usize, Vec<crate::agent::Image>> = HashMap::new();
+            if let Some(cache) = cache {
+                for (position, key) in preview_parts(row, &snapshot.session_id) {
+                    if let Some(Some(image)) = cache.get(&key) {
+                        loaded.insert(position);
+                        if seen.insert(key) {
+                            images.entry(key.message).or_default().push(image.clone());
+                        }
                     }
                 }
             }
-        }
-        if row["role"] == "user" {
-            if let (Some(ids), Some(current)) =
-                (row["versions"].as_array(), row["version"].as_u64())
-            {
-                versions.insert(
-                    user_turn,
-                    crate::agent::session::branches::MessageVersions {
-                        ids: ids
-                            .iter()
-                            .filter_map(|id| id.as_str().map(str::to_owned))
-                            .collect(),
-                        current: current as usize,
-                    },
-                );
+            if row["role"] == "user" {
+                if let (Some(ids), Some(current)) =
+                    (row["versions"].as_array(), row["version"].as_u64())
+                {
+                    versions.insert(
+                        *user_turn,
+                        crate::agent::session::branches::MessageVersions {
+                            ids: ids
+                                .iter()
+                                .filter_map(|id| id.as_str().map(str::to_owned))
+                                .collect(),
+                            current: current as usize,
+                        },
+                    );
+                }
+                *user_turn += 1;
+                let inline_images: usize = parts
+                    .iter()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str())
+                    .map(inline_image_count)
+                    .sum();
+                let is_photo = |part: &serde_json::Value| {
+                    part["type"] == "file"
+                        && part["genericLabel"] == "photo"
+                        && part["genericIndex"].as_u64().is_some_and(|index| index > 0)
+                };
+                let photos_have_markers = inline_images > 0
+                    && inline_images >= parts.iter().filter(|part| is_photo(part)).count();
+                let content = parts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, part)| match part["type"].as_str() {
+                        Some("text") => Some(format!(
+                            "{}{}",
+                            part["text"].as_str().unwrap_or(""),
+                            if part["truncated"] == true {
+                                language.pick(
+                                    "\n[Full message remains in server history]",
+                                    "\n[Полное сообщение остаётся в истории на сервере]",
+                                )
+                            } else {
+                                ""
+                            }
+                        )),
+                        Some("file")
+                            if !loaded.contains(&position)
+                                && !(photos_have_markers && is_photo(part)) =>
+                        {
+                            Some(attachment_notice(part, language))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                session.push(Message::User(UserMessage {
+                    browser_client_id: None,
+                    browser_context: None,
+                    content,
+                    files: vec![],
+                    images: images.into_values().next().unwrap_or_default(),
+                }));
+                continue;
             }
-            user_turn += 1;
-            let inline_images: usize = parts
-                .iter()
-                .filter(|part| part["type"] == "text")
-                .filter_map(|part| part["text"].as_str())
-                .map(inline_image_count)
-                .sum();
-            let is_photo = |part: &serde_json::Value| {
-                part["type"] == "file"
-                    && part["genericLabel"] == "photo"
-                    && part["genericIndex"].as_u64().is_some_and(|index| index > 0)
-            };
-            let photos_have_markers = inline_images > 0
-                && inline_images >= parts.iter().filter(|part| is_photo(part)).count();
-            let content = parts
-                .iter()
-                .enumerate()
-                .filter_map(|(position, part)| match part["type"].as_str() {
-                    Some("text") => Some(format!(
-                        "{}{}",
-                        part["text"].as_str().unwrap_or(""),
+            for (position, part) in parts.iter().enumerate() {
+                if let Some(index) = part["message_index"]
+                    .as_u64()
+                    .or_else(|| part["call_message"].as_u64())
+                {
+                    source_rows.insert(index, session.messages().len());
+                }
+                match part["type"].as_str() {
+                    Some("text") => {
+                        let mut text = part["text"].as_str().unwrap_or("").to_owned();
                         if part["truncated"] == true {
-                            language.pick(
+                            text.push_str(language.pick(
                                 "\n[Full message remains in server history]",
                                 "\n[Полное сообщение остаётся в истории на сервере]",
-                            )
-                        } else {
-                            ""
+                            ));
                         }
-                    )),
-                    Some("file")
-                        if !loaded.contains(&position)
-                            && !(photos_have_markers && is_photo(part)) =>
-                    {
-                        Some(attachment_notice(part, language))
+                        session.push(Message::Assistant(AssistantMessage { content: text }));
+                        if let Ok(mut work) =
+                            serde_json::from_value::<crate::agent::session::FinishedWork>(
+                                part["finished_work"].clone(),
+                            )
+                            && let Some((_, first)) = source_rows.range(work.first as u64..).next()
+                        {
+                            work.first = *first;
+                            session.record_finished_work(session.messages().len() - 1, work);
+                        }
                     }
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            session.push(Message::User(UserMessage {
-                browser_client_id: None,
-                browser_context: None,
-                content,
-                files: vec![],
-                images: images.into_values().next().unwrap_or_default(),
-            }));
-            continue;
-        }
-        for (position, part) in parts.iter().enumerate() {
-            if let Some(index) = part["message_index"]
-                .as_u64()
-                .or_else(|| part["call_message"].as_u64())
-            {
-                source_rows.insert(index, session.messages().len());
-            }
-            match part["type"].as_str() {
-                Some("text") => {
-                    let mut text = part["text"].as_str().unwrap_or("").to_owned();
-                    if part["truncated"] == true {
-                        text.push_str(language.pick(
-                            "\n[Full message remains in server history]",
-                            "\n[Полное сообщение остаётся в истории на сервере]",
-                        ));
+                    Some("dynamic-tool") => {
+                        let mut name = part["toolName"].as_str().unwrap_or("tool").to_owned();
+                        if let Some(origin) = part["origin"].as_object() {
+                            let field = |key: &str| {
+                                origin
+                                    .get(key)
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .flat_map(char::escape_debug)
+                                    .collect::<String>()
+                            };
+                            name = format!("{} · {}", field("tool_id"), field("label"));
+                        }
+                        let call_id = part["toolCallId"].as_str().unwrap_or("").to_owned();
+                        session.push(Message::ToolCall(ToolCall {
+                            call_id: call_id.clone(),
+                            name,
+                            arguments: part["input"].clone(),
+                        }));
+                        if matches!(
+                            part["state"].as_str(),
+                            Some("output-available" | "output-error")
+                        ) {
+                            let output = if part["state"] == "output-error" {
+                                serde_json::json!({"error":part["errorText"]})
+                            } else {
+                                part["output"].clone()
+                            };
+                            session.push(Message::ToolResult(ToolResult {
+                                call_id,
+                                content: ToolOutput {
+                                    output,
+                                    images: part["result_message"]
+                                        .as_u64()
+                                        .and_then(|index| usize::try_from(index).ok())
+                                        .and_then(|index| images.remove(&index))
+                                        .unwrap_or_default(),
+                                },
+                            }));
+                        }
                     }
-                    session.push(Message::Assistant(AssistantMessage { content: text }));
-                    if let Ok(mut work) = serde_json::from_value::<
-                        crate::agent::session::FinishedWork,
-                    >(part["finished_work"].clone())
-                        && let Some((_, first)) = source_rows.range(work.first as u64..).next()
-                    {
-                        work.first = *first;
-                        session.record_finished_work(session.messages().len() - 1, work);
-                    }
-                }
-                Some("dynamic-tool") => {
-                    let mut name = part["toolName"].as_str().unwrap_or("tool").to_owned();
-                    if let Some(origin) = part["origin"].as_object() {
-                        let field = |key: &str| {
-                            origin
-                                .get(key)
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or("")
-                                .chars()
-                                .flat_map(char::escape_debug)
-                                .collect::<String>()
-                        };
-                        name = format!("{} · {}", field("tool_id"), field("label"));
-                    }
-                    let call_id = part["toolCallId"].as_str().unwrap_or("").to_owned();
-                    session.push(Message::ToolCall(ToolCall {
-                        call_id: call_id.clone(),
-                        name,
-                        arguments: part["input"].clone(),
-                    }));
-                    if matches!(
-                        part["state"].as_str(),
-                        Some("output-available" | "output-error")
-                    ) {
-                        let output = if part["state"] == "output-error" {
-                            serde_json::json!({"error":part["errorText"]})
-                        } else {
-                            part["output"].clone()
-                        };
-                        session.push(Message::ToolResult(ToolResult {
-                            call_id,
-                            content: ToolOutput {
-                                output,
-                                images: part["result_message"]
-                                    .as_u64()
-                                    .and_then(|index| usize::try_from(index).ok())
-                                    .and_then(|index| images.remove(&index))
-                                    .unwrap_or_default(),
-                            },
+                    Some("file") if !loaded.contains(&position) => {
+                        session.push(Message::Assistant(AssistantMessage {
+                            content: attachment_notice(part, language),
                         }));
                     }
+                    _ => (),
                 }
-                Some("file") if !loaded.contains(&position) => {
-                    session.push(Message::Assistant(AssistantMessage {
-                        content: attachment_notice(part, language),
-                    }));
-                }
-                _ => (),
             }
         }
     }
-    (session, versions)
 }
 
 fn project_snapshot(
@@ -3332,4 +3476,69 @@ fn pointer_flood_does_not_displace_pending_input() {
     assert!(!defer(&mut queue, Event::FocusLost));
     assert_eq!(queue.pop_front(), Some(Event::Paste("0".into())));
     assert!(!defer(&mut queue, Event::Paste("x".repeat(65537))));
+}
+
+#[cfg(test)]
+fn check_projection(
+    cached: &mut ConfirmedHistory,
+    snapshot: &RemoteChatSnapshot,
+    language: Language,
+    previews: Option<&PreviewLoader>,
+    reused: usize,
+) {
+    assert_eq!(cached.update(snapshot, language, previews), reused);
+    let (full, versions) = projected_history(snapshot, language, previews);
+    assert_eq!(cached.session.id(), full.id());
+    assert_eq!(cached.versions, versions);
+    assert_eq!(
+        serde_json::to_value(cached.session.messages()).unwrap(),
+        serde_json::to_value(full.messages()).unwrap()
+    );
+    for i in 0..full.messages().len() {
+        assert_eq!(
+            serde_json::to_value(cached.session.finished_work(i)).unwrap(),
+            serde_json::to_value(full.finished_work(i)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn confirmed_projection_matches_cold_history_across_edits_and_appends() {
+    use serde_json::json;
+    let mut snap: RemoteChatSnapshot = serde_json::from_value(json!({
+        "session_id":"projection", "revision":1, "environment_revision":0,
+        "messages":[
+            {"role":"user","parts":[{"type":"text","text":"start","truncated":true}]},
+            {"role":"assistant","parts":[{"type":"dynamic-tool","call_message":5,"toolCallId":"a","state":"output-available","output":{"value":1}}]}
+        ], "versions":null,"previous_cursor":null,"environment":null,"run":null
+    })).unwrap();
+    let mut cache = ConfirmedHistory::new(&snap, Language::En, None);
+    check_projection(&mut cache, &snap, Language::En, None, 0);
+    snap.run = Some(json!({"busy":true}));
+    check_projection(&mut cache, &snap, Language::En, None, 2);
+    snap.messages.push(json!({"role":"assistant","parts":[{"type":"text","text":"done","message_index":9,"finished_work":{"first":5,"started_at":"2026-01-01T10:00:00Z","finished_at":"2026-01-01T10:00:05Z"}}]}));
+    snap.messages
+        .push(json!({"role":"user","versions":["a","b"],"version":1,"parts":[]}));
+    check_projection(&mut cache, &snap, Language::En, None, 2);
+    assert_eq!(cache.session.finished_work(3).unwrap().first, 1);
+    assert_eq!(cache.versions[&1].current, 1);
+    snap.messages[1]["parts"][0]["output"]["value"] = json!(2);
+    check_projection(&mut cache, &snap, Language::En, None, 0);
+    snap.messages[3]["version"] = json!(0);
+    check_projection(&mut cache, &snap, Language::En, None, 0);
+    snap.versions = json!({"branch":"other"});
+    check_projection(&mut cache, &snap, Language::En, None, 0);
+    check_projection(&mut cache, &snap, Language::Ru, None, 0);
+    snap.messages.insert(0, json!({"role":"user","parts":[]}));
+    check_projection(&mut cache, &snap, Language::Ru, None, 0);
+    snap.messages.truncate(2);
+    check_projection(&mut cache, &snap, Language::Ru, None, 0);
+    let mut projection = Projection::default();
+    let mut app = App::default();
+    assert!(projection.accept(&mut app, &snap).unwrap());
+    // Simulate stale derived state: an equal-revision resync must discard it.
+    projection.confirmed.as_mut().unwrap().user_turn = 99;
+    assert!(!projection.accept(&mut app, &snap).unwrap());
+    assert!(projection.resynchronize(&mut app, &snap).unwrap());
+    assert_eq!(projection.confirmed.unwrap().user_turn, 2);
 }
