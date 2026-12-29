@@ -68,7 +68,7 @@ pub(super) fn selection_command(app: &mut App, key: KeyEvent) -> Option<Selectio
 
 impl App {
     fn mouse(&mut self, mouse: crossterm::event::MouseEvent) -> Option<String> {
-        if let Some(sessions) = &self.sessions
+        if let Some(sessions) = self.overlay.sessions()
             && matches!(
                 mouse.kind,
                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -88,7 +88,7 @@ impl App {
 #[test]
 fn session_wheel_stops_at_last_session_without_scrolling_history() {
     let mut app = App::default();
-    app.sessions = Some(vec![
+    app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![
         (SessionId::new("one"), Default::default()),
         (SessionId::new("two"), Default::default()),
     ]);
@@ -107,15 +107,15 @@ fn session_wheel_stops_at_last_session_without_scrolling_history() {
 impl App {
     fn chat_focused(&self) -> bool {
         self.remote_grant.is_none()
-            && self.sessions.is_none()
-            && self.model_picker.is_none()
-            && self.audit_picker.is_none()
-            && self.language_choice.is_none()
+            && self.overlay.sessions().is_none()
+            && self.overlay.models().is_none()
+            && self.overlay.audit().is_none()
+            && self.overlay.language().is_none()
             && self.approval.is_none()
             && self.navigation.selected.is_none()
             && self.navigation.editing.is_none()
             && !self.has_composer_suggestions()
-            && self.skill_picker.is_none()
+            && self.overlay.skills().is_none()
     }
     pub(super) fn stop_key(&self, key: KeyEvent) -> bool {
         key.code == KeyCode::Esc
@@ -147,7 +147,7 @@ impl App {
         match event {
             Event::Paste(text) => {
                 self.view.clear_selection();
-                if self.sessions.is_some() && self.remote_grant.is_none() {
+                if self.overlay.sessions().is_some() && self.remote_grant.is_none() {
                     self.append_session_query(&text);
                 } else {
                     images::paste(self, &text).await;
@@ -174,6 +174,6 @@ fn escape_stops_only_a_focused_working_chat() {
     assert!(!app.stop_key(esc));
     app.status = Status::Working;
     assert!(app.stop_key(esc));
-    app.sessions = Some(vec![]);
+    app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![]);
     assert!(!app.stop_key(esc));
 }

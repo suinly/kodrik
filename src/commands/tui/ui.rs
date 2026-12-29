@@ -161,14 +161,14 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         render_remote_grant(app, frame);
         return;
     }
-    if let Some(picker) = &app.skill_picker {
+    if let Some(picker) = app.overlay.skills() {
         picker.render(frame, language);
         return;
     }
     let has_picker = app.approval.is_some()
-        || app.audit_picker.is_some()
-        || app.model_picker.is_some()
-        || app.language_choice.is_some();
+        || app.overlay.audit().is_some()
+        || app.overlay.models().is_some()
+        || app.overlay.language().is_some();
     let question_visible = app.question_visible();
 
     if render_sessions(app, frame, area) {
@@ -179,11 +179,11 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     let input_lines = if question_visible {
         app.question_picker
             .input_lines(app.active_question().unwrap(), area.width)
-    } else if let Some(picker) = &app.model_picker {
+    } else if let Some(picker) = app.overlay.models() {
         (picker.filtered(language).len().min(6) + 3) as u16
-    } else if app.audit_picker.is_some() {
+    } else if app.overlay.audit().is_some() {
         super::approvals::AUDIT_MODES.len() as u16 + 2
-    } else if app.language_choice.is_some() {
+    } else if app.overlay.language().is_some() {
         2
     } else if has_picker {
         3
@@ -453,7 +453,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
 }
 
 fn render_sessions(app: &mut App, frame: &mut Frame, area: Rect) -> bool {
-    let Some(sessions) = &app.sessions else {
+    let Some(sessions) = app.overlay.sessions() else {
         return false;
     };
     let language = app.language;
@@ -730,7 +730,7 @@ fn render_status(
             language.pick("Waiting for an answer", "Жду ответа"),
             String::new(),
         )
-    } else if app.model_picker.is_some() {
+    } else if app.overlay.models().is_some() {
         (
             "◇",
             language.pick(
@@ -739,7 +739,7 @@ fn render_status(
             ),
             String::new(),
         )
-    } else if app.audit_picker.is_some() {
+    } else if app.overlay.audit().is_some() {
         (
             "◇",
             language.pick(
@@ -748,7 +748,7 @@ fn render_status(
             ),
             String::new(),
         )
-    } else if app.language_choice.is_some() {
+    } else if app.overlay.language().is_some() {
         (
             "◇",
             language.pick(
@@ -906,7 +906,7 @@ fn render_status(
 fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
     let language = app.language;
     frame.render_widget(Block::new().style(theme::panel()), area);
-    if let Some(picker) = &app.model_picker {
+    if let Some(picker) = app.overlay.models() {
         frame.render_widget(
             Paragraph::new(format!(
                 "{}: {}",
@@ -922,7 +922,7 @@ fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
             ),
         );
     }
-    if app.audit_picker.is_some() {
+    if app.overlay.audit().is_some() {
         frame.render_widget(
             Paragraph::new(language.pick("Command review mode", "Режим проверки команд"))
                 .style(theme::panel().bold()),
@@ -935,7 +935,7 @@ fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
         );
     }
     let selection_style = theme::selected();
-    let (items, selected, highlight_style) = if let Some(picker) = &app.model_picker {
+    let (items, selected, highlight_style) = if let Some(picker) = app.overlay.models() {
         (
             picker
                 .filtered(language)
@@ -945,7 +945,7 @@ fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
             Some(picker.choice),
             selection_style,
         )
-    } else if let Some(picker) = &app.audit_picker {
+    } else if let Some(picker) = app.overlay.audit() {
         let label_width = super::approvals::AUDIT_MODES
             .iter()
             .map(|mode| Span::raw(mode.label(language)).width())
@@ -990,7 +990,7 @@ fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
             Some(picker.choice),
             Style::default().bg(theme::surface()),
         )
-    } else if let Some(choice) = app.language_choice {
+    } else if let Some(choice) = app.overlay.language() {
         (
             ["English", "Русский"]
                 .into_iter()
@@ -1021,7 +1021,7 @@ fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
         Rect::new(
             area.x.saturating_add(1),
             area.y.saturating_add(
-                if app.audit_picker.is_some() || app.model_picker.is_some() {
+                if app.overlay.audit().is_some() || app.overlay.models().is_some() {
                     3
                 } else {
                     1
@@ -1029,7 +1029,7 @@ fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
             ),
             area.width.saturating_sub(1),
             area.height.saturating_sub(
-                if app.audit_picker.is_some() || app.model_picker.is_some() {
+                if app.overlay.audit().is_some() || app.overlay.models().is_some() {
                     4
                 } else {
                     2
@@ -1455,10 +1455,9 @@ mod tests {
         let mut app = App::default();
         app.language = crate::i18n::Language::En;
         let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-        app.model_picker = Some(super::super::models::ModelPicker::new(
-            vec!["test-model".into()],
-            None,
-        ));
+        app.overlay = crate::commands::tui::app::Overlay::Models(
+            super::super::models::ModelPicker::new(vec!["test-model".into()], None),
+        );
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let lines = screen_lines(&terminal).collect::<Vec<_>>();
         let title = lines
@@ -1467,7 +1466,9 @@ mod tests {
             .unwrap();
         assert!(lines[title + 1].trim().is_empty());
         assert!(!lines[title + 2].trim().is_empty());
-        app.model_picker = None;
+        if app.overlay.models().is_some() {
+            app.overlay = crate::commands::tui::app::Overlay::None;
+        };
         app.set_pending_question(Some(crate::agent::tools::ask_user::VisibleQuestion {
             id: uuid::Uuid::new_v4(),
             prompt: "Choose a direction".into(),
@@ -1589,7 +1590,7 @@ mod tests {
         use crate::commands::tui::session_picker::Entry;
         let mut app = App::default();
         let now = chrono::Local::now();
-        app.sessions = Some(
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(
             ["First", "Second", "Third"]
                 .into_iter()
                 .enumerate()
@@ -1643,7 +1644,11 @@ mod tests {
             !screen_lines(&terminal)
                 .any(|line| line.contains("Recent title") || line.contains(VERSION))
         );
-        app.sessions = app.recent.take();
+        app.overlay = app
+            .recent
+            .take()
+            .map(crate::commands::tui::app::Overlay::Sessions)
+            .unwrap_or_default();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let text = screen_lines(&terminal).collect::<Vec<_>>().join("\n");
         assert!(
@@ -2897,7 +2902,7 @@ mod tests {
         ] {
             assert!(rendered.contains(expected), "{expected}");
         }
-        app.sessions = Some(vec![]);
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![]);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let rendered = text(&terminal);
         assert!(rendered.contains("Сеансы · ↑/↓ выбор · Enter открыть · Esc закрыть"));
@@ -2911,7 +2916,7 @@ mod tests {
     #[test]
     fn session_picker_scrolls_to_selection_and_handles_empty_and_small_screens() {
         let mut app = App::default();
-        app.sessions = Some(
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(
             (0..30)
                 .map(|i| {
                     (
@@ -2940,7 +2945,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
         }
-        app.sessions = Some(vec![]);
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![]);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         let text = terminal
             .backend()
@@ -2955,7 +2960,7 @@ mod tests {
     #[test]
     fn session_picker_shows_loading_errors_and_more_without_hiding_rows() {
         let mut app = App {
-            sessions: Some(vec![]),
+            overlay: crate::commands::tui::app::Overlay::Sessions(vec![]),
             sessions_loading: true,
             ..Default::default()
         };
@@ -2977,7 +2982,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert!(text(&terminal).contains(FRAMES[1]));
         app.sessions_loading = false;
-        app.sessions = Some(vec![(
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![(
             crate::agent::session::SessionId::new("one"),
             crate::commands::tui::session_picker::Entry::new(
                 "Saved conversation".into(),
@@ -2996,7 +3001,7 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert!(text(&terminal).contains("More sessions available"));
         app.language = crate::i18n::Language::Ru;
-        app.sessions = Some(vec![]);
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![]);
         app.sessions_loading = true;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert!(text(&terminal).contains("Загружаю сеансы…"));

@@ -2030,7 +2030,7 @@ mod tests {
             select(&mut app, (x, y), (x + 9, y)).as_deref(),
             Some("test-model")
         );
-        app.sessions = Some(vec![(
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![(
             crate::agent::session::SessionId::new("session-id"),
             crate::commands::tui::session_picker::Entry::new("session title".into(), None, false),
         )]);
@@ -2216,12 +2216,14 @@ mod tests {
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         app.scroll = 10;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        app.sessions = Some(vec![]);
+        app.overlay = crate::commands::tui::app::Overlay::Sessions(vec![]);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert_eq!(app.scroll, 10);
         let mut resized = Terminal::new(TestBackend::new(15, 30)).unwrap();
         resized.draw(|frame| render(&mut app, frame)).unwrap();
-        app.sessions = None;
+        if app.overlay.sessions().is_some() {
+            app.overlay = crate::commands::tui::app::Overlay::None;
+        };
         resized.draw(|frame| render(&mut app, frame)).unwrap();
         let (x, y) = find(&resized, "has a long");
         assert_eq!(

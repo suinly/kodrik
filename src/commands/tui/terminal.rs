@@ -144,10 +144,10 @@ impl Tui {
     pub fn draw(&mut self, app: &mut App) -> anyhow::Result<()> {
         app.view.image_cell = self.graphics.cell_size();
         if app.approval.is_some()
-            || app.audit_picker.is_some()
-            || app.model_picker.is_some()
+            || app.overlay.audit().is_some()
+            || app.overlay.models().is_some()
             || app.remote_grant.is_some()
-            || app.skill_picker.is_some()
+            || app.overlay.skills().is_some()
             || app.question_visible()
             || app.navigation.selected.is_some()
         {
@@ -161,12 +161,8 @@ impl Tui {
     fn draw_transcript(&mut self, app: &mut App, selecting: bool) -> io::Result<()> {
         self.render_frame(|frame| ui::render(app, frame))?;
         let visible = if app.approval.is_some()
-            || app.audit_picker.is_some()
-            || app.model_picker.is_some()
-            || app.language_choice.is_some()
             || app.remote_grant.is_some()
-            || app.skill_picker.is_some()
-            || app.sessions.is_some()
+            || app.overlay.is_open()
             || app.question_visible()
             || selecting
         {

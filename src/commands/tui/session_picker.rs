@@ -61,14 +61,14 @@ impl Pages {
         F: Future<Output = Result> + Send + 'static,
     {
         let keep = if self.startup {
-            app.sessions.is_none() && app.recent.is_some() && app.messages.is_empty()
+            app.overlay.sessions().is_none() && app.recent.is_some() && app.messages.is_empty()
         } else {
-            app.sessions.is_some() && app.sessions_loading
+            app.overlay.sessions().is_some() && app.sessions_loading
         };
         if !keep && let Some((_, task)) = self.page.take() {
             task.abort();
         }
-        let Some(rows) = &app.sessions else {
+        let Some(rows) = app.overlay.sessions() else {
             if app.messages.is_empty()
                 && app.recent.is_none()
                 && self.page.is_none()
@@ -120,7 +120,7 @@ impl Pages {
             return;
         };
         app.sessions_loading = false;
-        let Some(rows) = app.sessions.as_mut() else {
+        let Some(rows) = app.overlay.sessions_mut() else {
             app.recent = Some(result.unwrap_or_default());
             return;
         };

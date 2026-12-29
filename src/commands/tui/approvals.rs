@@ -28,15 +28,19 @@ pub(super) fn update_audit_picker(app: &mut App, key: KeyEvent) -> Option<String
     if !key.modifiers.is_empty() {
         return None;
     }
-    let picker = app.audit_picker.as_mut()?;
+    let picker = app.overlay.audit_mut()?;
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => picker.choice = picker.choice.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => {
             picker.choice = (picker.choice + 1).min(AUDIT_MODES.len() - 1)
         }
-        KeyCode::Esc if key.kind == KeyEventKind::Press => app.audit_picker = None,
+        KeyCode::Esc if key.kind == KeyEventKind::Press => {
+            if app.overlay.audit().is_some() {
+                app.overlay = crate::commands::tui::app::Overlay::None;
+            }
+        }
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
-            let picker = app.audit_picker.take()?;
+            let picker = app.overlay.take_audit()?;
             return Some(format!(
                 "/audit {}{}",
                 AUDIT_MODES[picker.choice].command_argument(),
@@ -77,7 +81,9 @@ fn literal_block(text: &str) -> String {
 }
 
 pub(super) fn show(app: &mut App, session: &SessionId, approval: &CommandApproval) {
-    app.language_choice = None;
+    if app.overlay.language().is_some() {
+        app.overlay = crate::commands::tui::app::Overlay::None;
+    };
     let language = app.language;
     let arguments = approval.raw_arguments_text();
     let mut invocation = if approval.tool_name == "exec_command"
@@ -235,8 +241,12 @@ pub(super) async fn refresh(
         app.approval_choice = next.as_ref().map(|_| 0);
         app.view.clear_selection();
         if next.is_some() {
-            app.audit_picker = None;
-            app.sessions = None;
+            if app.overlay.audit().is_some() {
+                app.overlay = crate::commands::tui::app::Overlay::None;
+            };
+            if app.overlay.sessions().is_some() {
+                app.overlay = crate::commands::tui::app::Overlay::None;
+            };
             app.scroll = 0;
         }
         changed = true;
@@ -394,14 +404,13 @@ async fn audit_command(
     let active = store.active_id(conversation).await?;
     if args.is_empty() {
         let mode = store.command_audit_mode(active.as_str()).await?;
-        app.audit_picker = Some(AuditPicker {
+        app.overlay = crate::commands::tui::app::Overlay::Audit(AuditPicker {
             session: store.load(&active).await?.map(|_| active),
             choice: AUDIT_MODES
                 .iter()
                 .position(|item| *item == mode)
                 .unwrap_or(1),
         });
-        app.sessions = None;
         app.view.clear_selection();
         return Ok(());
     }
@@ -1258,10 +1267,10 @@ mod tests {
                 .is_err(),
             "unseen command must be reviewed first"
         );
-        app.language_choice = Some(1);
+        app.overlay = crate::commands::tui::app::Overlay::Language(1);
         assert!(refresh(&mut app, &runner, &session_id).await.unwrap());
         assert!(
-            app.language_choice.is_none(),
+            app.overlay.language().is_none(),
             "approval must replace the language picker"
         );
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

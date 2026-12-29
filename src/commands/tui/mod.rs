@@ -408,18 +408,18 @@ async fn run_session_inner(
                         if matches!(key.code, KeyCode::Enter | KeyCode::Esc) && key.kind != KeyEventKind::Press {
                             continue;
                         }
-                        if let Some(picker) = app.skill_picker.as_mut() {
+                        if let Some(picker) = app.overlay.skills_mut() {
                             use skill_picker::Decision;
                             if matches!(key.code, KeyCode::Char('c' | 'C' | 'с' | 'С')) && key.modifiers.contains(KeyModifiers::CONTROL) {
                                 app.should_quit = true;
                             } else {
                                 match picker.key(key) {
                                     Decision::KeepOpen => {},
-                                    Decision::Cancel => app.skill_picker = None,
+                                    Decision::Cancel => if app.overlay.skills().is_some() { app.overlay = crate::commands::tui::app::Overlay::None; },
                                     decision => {
                                         let names = match &decision { Decision::Save(names) => Some(names.as_slice()), _ => None };
                                         let result = picker.save_ordinary(&crate::config::data_dir()?.join("config.toml"), names);
-                                        app.skill_picker = None;
+                                        if app.overlay.skills().is_some() { app.overlay = crate::commands::tui::app::Overlay::None; };
                                         let message = match result {
                                             Ok(()) => app.language.pick("Skill selection saved for new sessions.", "Выбор скиллов сохранён для новых сеансов.").into(),
                                             Err(error) => format!("{}: {error}", app.language.pick("Could not save skills", "Не удалось сохранить скиллы")),
@@ -446,12 +446,12 @@ async fn run_session_inner(
                             continue;
                         }
                         if app.selection_key(key,&mut copies).await {redraw=true;continue;}
-                        if app.model_picker.is_some() {
+                        if app.overlay.models().is_some() {
                             if let Some(input) = app.update(key) { models::handle_command(&mut app, &runner, &session_id, &input).await; }
                             redraw = true;
                             continue;
                         }
-                        if app.approval.is_some() || app.audit_picker.is_some() {
+                        if app.approval.is_some() || app.overlay.audit().is_some() {
                             if let Some(input) = app.update(key) {
                                 approvals::handle_command(&mut app, &runner, &session_id, &input).await;
                             }
@@ -471,7 +471,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Esc && app.sessions.is_none() && recovering && !app.has_composer_suggestions() && app.language_choice.is_none() {
+                        if key.code == KeyCode::Esc && app.overlay.sessions().is_none() && recovering && !app.has_composer_suggestions() && app.overlay.language().is_none() {
                             // Recovery is paused here, so queued work cannot start during cancellation.
                             while let Some(input) = runner.next_input(&session_id).await? {
                                 runner.cancel_queued_input(&session_id, &input.request_id).await?;
@@ -481,8 +481,8 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press && app.sessions.is_some() {
-                            if let Some((id, _)) = app.sessions.as_ref().and_then(|sessions| sessions.get(app.session_index)) {
+                        if key.code == KeyCode::Enter && key.kind == KeyEventKind::Press && app.overlay.sessions().is_some() {
+                            if let Some((id, _)) = app.overlay.sessions().and_then(|sessions| sessions.get(app.session_index)) {
                                 match runner.select_session(&session_id, id).await {
                                     Ok(session) => {
                                         reset_session(&mut app);
@@ -494,7 +494,7 @@ async fn run_session_inner(
                                         tui.clear()?;
                                     }
                                     Err(error) => {
-                                        app.sessions = None;
+                                        if app.overlay.sessions().is_some() { app.overlay = crate::commands::tui::app::Overlay::None; };
                                         app.push_kodrik_message(format!("{}: {error:#}", app.language.pick("Could not open session", "Не удалось открыть сеанс")));
                                         app.status = Status::Error;
                                     }
@@ -511,7 +511,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Esc && app.sessions.is_none() && !app.has_composer_suggestions() && app.language_choice.is_none()
+                        if key.code == KeyCode::Esc && app.overlay.sessions().is_none() && !app.has_composer_suggestions() && app.overlay.language().is_none()
                             && !matches!(app.status, Status::Working | Status::Recovering | Status::Stopping)
                         {
                             match runner.load_session(session_id.clone()).await {
@@ -541,7 +541,7 @@ async fn run_session_inner(
                             if input == "/skills" {
                                 let path = crate::config::data_dir()?.join("config.toml");
                                 match tokio::task::spawn_blocking(move || skill_picker::SkillPicker::open_ordinary(&path)).await? {
-                                    Ok(picker) => app.skill_picker = Some(picker),
+                                    Ok(picker) => app.overlay = crate::commands::tui::app::Overlay::Skills(picker),
                                     Err(error) => app.push_kodrik_message(format!("{}: {error}", app.language.pick("Could not load skills", "Не удалось загрузить скиллы"))),
                                 }
                                 redraw = true;
@@ -725,7 +725,7 @@ async fn run_session_inner(
                 }
                 redraw = true;
             }
-            _ = history_tick.tick(), if !recovering && idle_inputs.is_some() && app.sessions.is_none()
+            _ = history_tick.tick(), if !recovering && idle_inputs.is_some() && app.overlay.sessions().is_none()
                 && matches!(app.status, Status::Ready | Status::Done) => {
                 if let Some(store) = runner.sqlite_store() {
                     let revision = store.view_revision().await?;

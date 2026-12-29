@@ -477,10 +477,10 @@ fn native_controls_remain_usable_with_large_approval_and_unavailable_review() {
     let arguments = serde_json::to_string(&json!({"patch":patch})).unwrap();
     view.run.as_mut().unwrap()["command_approvals"] = json!([{"id":"large-call","run_id":"run","call_id":"call","tool_name":"apply_patch","arguments_json":arguments,"cmd":"","workdir":null,"reason":"ask","reason_code":"ask"}]);
     let mut app = App::default();
-    app.language_choice = Some(1);
+    app.overlay = crate::commands::tui::app::Overlay::Language(1);
     remote::project(&mut app, &view).unwrap();
     assert!(
-        app.language_choice.is_none(),
+        app.overlay.language().is_none(),
         "approval must replace the language picker"
     );
     assert!(matches!(app.status, Status::Working));

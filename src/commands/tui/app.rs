@@ -127,18 +127,127 @@ impl ComposerState {
 }
 
 #[derive(Default)]
+pub(super) enum Overlay {
+    #[default]
+    None,
+    Models(super::models::ModelPicker),
+    Skills(super::skill_picker::SkillPicker),
+    Language(usize),
+    Sessions(super::session_picker::Rows),
+    Audit(super::approvals::AuditPicker),
+}
+
+impl Overlay {
+    pub(super) fn is_open(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(super) fn models(&self) -> Option<&super::models::ModelPicker> {
+        match self {
+            Self::Models(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn models_mut(&mut self) -> Option<&mut super::models::ModelPicker> {
+        match self {
+            Self::Models(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn take_models(&mut self) -> Option<super::models::ModelPicker> {
+        match std::mem::take(self) {
+            Self::Models(value) => Some(value),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    pub(super) fn skills(&self) -> Option<&super::skill_picker::SkillPicker> {
+        match self {
+            Self::Skills(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn skills_mut(&mut self) -> Option<&mut super::skill_picker::SkillPicker> {
+        match self {
+            Self::Skills(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn language(&self) -> Option<usize> {
+        match self {
+            Self::Language(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn take_language(&mut self) -> Option<usize> {
+        match std::mem::take(self) {
+            Self::Language(value) => Some(value),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+
+    pub(super) fn sessions(&self) -> Option<&super::session_picker::Rows> {
+        match self {
+            Self::Sessions(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sessions_mut(&mut self) -> Option<&mut super::session_picker::Rows> {
+        match self {
+            Self::Sessions(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn audit(&self) -> Option<&super::approvals::AuditPicker> {
+        match self {
+            Self::Audit(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn audit_mut(&mut self) -> Option<&mut super::approvals::AuditPicker> {
+        match self {
+            Self::Audit(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn take_audit(&mut self) -> Option<super::approvals::AuditPicker> {
+        match std::mem::take(self) {
+            Self::Audit(value) => Some(value),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct App {
     pub language: Language,
     pub should_quit: bool,
     pub model: String,
     pub model_override: Option<String>,
-    pub model_picker: Option<super::models::ModelPicker>,
+    pub(super) overlay: Overlay,
     pub remote_environment: Option<String>,
     pub(super) remote_server: Option<String>,
     pub remote_connection: Option<&'static str>,
     pub remote_grant: Option<RemoteGrant>,
     pub remote_grant_scroll: usize,
-    pub(super) skill_picker: Option<super::skill_picker::SkillPicker>,
     pub context_tokens: Option<u64>,
     pub(super) context_limit: Option<u64>,
     pub(super) context_compaction_threshold: Option<u64>,
@@ -152,8 +261,6 @@ pub struct App {
     pub compacting: bool,
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
     pub(super) composer: ComposerState,
-    pub language_choice: Option<usize>,
-    pub(super) sessions: Option<super::session_picker::Rows>,
     pub(super) recent: Option<super::session_picker::Rows>,
     pub sessions_loading: bool,
     pub sessions_error: Option<String>,
@@ -191,7 +298,6 @@ pub struct App {
     pub approval_choice: Option<usize>,
     pub audit_mode: crate::agent::command_audit::CommandAuditMode,
     pub audit_session: Option<crate::agent::session::SessionId>,
-    pub audit_picker: Option<super::approvals::AuditPicker>,
     pub scroll: usize,
     pub view: super::view::View,
     pub copy_notice: Option<(String, std::time::Instant)>,
@@ -343,7 +449,7 @@ impl App {
     }
 
     fn reset_session_results(&mut self) {
-        self.sessions = Some(Vec::new());
+        self.overlay = Overlay::Sessions(Vec::new());
         self.session_index = 0;
         self.sessions_offset = 0;
         self.sessions_more = true;
@@ -385,11 +491,7 @@ impl App {
     fn composer_has_overlay(&self) -> bool {
         self.remote_grant.is_some()
             || self.approval.is_some()
-            || self.audit_picker.is_some()
-            || self.model_picker.is_some()
-            || self.language_choice.is_some()
-            || self.sessions.is_some()
-            || self.skill_picker.is_some()
+            || self.overlay.is_open()
             || self.navigation.selected.is_some()
             || self.navigation.editing.is_some()
     }
@@ -661,9 +763,9 @@ impl App {
     pub fn insert_input(&mut self, text: &str) {
         if self.remote_grant.is_some()
             || self.approval.is_some()
-            || self.audit_picker.is_some()
-            || self.model_picker.is_some()
-            || self.language_choice.is_some()
+            || self.overlay.audit().is_some()
+            || self.overlay.models().is_some()
+            || self.overlay.language().is_some()
             || self.navigation.selected.is_some()
         {
             return;
@@ -877,32 +979,36 @@ impl App {
             return self.update_remote_grant(key);
         }
         if key.code != KeyCode::Esc
-            || self.sessions.is_some()
-            || self.audit_picker.is_some()
-            || self.model_picker.is_some()
-            || self.language_choice.is_some()
+            || self.overlay.sessions().is_some()
+            || self.overlay.audit().is_some()
+            || self.overlay.models().is_some()
+            || self.overlay.language().is_some()
             || self.approval.is_some()
         {
             self.navigation.escape = None;
         }
-        if self.model_picker.is_some() {
+        if self.overlay.models().is_some() {
             return super::models::update_model_picker(self, key);
         }
-        if self.audit_picker.is_some() {
+        if self.overlay.audit().is_some() {
             return super::approvals::update_audit_picker(self, key);
         }
-        if self.language_choice.is_some() {
+        if self.overlay.language().is_some() {
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && matches!(key.code, KeyCode::Char('c' | 'C' | 'с' | 'С'))
             {
                 self.should_quit = true;
             } else if key.modifiers.is_empty() {
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => self.language_choice = Some(0),
-                    KeyCode::Down | KeyCode::Char('j') => self.language_choice = Some(1),
-                    KeyCode::Esc => self.language_choice = None,
+                    KeyCode::Up | KeyCode::Char('k') => self.overlay = Overlay::Language(0),
+                    KeyCode::Down | KeyCode::Char('j') => self.overlay = Overlay::Language(1),
+                    KeyCode::Esc => {
+                        if self.overlay.language().is_some() {
+                            self.overlay = Overlay::None;
+                        }
+                    }
                     KeyCode::Enter => {
-                        let choice = self.language_choice.take()?;
+                        let choice = self.overlay.take_language()?;
                         return Some(format!(
                             "/language {}",
                             if choice == 0 { "en" } else { "ru" }
@@ -916,7 +1022,7 @@ impl App {
         if self.approval.is_some() {
             return super::approvals::update(self, key);
         }
-        if let Some(sessions) = &self.sessions {
+        if let Some(sessions) = self.overlay.sessions() {
             let length = sessions.len();
             let control = key.modifiers.contains(KeyModifiers::CONTROL);
             let shortcut = control && !key.modifiers.contains(KeyModifiers::ALT);
@@ -948,7 +1054,9 @@ impl App {
                     self.append_session_query(&c.to_string());
                 }
                 KeyCode::Esc => {
-                    self.sessions = None;
+                    if self.overlay.sessions().is_some() {
+                        self.overlay = Overlay::None;
+                    };
                     self.sessions_query.clear();
                     self.sessions_loading = false;
                     self.sessions_error = None;
@@ -1103,7 +1211,7 @@ impl App {
                 self.composer.input_cursor = 0;
                 let command = input.trim();
                 if command == "/language" {
-                    self.language_choice = Some(usize::from(self.language == Language::Ru));
+                    self.overlay = Overlay::Language(usize::from(self.language == Language::Ru));
                     return None;
                 }
                 if matches!(command, "/approve" | "/deny") {
@@ -1224,6 +1332,19 @@ pub enum ToolState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_pickers_replaces_the_previous_one() {
+        let mut app = App {
+            overlay: Overlay::Language(1),
+            ..Default::default()
+        };
+        app.start_session_picker();
+        assert_eq!(app.overlay.take_language(), None);
+        assert!(app.overlay.sessions().unwrap().is_empty());
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.overlay.is_open());
+    }
 
     #[test]
     fn ctrl_u_recalls_latest_without_overwriting_a_draft() {
@@ -1418,7 +1539,7 @@ mod tests {
                     details: "manifest".into(),
                     choice: 1,
                 }),
-                audit_picker: Some(super::super::approvals::AuditPicker {
+                overlay: Overlay::Audit(super::super::approvals::AuditPicker {
                     session: None,
                     choice: 0,
                 }),
@@ -1434,7 +1555,7 @@ mod tests {
                 key(&mut app, KeyCode::Enter).as_deref(),
                 Some("/attach allow")
             );
-            assert!(app.audit_picker.is_some());
+            assert!(app.overlay.audit().is_some());
         }
         for down in [KeyCode::Down, KeyCode::Char('j'), KeyCode::Esc] {
             let mut app = App {
@@ -1640,7 +1761,7 @@ mod tests {
         key(&mut app, KeyCode::Char('k'));
         app.update(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
         assert_eq!(app.composer.input, "jk\n");
-        app.sessions = Some(vec![
+        app.overlay = Overlay::Sessions(vec![
             (
                 crate::agent::session::SessionId::new("one"),
                 crate::commands::tui::session_picker::Entry::new("one".into(), None, false),
@@ -1770,7 +1891,7 @@ mod tests {
     #[test]
     fn russian_ctrl_shortcuts_retry_clear_and_insert_newline() {
         let mut app = App {
-            sessions: Some(vec![]),
+            overlay: Overlay::Sessions(vec![]),
             sessions_error: Some("offline".into()),
             sessions_query: "запрос".into(),
             ..Default::default()
@@ -1788,7 +1909,7 @@ mod tests {
     #[test]
     fn session_picker_retry_and_cancel_do_not_change_chat_status() {
         let mut app = App {
-            sessions: Some(vec![]),
+            overlay: Overlay::Sessions(vec![]),
             sessions_loading: true,
             sessions_error: Some("offline".into()),
             sessions_more: true,
@@ -1800,7 +1921,7 @@ mod tests {
         assert!(matches!(app.status, Status::Working));
         assert!(app.messages.is_empty());
         key(&mut app, KeyCode::Esc);
-        assert!(app.sessions.is_none());
+        assert!(app.overlay.sessions().is_none());
         assert!(!app.sessions_loading);
         assert!(app.sessions_error.is_none());
         assert!(!app.sessions_more);
@@ -1873,7 +1994,7 @@ mod tests {
         assert!(key(&mut app, KeyCode::Enter).is_none());
         assert_eq!(app.composer.input, "/sessions");
         app.status = Status::Ready;
-        app.sessions = Some(vec![
+        app.overlay = Overlay::Sessions(vec![
             (
                 crate::agent::session::SessionId::new("one"),
                 crate::commands::tui::session_picker::Entry::new("First".into(), None, false),
@@ -1891,13 +2012,13 @@ mod tests {
         key(&mut app, KeyCode::Char('x'));
         assert_eq!(app.composer.input, "/sessions");
         key(&mut app, KeyCode::Esc);
-        assert!(app.sessions.is_none());
-        app.sessions = Some(vec![]);
+        assert!(app.overlay.sessions().is_none());
+        app.overlay = Overlay::Sessions(vec![]);
         app.session_index = 0;
         key(&mut app, KeyCode::Down);
         assert_eq!(app.session_index, 0);
         key(&mut app, KeyCode::Esc);
-        assert!(app.sessions.is_none());
+        assert!(app.overlay.sessions().is_none());
     }
 
     #[test]

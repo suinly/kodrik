@@ -72,7 +72,7 @@ pub(super) fn update_model_picker(app: &mut App, key: KeyEvent) -> Option<String
     {
         return None;
     }
-    let picker = app.model_picker.as_mut()?;
+    let picker = app.overlay.models_mut()?;
     match key.code {
         KeyCode::Up => picker.choice = picker.choice.saturating_sub(1),
         KeyCode::Down => {
@@ -86,9 +86,13 @@ pub(super) fn update_model_picker(app: &mut App, key: KeyEvent) -> Option<String
             picker.query.pop();
             picker.choice = 0;
         }
-        KeyCode::Esc if key.kind == KeyEventKind::Press => app.model_picker = None,
+        KeyCode::Esc if key.kind == KeyEventKind::Press => {
+            if app.overlay.models().is_some() {
+                app.overlay = crate::commands::tui::app::Overlay::None;
+            }
+        }
         KeyCode::Enter if key.kind == KeyEventKind::Press => {
-            let picker = app.model_picker.take()?;
+            let picker = app.overlay.take_models()?;
             return picker
                 .filtered(app.language)
                 .get(picker.choice)
@@ -113,7 +117,7 @@ mod tests {
     fn model_picker_selects_full_id_and_preserves_draft() {
         let mut app = App::default();
         app.insert_input("unfinished draft");
-        app.model_picker = Some(ModelPicker::new(
+        app.overlay = crate::commands::tui::app::Overlay::Models(ModelPicker::new(
             vec!["provider/model with spaces".into()],
             None,
         ));
@@ -129,22 +133,22 @@ mod tests {
     #[test]
     fn model_picker_search_reset_and_cancel() {
         let mut app = App {
-            model_picker: Some(ModelPicker::new(
+            overlay: crate::commands::tui::app::Overlay::Models(ModelPicker::new(
                 vec!["Alpha".into(), "Beta".into()],
                 Some("Alpha".into()),
             )),
             ..Default::default()
         };
-        assert_eq!(app.model_picker.as_ref().unwrap().choice, 1);
+        assert_eq!(app.overlay.models().unwrap().choice, 1);
         key(&mut app, KeyCode::Char('B'));
         assert_eq!(
-            app.model_picker.as_ref().unwrap().filtered(app.language),
+            app.overlay.models().unwrap().filtered(app.language),
             vec![None, Some("Beta")]
         );
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("/model"));
-        app.model_picker = Some(ModelPicker::new(vec![], None));
+        app.overlay = crate::commands::tui::app::Overlay::Models(ModelPicker::new(vec![], None));
         key(&mut app, KeyCode::Esc);
-        assert!(app.model_picker.is_none());
+        assert!(app.overlay.models().is_none());
         assert!(!app.should_quit);
     }
 
@@ -154,19 +158,19 @@ mod tests {
         picker.names = HashMap::from([("vision".into(), "vendor/Visual".into())]);
         let mut app = App {
             language: Language::Ru,
-            model_picker: Some(picker),
+            overlay: crate::commands::tui::app::Overlay::Models(picker),
             ..Default::default()
         };
         for ch in "VISUAL".chars() {
             key(&mut app, KeyCode::Char(ch));
         }
         assert_eq!(
-            app.model_picker.as_ref().unwrap().filtered(app.language),
+            app.overlay.models().unwrap().filtered(app.language),
             vec![None, Some("vision")]
         );
-        app.model_picker.as_mut().unwrap().query = "зрен".into();
+        app.overlay.models_mut().unwrap().query = "зрен".into();
         assert_eq!(
-            app.model_picker.as_ref().unwrap().filtered(app.language),
+            app.overlay.models().unwrap().filtered(app.language),
             vec![None, Some("vision")]
         );
         key(&mut app, KeyCode::Down);
@@ -210,7 +214,7 @@ pub(super) async fn handle_command(
             let mut picker =
                 ModelPicker::new(runner.available_models().await?, app.model_override.clone());
             picker.names = runner.model_names();
-            app.model_picker = Some(picker);
+            app.overlay = crate::commands::tui::app::Overlay::Models(picker);
             return Ok::<_, anyhow::Error>(());
         }
         let model = input
@@ -310,10 +314,12 @@ mod draft_tests {
             let draft = runner.prepare_session(&conversation).await.unwrap();
             handle_command(&mut app, &runner, &conversation, "/models").await;
             assert!(
-                app.model_picker.is_some(),
+                app.overlay.models().is_some(),
                 "catalogue must open before first message"
             );
-            app.model_picker = None;
+            if app.overlay.models().is_some() {
+                app.overlay = crate::commands::tui::app::Overlay::None;
+            };
             handle_command(&mut app, &runner, &conversation, "/model chosen").await;
             assert_eq!(
                 app.model_override.as_deref(),

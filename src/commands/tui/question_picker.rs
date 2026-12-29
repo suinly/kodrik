@@ -84,12 +84,8 @@ impl App {
     pub(super) fn question_visible(&self) -> bool {
         self.active_question().is_some()
             && self.remote_grant.is_none()
-            && self.skill_picker.is_none()
-            && self.sessions.is_none()
             && self.approval.is_none()
-            && self.audit_picker.is_none()
-            && self.model_picker.is_none()
-            && self.language_choice.is_none()
+            && !self.overlay.is_open()
     }
 
     pub(super) fn question_event(&mut self, event: &Event) -> Option<Action> {

@@ -7,12 +7,12 @@ use anyhow::{Context, ensure};
 use tokio::io::AsyncReadExt;
 
 fn accepts(app: &App) -> bool {
-    app.sessions.is_none()
+    app.overlay.sessions().is_none()
         && app.remote_grant.is_none()
         && app.approval.is_none()
-        && app.audit_picker.is_none()
-        && app.model_picker.is_none()
-        && app.language_choice.is_none()
+        && app.overlay.audit().is_none()
+        && app.overlay.models().is_none()
+        && app.overlay.language().is_none()
         && app.navigation.selected.is_none()
         && app.navigation.editing.is_none()
 }
@@ -53,7 +53,7 @@ fn attach(app: &mut App, image: Image, name: Option<String>) -> anyhow::Result<(
 
 pub(super) async fn paste(app: &mut App, text: &str) {
     if !accepts(app) {
-        if app.sessions.is_some() || app.remote_grant.is_some() {
+        if app.overlay.sessions().is_some() || app.remote_grant.is_some() {
             return;
         }
         app.insert_input(text);
@@ -467,7 +467,7 @@ mod tests {
     #[tokio::test]
     async fn dialogs_and_editing_do_not_accept_new_images() {
         let mut app = App::default();
-        app.language_choice = Some(0);
+        app.overlay = crate::commands::tui::app::Overlay::Language(0);
         paste(&mut app, "/tmp/screenshot.png").await;
         assert!(app.composer.input_images.is_empty());
         assert!(app.composer.input.is_empty());

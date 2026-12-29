@@ -568,11 +568,13 @@ impl Remote {
         self.manual_attach(app).await
     }
     async fn save_skills(&mut self, app: &mut App, names: Vec<String>) -> anyhow::Result<()> {
-        let picker = app.skill_picker.as_ref().context("No skill picker open")?;
+        let picker = app.overlay.skills().context("No skill picker open")?;
         let mut original = picker.original.clone();
         original.sort();
         if names == original && self.config.skills == picker.original {
-            app.skill_picker = None;
+            if app.overlay.skills().is_some() {
+                app.overlay = crate::commands::tui::app::Overlay::None;
+            };
             return Ok(());
         }
         let path = self
@@ -596,7 +598,9 @@ impl Remote {
             document.save_skills(&names)?;
         }
         self.config.skills = names;
-        app.skill_picker = None;
+        if app.overlay.skills().is_some() {
+            app.overlay = crate::commands::tui::app::Overlay::None;
+        };
         app.push_kodrik_message(app.language.pick(
             "Skill selection saved. Use /attach to connect with this selection.",
             "Выбор скиллов сохранён. Используй /attach, чтобы подключить окружение с этим выбором.",
@@ -822,7 +826,9 @@ impl Remote {
         self.uncertain = None;
         app.cancel_message_navigation();
         app.clear_queue_drafts();
-        app.sessions = None;
+        if app.overlay.sessions().is_some() {
+            app.overlay = crate::commands::tui::app::Overlay::None;
+        };
         app.composer.clear_input_images();
         self.projection.accept(app, &self.snapshot)?;
         self.update_preview_targets();
@@ -983,7 +989,7 @@ impl Remote {
                     .as_deref()
                     .context("No remote configuration file")?;
                 let config = RemoteConfig::load(path)?;
-                app.skill_picker = Some(
+                app.overlay = crate::commands::tui::app::Overlay::Skills(
                     tokio::task::spawn_blocking(move || {
                         Ok::<_, anyhow::Error>(super::skill_picker::SkillPicker::new(
                             skill_catalog()?,
@@ -992,7 +998,6 @@ impl Remote {
                     })
                     .await??,
                 );
-                app.sessions = None;
                 app.view.clear_selection();
             }
             "/models" => {
@@ -1006,8 +1011,7 @@ impl Remote {
                 if let Some(names) = catalogue.get("model_names") {
                     picker.names = serde_json::from_value(names.clone())?;
                 }
-                app.model_picker = Some(picker);
-                app.sessions = None;
+                app.overlay = crate::commands::tui::app::Overlay::Models(picker);
                 app.view.clear_selection();
             }
             input if input == "/model" || input.starts_with("/model ") => {
@@ -1023,14 +1027,13 @@ impl Remote {
                     .await?;
             }
             "/audit" => {
-                app.audit_picker = Some(approvals::AuditPicker {
+                app.overlay = crate::commands::tui::app::Overlay::Audit(approvals::AuditPicker {
                     session: None,
                     choice: approvals::AUDIT_MODES
                         .iter()
                         .position(|mode| *mode == app.audit_mode)
                         .unwrap_or(1),
                 });
-                app.sessions = None;
                 app.view.clear_selection();
             }
             "/audit status" => app.push_kodrik_message(format!(
@@ -1603,17 +1606,17 @@ async fn event_loop(
                     }
                     continue;
                 }
-                if let Some(picker) = app.skill_picker.as_mut() {
+                if let Some(picker) = app.overlay.skills_mut() {
                     if is_exit_key(&event) {
                         app.should_quit = true;
                     } else if let Event::Key(key) = event {
                         use super::skill_picker::Decision;
                         match picker.key(key) {
                             Decision::KeepOpen | Decision::SaveAll => {},
-                            Decision::Cancel => app.skill_picker = None,
+                            Decision::Cancel => if app.overlay.skills().is_some() { app.overlay = crate::commands::tui::app::Overlay::None; },
                             Decision::Save(names) => {
                                 if let Err(error) = remote.save_skills(app, names).await {
-                                    app.skill_picker = None;
+                                    if app.overlay.skills().is_some() { app.overlay = crate::commands::tui::app::Overlay::None; };
                                     app.push_kodrik_message(app.language.pick(
                                         &format!("Could not apply skill selection: {error}"),
                                         &format!("Не удалось применить выбор скиллов: {error}"),
@@ -1641,7 +1644,7 @@ async fn event_loop(
                             }
                             return Ok(());
                         }
-                        if app.remote_grant.is_none() && key.code==KeyCode::Enter && key.kind==KeyEventKind::Press && let Some((id,_))=app.sessions.as_ref().and_then(|rows|rows.get(app.session_index)) {
+                        if app.remote_grant.is_none() && key.code==KeyCode::Enter && key.kind==KeyEventKind::Press && let Some((id,_))=app.overlay.sessions().and_then(|rows|rows.get(app.session_index)) {
                             return remote.select(app,ChatCommand::Select{session_id:id.clone()}).await;
                         }
                         if app.stop_key(key) {
@@ -1650,7 +1653,7 @@ async fn event_loop(
                         let turn=app.selected_user_turn();
                         let granting=app.remote_grant.is_some();
                         if let Some((input,mode))=app.update_input_with_mode(key, false){remote.input(app,input,mode==crate::agent::inbox::BusyMode::FollowUp).await?;}
-                        if !granting && app.sessions.is_none() && key.code==KeyCode::PageUp && app.navigation.selected.is_none() {remote.older(app).await?;}
+                        if !granting && app.overlay.sessions().is_none() && key.code==KeyCode::PageUp && app.navigation.selected.is_none() {remote.older(app).await?;}
                         if let Some(id)=app.navigation.pending_version.take() && let Some(turn)=turn {
                             let user_turn=remote.absolute_turn(turn).context(app.language.pick("User message is not loaded", "Сообщение пользователя не загружено"))?;
                             remote.select(app,ChatCommand::SelectVersion{session_id:SessionId::new(id),user_turn}).await?;
