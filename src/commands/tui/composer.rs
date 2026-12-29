@@ -41,7 +41,7 @@ pub fn suggestions(app: &App, area: Rect) -> Vec<Line<'static>> {
         None if commands.is_empty() => return Vec::new(),
         None => (
             lang.pick("Commands", "Команды"),
-            app.command_index.min(commands.len() - 1),
+            app.composer.command_index.min(commands.len() - 1),
             commands.len(),
             lang.pick(
                 "Enter — run · Tab — complete",
@@ -75,7 +75,7 @@ pub fn suggestions(app: &App, area: Rect) -> Vec<Line<'static>> {
         let active = index == selected;
         let mut spans = vec![Span::raw(if active { " ❯ " } else { "   " })];
         if let Some((Some(paths), _)) = &files {
-            spans.push(Span::raw(literal_text(paths[index])));
+            spans.push(Span::raw(literal_text(paths.path(index))));
         } else {
             let (command, description) = commands[index];
             let mut description = description.split(':').next().unwrap_or_default();

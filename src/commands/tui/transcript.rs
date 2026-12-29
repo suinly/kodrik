@@ -779,8 +779,8 @@ mod tests {
             app.push_tool_message("later tool".into());
             app.full_tools.insert(3, "full later tool".into());
             app.push_kodrik_message("later answer".into());
-            app.input = "draft".into();
-            app.input_cursor = 5;
+            app.composer.input = "draft".into();
+            app.composer.input_cursor = 5;
             app.select_user_turn(1);
             assert_eq!(
                 app.display_messages().len(),
@@ -792,7 +792,7 @@ mod tests {
             assert_eq!(app.messages.len(), 5, "saved history must stay intact");
             app.cancel_message_navigation();
             assert_eq!(app.display_messages().len(), 5);
-            assert_eq!(app.input, "draft");
+            assert_eq!(app.composer.input, "draft");
             app.select_user_turn(0);
             app.update_message_navigation(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             assert!(app.display_messages().is_empty());
@@ -803,17 +803,20 @@ mod tests {
     fn ctrl_t_in_russian_layout_toggles_details_without_changing_text_input() {
         let mut app = App::default();
         app.update(KeyEvent::new(KeyCode::Char('е'), KeyModifiers::NONE));
-        assert_eq!(app.input, "е");
+        assert_eq!(app.composer.input, "е");
         app.update(KeyEvent::new(KeyCode::Char('е'), KeyModifiers::CONTROL));
         assert!(app.tools_expanded);
-        assert_eq!(app.input, "е");
+        assert_eq!(app.composer.input, "е");
     }
 
     #[test]
     fn inline_toggle_preserves_draft_and_keeps_editing() {
         let mut app = App {
-            input: "draft".into(),
-            input_cursor: 5,
+            composer: crate::commands::tui::app::ComposerState {
+                input: "draft".into(),
+                input_cursor: 5,
+                ..Default::default()
+            },
             scroll: 42,
             ..Default::default()
         };
@@ -827,7 +830,7 @@ mod tests {
         assert_eq!(app.display_messages()[1].content, "no details");
         app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));
         assert!(app.tools_expanded);
-        assert_eq!(app.input, "draft");
+        assert_eq!(app.composer.input, "draft");
         assert_eq!(app.scroll, 42);
         assert!(
             app.display_messages()[0]
@@ -836,7 +839,7 @@ mod tests {
         );
         assert_eq!(app.messages[0].content, "compact");
         app.update(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
-        assert_eq!(app.input, "draftx");
+        assert_eq!(app.composer.input, "draftx");
         app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.tools_expanded, "Escape must retain its normal meaning");
         app.update(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL));

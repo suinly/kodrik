@@ -51,7 +51,7 @@ impl App {
     }
 
     pub fn select_user_turn(&mut self, user_turn: usize) {
-        if !self.input_images.is_empty() {
+        if !self.composer.input_images.is_empty() {
             return;
         }
         if let Some((index, _)) = self
@@ -61,7 +61,7 @@ impl App {
             .filter(|(_, message)| message.role == AppMessageRole::User)
             .nth(user_turn)
         {
-            self.navigation.draft = Some((self.input.clone(), self.input_cursor));
+            self.navigation.draft = Some((self.composer.input.clone(), self.composer.input_cursor));
             self.navigation.selected = Some(index);
             self.navigation.focus = Some(index);
             self.view.clear_selection();
@@ -69,7 +69,7 @@ impl App {
     }
 
     pub fn recall_input(&mut self, previous: bool) -> bool {
-        if !self.input_images.is_empty() {
+        if !self.composer.input_images.is_empty() {
             return false;
         }
         let users = self
@@ -91,31 +91,31 @@ impl App {
         if let Some((index, message)) = next {
             let history = self.navigation.history.get_or_insert_with(|| History {
                 user_turn: index,
-                draft: self.input.clone(),
-                cursor: self.input_cursor,
+                draft: self.composer.input.clone(),
+                cursor: self.composer.input_cursor,
             });
             history.user_turn = index;
-            self.input = message.content.clone();
-            self.input_cursor = self.input.len();
+            self.composer.input = message.content.clone();
+            self.composer.input_cursor = self.composer.input.len();
         } else if !previous {
             let Some(history) = self.navigation.history.take() else {
                 return false;
             };
-            self.input = history.draft;
-            self.input_cursor = history.cursor;
+            self.composer.input = history.draft;
+            self.composer.input_cursor = history.cursor;
         } else if current.is_none() {
             return false;
         }
-        self.commands_dismissed = true;
-        self.command_index = 0;
+        self.composer.commands_dismissed = true;
+        self.composer.command_index = 0;
         true
     }
 
     pub fn cancel_message_navigation(&mut self) {
         self.view.clear_selection();
         if let Some((draft, cursor)) = self.navigation.draft.take() {
-            self.input = draft;
-            self.input_cursor = cursor;
+            self.composer.input = draft;
+            self.composer.input_cursor = cursor;
         }
         self.navigation.selected = None;
         self.navigation.focus = None;
@@ -167,9 +167,9 @@ impl App {
                     }
                 }
                 KeyCode::Enter => {
-                    self.input = self.messages[selected].content.clone();
-                    self.input_cursor = self.input.len();
-                    self.commands_dismissed = true;
+                    self.composer.input = self.messages[selected].content.clone();
+                    self.composer.input_cursor = self.composer.input.len();
+                    self.composer.commands_dismissed = true;
                     self.navigation.editing = Some(Edit {
                         source: self.session.clone(),
                         user_turn: self.messages[..selected]

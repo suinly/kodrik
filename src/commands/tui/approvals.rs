@@ -601,7 +601,7 @@ mod tests {
         let conversation = SessionId::new("cli:main");
         let mut app = App::default();
         app.insert_input("draft");
-        app.input_cursor = 2;
+        app.composer.input_cursor = 2;
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         decide(&mut app, &runner, &conversation, "/audit")
@@ -649,7 +649,7 @@ mod tests {
         assert!(!terminal.backend().cursor_visible());
         assert!(app.messages.is_empty());
         assert!(store.load(&conversation).await.unwrap().is_none());
-        assert_eq!(app.input, "draft");
+        assert_eq!(app.composer.input, "draft");
         for (width, height) in [(1, 1), (8, 1), (8, 5), (40, 10)] {
             let mut small = Terminal::new(TestBackend::new(width, height)).unwrap();
             small
@@ -692,8 +692,8 @@ mod tests {
             store.command_audit_mode(active.as_str()).await.unwrap(),
             CommandAuditMode::Ask
         );
-        assert_eq!(app.input, "draft");
-        assert_eq!(app.input_cursor, 2);
+        assert_eq!(app.composer.input, "draft");
+        assert_eq!(app.composer.input_cursor, 2);
         terminal
             .draw(|frame| super::super::ui::render(&mut app, frame))
             .unwrap();
@@ -819,7 +819,7 @@ mod tests {
         let conversation = SessionId::new("cli:main");
         let mut app = App::default();
         app.insert_input("draft message");
-        app.input_cursor = 5;
+        app.composer.input_cursor = 5;
         refresh(&mut app, &runner, &conversation).await.unwrap();
         assert_eq!(app.audit_mode, CommandAuditMode::Review);
         decide(&mut app, &runner, &conversation, "/audit off")
@@ -906,8 +906,8 @@ mod tests {
         assert!(!store.command_audit_enabled(owner.as_str()).await.unwrap());
         assert!(store.command_audit_enabled(active.as_str()).await.unwrap());
         assert_eq!(store.active_id(&conversation).await.unwrap(), active);
-        assert_eq!(app.input, "draft message");
-        assert_eq!(app.input_cursor, 5);
+        assert_eq!(app.composer.input, "draft message");
+        assert_eq!(app.composer.input_cursor, 5);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
             .draw(|frame| super::super::ui::render(&mut app, frame))
@@ -1250,7 +1250,7 @@ mod tests {
         );
         let mut app = App::default();
         app.insert_input("draft message");
-        app.input_cursor = 5;
+        app.composer.input_cursor = 5;
         let allow = format!("/approve {}", pending[0].id);
         assert!(
             decide(&mut app, &runner, &session_id, &allow)
@@ -1268,7 +1268,7 @@ mod tests {
         assert_eq!(app.approval_choice, Some(0));
         app.update(key(KeyCode::Char('x')));
         app.insert_input("pasted text");
-        assert_eq!(app.input, "draft message");
+        assert_eq!(app.composer.input, "draft message");
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
             .draw(|frame| super::super::ui::render(&mut app, frame))
@@ -1392,8 +1392,8 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(app.input, "draft message");
-        assert_eq!(app.input_cursor, 5);
+        assert_eq!(app.composer.input, "draft message");
+        assert_eq!(app.composer.input_cursor, 5);
         assert_eq!(
             app.update(KeyEvent::new_with_kind(
                 KeyCode::Enter,

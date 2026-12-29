@@ -441,14 +441,17 @@ fn remote_projection_clears_completed_plan_after_new_user_request() {
 #[test]
 fn server_projection_preserves_draft_versions_tools_and_live_status() {
     let mut app = App {
-        input: "unsent draft".into(),
-        input_cursor: 3,
+        composer: crate::commands::tui::app::ComposerState {
+            input: "unsent draft".into(),
+            input_cursor: 3,
+            ..Default::default()
+        },
         ..Default::default()
     };
     remote::project(&mut app, &snapshot()).unwrap();
     assert_eq!(app.session.unwrap().as_str(), "server-session");
-    assert_eq!(app.input, "unsent draft");
-    assert_eq!(app.input_cursor, 3);
+    assert_eq!(app.composer.input, "unsent draft");
+    assert_eq!(app.composer.input_cursor, 3);
     assert_eq!(
         app.messages
             .iter()
@@ -525,7 +528,7 @@ fn environment_pause_keeps_ui_writable_and_explains_new_message() {
             .any(|m| m.content.contains("new message") || m.content.contains("новое сообщение"))
     );
     app.insert_input("continue");
-    assert_eq!(app.input, "continue");
+    assert_eq!(app.composer.input, "continue");
 }
 
 #[test]
@@ -645,8 +648,8 @@ fn stale_remote_snapshots_cannot_rewind_history_or_cross_sessions() {
 fn remote_controls_do_not_become_user_messages_and_status_is_visible() {
     let mut app = App::default();
     remote::project(&mut app, &snapshot()).unwrap();
-    app.input = "/attach".into();
-    app.input_cursor = 7;
+    app.composer.input = "/attach".into();
+    app.composer.input_cursor = 7;
     assert_eq!(
         app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .as_deref(),

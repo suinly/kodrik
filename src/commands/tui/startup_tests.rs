@@ -725,7 +725,7 @@ async fn switching_to_an_unwritten_canceled_version_keeps_the_current_message() 
     assert!(app.navigation.selected.is_some());
     assert_eq!(app.messages[0].content, "original");
     app.cancel_message_navigation();
-    assert_eq!(app.input, "draft");
+    assert_eq!(app.composer.input, "draft");
 }
 
 #[tokio::test]
@@ -768,7 +768,7 @@ async fn switching_message_versions_preserves_the_draft_and_groups_the_conversat
     restore_history(&mut app, &edited);
     refresh_versions(&mut app, &runner, &edited).await.unwrap();
     app.insert_input("unfinished draft");
-    app.input_cursor = 2;
+    app.composer.input_cursor = 2;
     app.select_user_turn(0);
     assert_eq!(app.selected_versions().unwrap().current, 1);
     select_message_version(&mut app, &runner, &id, &id, 0)
@@ -781,8 +781,8 @@ async fn switching_message_versions_preserves_the_draft_and_groups_the_conversat
             .any(|message| message.content == "original answer")
     );
     app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert_eq!(app.input, "unfinished draft");
-    assert_eq!(app.input_cursor, 2);
+    assert_eq!(app.composer.input, "unfinished draft");
+    assert_eq!(app.composer.input_cursor, 2);
     let listed = runner.list_conversations().await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id(), &id);
@@ -821,8 +821,8 @@ async fn rejected_edit_preserves_the_editor_and_the_original_draft() {
     for code in [KeyCode::Esc, KeyCode::Esc, KeyCode::Enter] {
         app.update(KeyEvent::new(code, KeyModifiers::NONE));
     }
-    app.input = "/audit ask".into();
-    app.input_cursor = app.input.len();
+    app.composer.input = "/audit ask".into();
+    app.composer.input_cursor = app.composer.input.len();
     let replacement = app
         .update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
@@ -839,11 +839,11 @@ async fn rejected_edit_preserves_the_editor_and_the_original_draft() {
             .await
             .is_err()
     );
-    assert_eq!(app.input, "/audit ask");
+    assert_eq!(app.composer.input, "/audit ask");
     assert!(app.navigation.editing.is_some());
     assert_eq!(app.messages.len(), 1);
     app.update(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert_eq!(app.input, "draft");
+    assert_eq!(app.composer.input, "draft");
     assert_eq!(store.active_id(&id).await.unwrap(), id);
 }
 

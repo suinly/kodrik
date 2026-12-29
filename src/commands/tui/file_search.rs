@@ -2,7 +2,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -14,12 +14,92 @@ pub(super) struct FileSearch {
     root: Option<PathBuf>,
     pub project: String,
     scan: Option<Scan>,
-    files: Option<Vec<String>>,
+    files: Option<FileIndex>,
+}
+
+// The scan owns both spellings and its cache. Replacing or dropping the
+// index invalidates all rankings, even when the next query is identical.
+#[derive(Default)]
+struct FileIndex {
+    entries: Vec<Entry>,
+    last: Mutex<Option<Ranking>>,
+}
+
+struct Entry {
+    path: String,
+    folded: String,
+}
+
+struct Ranking {
+    query: String,
+    order: Arc<[usize]>,
+}
+
+// Only the visible rows need path lookups. A bare @ uses scan order directly.
+pub(super) struct Matches<'a> {
+    entries: &'a [Entry],
+    order: Option<Arc<[usize]>>,
+}
+
+impl Matches<'_> {
+    pub fn len(&self) -> usize {
+        self.order
+            .as_ref()
+            .map_or(self.entries.len(), |order| order.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn path(&self, index: usize) -> &str {
+        let index = self.order.as_ref().map_or(index, |order| order[index]);
+        &self.entries[index].path
+    }
+}
+
+impl FileIndex {
+    fn new(files: Vec<String>) -> Self {
+        let entries = files
+            .into_iter()
+            .map(|path| Entry {
+                folded: path.to_lowercase(),
+                path,
+            })
+            .collect();
+        Self {
+            entries,
+            last: Mutex::default(),
+        }
+    }
+
+    fn rank(&self, query: &str) -> Arc<[usize]> {
+        let query = query.replace('\\', "/").to_lowercase();
+        let mut last = self.last.lock().unwrap();
+        if let Some(hit) = last.as_ref()
+            && hit.query == query
+        {
+            return Arc::clone(&hit.order);
+        }
+        let mut scored = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((match_score(&entry.folded, &query)?, index)))
+            .collect::<Vec<_>>();
+        scored.sort_unstable_by_key(|&(score, index)| (score, self.entries[index].path.as_str()));
+        let order: Arc<[usize]> = scored.into_iter().map(|(_, index)| index).collect();
+        *last = Some(Ranking {
+            query,
+            order: Arc::clone(&order),
+        });
+        order
+    }
 }
 
 struct Scan {
     canceled: Arc<AtomicBool>,
-    task: JoinHandle<Vec<String>>,
+    task: JoinHandle<FileIndex>,
 }
 
 impl Drop for Scan {
@@ -55,7 +135,7 @@ impl FileSearch {
     #[cfg(test)]
     pub fn from_files(files: Vec<String>) -> Self {
         Self {
-            files: Some(files),
+            files: Some(FileIndex::new(files)),
             ..Self::default()
         }
     }
@@ -79,24 +159,19 @@ impl FileSearch {
         {
             let canceled = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&canceled);
-            let task = tokio::task::spawn_blocking(move || project_files(&root, &flag));
+            let task =
+                tokio::task::spawn_blocking(move || FileIndex::new(project_files(&root, &flag)));
             self.scan = Some(Scan { canceled, task });
         }
         false
     }
 
-    pub fn matches(&self, query: &str) -> Option<Vec<&str>> {
+    pub fn matches(&self, query: &str) -> Option<Matches<'_>> {
         let files = self.files.as_ref()?;
-        if query.is_empty() {
-            return Some(files.iter().map(String::as_str).collect());
-        }
-        let query = query.replace('\\', "/").to_lowercase();
-        let mut matches = files
-            .iter()
-            .filter_map(|path| Some((match_score(&path.to_lowercase(), &query)?, path.as_str())))
-            .collect::<Vec<_>>();
-        matches.sort_unstable();
-        Some(matches.into_iter().map(|(_, path)| path).collect())
+        Some(Matches {
+            entries: &files.entries,
+            order: (!query.is_empty()).then(|| files.rank(query)),
+        })
     }
 }
 
@@ -165,6 +240,49 @@ fn project_files(root: &Path, canceled: &AtomicBool) -> Vec<String> {
 mod tests {
     use super::*;
 
+    impl Matches<'_> {
+        fn paths(&self) -> Vec<&str> {
+            (0..self.len()).map(|i| self.path(i)).collect()
+        }
+    }
+
+    #[test]
+    fn normalized_queries_share_one_ranking_including_misses() {
+        let search = FileSearch::from_files(vec!["Src/Ответ.rs".into(), "Src/Other.rs".into()]);
+        let first = search.matches(r"SRC\ОТВ").unwrap();
+        assert_eq!(first.path(0), "Src/Ответ.rs");
+        let again = search.matches("src/отв").unwrap();
+        assert!(Arc::ptr_eq(
+            first.order.as_ref().unwrap(),
+            again.order.as_ref().unwrap()
+        ));
+        let missing = search.matches("absent").unwrap();
+        assert!(missing.is_empty());
+        let repeat = search.matches("ABSENT").unwrap();
+        assert!(Arc::ptr_eq(
+            missing.order.as_ref().unwrap(),
+            repeat.order.as_ref().unwrap()
+        ));
+        let reranked = search.matches("src/отв").unwrap();
+        assert!(!Arc::ptr_eq(
+            first.order.as_ref().unwrap(),
+            reranked.order.as_ref().unwrap()
+        ));
+        assert!(search.matches("").unwrap().order.is_none());
+    }
+
+    #[tokio::test]
+    async fn closing_and_rescanning_drops_ranking_for_the_same_query() {
+        let mut search = FileSearch::from_files(vec!["old.rs".into()]);
+        assert_eq!(search.matches("rs").unwrap().len(), 1);
+        search.refresh(false).await;
+        assert!(search.matches("rs").is_none());
+        search.files = Some(FileIndex::new(vec!["new.rs".into(), "more.rs".into()]));
+        let paths = search.matches("rs").unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.path(0), "more.rs");
+    }
+
     #[test]
     fn file_search_ranks_exact_and_compact_matches_first() {
         let search = FileSearch::from_files(
@@ -173,7 +291,7 @@ mod tests {
                 .into(),
         );
         assert_eq!(
-            search.matches("FLS.RS").unwrap(),
+            search.matches("FLS.RS").unwrap().paths(),
             ["z/fls.rs", "c/f_ls.rs", "b/fls-help.rs", "a/f___l___s.rs"]
         );
         assert!(search.matches("slf").unwrap().is_empty());
@@ -188,10 +306,10 @@ mod tests {
         let search = FileSearch::from_files(files);
         let unfiltered = search.matches("").unwrap();
         assert_eq!(unfiltered.len(), 7);
-        assert_eq!(unfiltered[6], "z/flsrch.rs");
+        assert_eq!(unfiltered.path(6), "z/flsrch.rs");
         let matches = search.matches("flsrch.rs").unwrap();
         assert_eq!(matches.len(), 7);
-        assert_eq!(matches[0], "z/flsrch.rs");
+        assert_eq!(matches.path(0), "z/flsrch.rs");
     }
 
     #[test]
@@ -221,8 +339,11 @@ mod tests {
             ["keep.tmp", "Ответ с пробелами.rs"]
         );
         assert_eq!(
-            FileSearch::from_files(files).matches(r"SRC\ОТВ"),
-            Some(vec!["src/Ответ с пробелами.rs"])
+            FileSearch::from_files(files)
+                .matches(r"SRC\ОТВ")
+                .unwrap()
+                .paths(),
+            ["src/Ответ с пробелами.rs"]
         );
     }
 }

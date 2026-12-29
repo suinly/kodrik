@@ -23,29 +23,31 @@ pub(super) fn message(app: &App, session: &str, text: String) -> IncomingMessage
         session.strip_prefix("cli:").unwrap_or(session),
         text,
     );
-    message.images = app.input_images.clone();
+    message.images = app.composer.input_images.clone();
     message
 }
 
 fn attach(app: &mut App, image: Image, name: Option<String>) -> anyhow::Result<()> {
     ensure!(
-        app.input_images.len() < 4,
+        app.composer.input_images.len() < 4,
         app.language.pick(
             "At most 4 images per message",
             "Не более 4 изображений в сообщении"
         )
     );
-    app.snap_image_cursor(true);
-    let start = app.input_cursor;
-    app.next_image_id += 1;
-    let id = app.next_image_id;
+    app.composer.snap_image_cursor(true);
+    let start = app.composer.input_cursor;
+    app.composer.next_image_id += 1;
+    let id = app.composer.next_image_id;
     app.insert_input(&format!("[Image {id}]"));
     let index = app
+        .composer
         .image_markers
         .partition_point(|(range, _)| range.start < start);
-    app.image_markers
-        .insert(index, (start..app.input_cursor, name));
-    app.input_images.insert(index, image);
+    app.composer
+        .image_markers
+        .insert(index, (start..app.composer.input_cursor, name));
+    app.composer.input_images.insert(index, image);
     Ok(())
 }
 
@@ -176,14 +178,14 @@ mod tests {
             let notice = &app.copy_notice.as_ref().unwrap().0;
             assert!(notice.starts_with(prefix), "{notice}");
             assert!(notice.contains(open), "{notice}");
-            assert_eq!(app.input, "draft");
+            assert_eq!(app.composer.input, "draft");
             let image =
                 Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
                     .unwrap();
             for _ in 0..4 {
                 attach(&mut app, image.clone(), None).unwrap();
             }
-            assert!(app.input.contains("[Image 1]"));
+            assert!(app.composer.input.contains("[Image 1]"));
             let error = attach(&mut app, image, None).unwrap_err().to_string();
             assert!(error.contains(limit), "{error}");
         }
@@ -213,7 +215,7 @@ mod tests {
             ("Compare ", 2, "Compare [Image 3][Image 4]"),
         ] {
             let mut app = App::default();
-            app.next_image_id = 2;
+            app.composer.next_image_id = 2;
             app.insert_input(prefix);
             for _ in 0..count {
                 attach(&mut app, image.clone(), None).unwrap();
@@ -264,17 +266,17 @@ mod tests {
         attach(&mut app, image.clone(), None).unwrap();
         attach(&mut app, image.clone(), None).unwrap();
         app.update(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
-        assert_eq!(app.input_cursor, "[Image 1]я[Image 1]".len());
+        assert_eq!(app.composer.input_cursor, "[Image 1]я[Image 1]".len());
         app.update(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        assert_eq!(app.input, "[Image 1]я[Image 2]");
-        assert_eq!(app.input_images.len(), 1);
-        app.input_cursor = app.input.len();
+        assert_eq!(app.composer.input, "[Image 1]я[Image 2]");
+        assert_eq!(app.composer.input_images.len(), 1);
+        app.composer.input_cursor = app.composer.input.len();
         attach(&mut app, image, None).unwrap();
-        assert_eq!(app.input, "[Image 1]я[Image 2][Image 3]");
-        app.input_cursor = "[Image 1]я".len();
+        assert_eq!(app.composer.input, "[Image 1]я[Image 2][Image 3]");
+        app.composer.input_cursor = "[Image 1]я".len();
         app.update(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
-        assert_eq!(app.input, "[Image 1]я[Image 3]");
-        assert_eq!(app.input_images.len(), 1);
+        assert_eq!(app.composer.input, "[Image 1]я[Image 3]");
+        assert_eq!(app.composer.input_images.len(), 1);
     }
 
     #[test]
@@ -287,33 +289,33 @@ mod tests {
         ))
         .unwrap();
         attach(&mut app, first.clone(), None).unwrap();
-        app.input_cursor = 0;
+        app.composer.input_cursor = 0;
         attach(&mut app, second.clone(), None).unwrap();
-        assert_eq!(app.input, "[Image 2][Image 1]");
-        assert_eq!(app.input_images[0].data_url, second.data_url);
-        app.input_cursor = 0;
+        assert_eq!(app.composer.input, "[Image 2][Image 1]");
+        assert_eq!(app.composer.input_images[0].data_url, second.data_url);
+        app.composer.input_cursor = 0;
         app.insert_input("я ");
         app.update(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        assert_eq!(app.input, "я[Image 2][Image 1]");
+        assert_eq!(app.composer.input, "я[Image 2][Image 1]");
         app.update(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
-        assert_eq!(app.input, "я[Image 1]");
-        assert_eq!(app.input_images[0].data_url, first.data_url);
+        assert_eq!(app.composer.input, "я[Image 1]");
+        assert_eq!(app.composer.input_images[0].data_url, first.data_url);
         let text = app
             .update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         // Submission failure restores this exact draft, retaining attachment metadata.
-        app.input = text;
-        app.input_cursor = app.input.len();
+        app.composer.input = text;
+        app.composer.input_cursor = app.composer.input.len();
         app.update(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        assert_eq!(app.input, "я");
+        assert_eq!(app.composer.input, "я");
         assert!(
-            message(&app, "cli:main", app.input.clone())
+            message(&app, "cli:main", app.composer.input.clone())
                 .images
                 .is_empty()
         );
-        app.clear_input_images();
+        app.composer.clear_input_images();
         attach(&mut app, first, None).unwrap();
-        assert_eq!(app.input, "я[Image 1]");
+        assert_eq!(app.composer.input, "я[Image 1]");
     }
 
     #[test]
@@ -326,20 +328,20 @@ mod tests {
             None,
         )
         .unwrap();
-        app.input_width = 4;
+        app.composer.input_width = 4;
         app.update(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-        assert_eq!(app.input_cursor, 0);
+        assert_eq!(app.composer.input_cursor, 0);
         app.update(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        assert!(app.input_cursor == 0 || app.input_cursor == 9);
-        app.input_cursor = 4;
+        assert!(app.composer.input_cursor == 0 || app.composer.input_cursor == 9);
+        app.composer.input_cursor = 4;
         app.insert_input("hello");
-        assert_eq!(app.input, "[Image 1]hello");
-        app.input_cursor = 0;
+        assert_eq!(app.composer.input, "[Image 1]hello");
+        app.composer.input_cursor = 0;
         app.update(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.input_cursor, 9);
+        assert_eq!(app.composer.input_cursor, 9);
         app.update(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        assert_eq!(app.input, "hello");
-        assert!(app.input_images.is_empty());
+        assert_eq!(app.composer.input, "hello");
+        assert!(app.composer.input_images.is_empty());
     }
 
     #[test]
@@ -356,7 +358,7 @@ mod tests {
         assert!(!app.recall_input(true));
         app.select_user_turn(0);
         assert!(app.navigation.selected.is_none());
-        assert_eq!(app.input, "[Image 1]");
+        assert_eq!(app.composer.input, "[Image 1]");
     }
 
     #[tokio::test]
@@ -370,10 +372,13 @@ mod tests {
         .unwrap();
         let mut app = App::default();
         paste(&mut app, &format!("'{}'", path.display())).await;
-        assert_eq!(app.input, "[Image 1]");
-        assert_eq!(app.input_images.len(), 1);
+        assert_eq!(app.composer.input, "[Image 1]");
+        assert_eq!(app.composer.input_images.len(), 1);
         assert_eq!(
-            (app.input_images[0].width, app.input_images[0].height),
+            (
+                app.composer.input_images[0].width,
+                app.composer.input_images[0].height
+            ),
             (2, 3)
         );
         assert_eq!(
@@ -385,7 +390,10 @@ mod tests {
         assert!(message.text.is_empty());
         app.remember_queued_draft(uuid::Uuid::new_v4(), "[Image 1]".into());
         app.finish_queue_recall(true);
-        assert_eq!(app.image_markers[0].1.as_deref(), Some("screen shot.png"));
+        assert_eq!(
+            app.composer.image_markers[0].1.as_deref(),
+            Some("screen shot.png")
+        );
     }
 
     #[tokio::test]
@@ -396,11 +404,11 @@ mod tests {
         let mut app = App::default();
         app.insert_input("draft");
         paste(&mut app, path.to_str().unwrap()).await;
-        assert_eq!(app.input, "draft");
-        assert!(app.input_images.is_empty());
+        assert_eq!(app.composer.input, "draft");
+        assert!(app.composer.input_images.is_empty());
         assert!(app.copy_notice.is_some());
         paste(&mut app, "\nhello world").await;
-        assert_eq!(app.input, "draft\nhello world");
+        assert_eq!(app.composer.input, "draft\nhello world");
     }
 
     #[test]
@@ -413,14 +421,14 @@ mod tests {
         let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
             .unwrap();
         attach(&mut app, image, None).unwrap();
-        app.input_cursor = "@foo".len();
+        app.composer.input_cursor = "@foo".len();
         assert!(
             app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
                 .is_none()
         );
-        assert_eq!(app.input, "src/foo.rs [Image 1]");
-        assert_eq!(app.input_images.len(), 1);
-        assert_eq!(app.image_markers, [(11..20, None)]);
+        assert_eq!(app.composer.input, "src/foo.rs [Image 1]");
+        assert_eq!(app.composer.input_images.len(), 1);
+        assert_eq!(app.composer.image_markers, [(11..20, None)]);
     }
 
     #[test]
@@ -429,12 +437,12 @@ mod tests {
         let image = Image::from_bytes(&crate::agent::image::tests::sample(image::ImageFormat::Png))
             .unwrap();
         app.insert_input("before after");
-        app.input_cursor = "before ".len();
+        app.composer.input_cursor = "before ".len();
         attach(&mut app, image.clone(), None).unwrap();
         attach(&mut app, image, None).unwrap();
-        assert_eq!(app.input, "before [Image 1][Image 2]after");
-        assert_eq!(app.input_cursor, "before [Image 1][Image 2]".len());
-        assert_eq!(app.input_images.len(), 2);
+        assert_eq!(app.composer.input, "before [Image 1][Image 2]after");
+        assert_eq!(app.composer.input_cursor, "before [Image 1][Image 2]".len());
+        assert_eq!(app.composer.input_images.len(), 2);
     }
 
     #[test]
@@ -445,15 +453,15 @@ mod tests {
         for _ in 0..4 {
             attach(&mut app, image.clone(), None).unwrap();
         }
-        let draft = app.input.clone();
+        let draft = app.composer.input.clone();
         assert!(attach(&mut app, image.clone(), None).is_err());
-        assert_eq!(app.input, draft);
+        assert_eq!(app.composer.input, draft);
         app.update(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(!app.should_quit);
-        assert!(app.input_images.is_empty());
-        assert!(app.input.is_empty());
+        assert!(app.composer.input_images.is_empty());
+        assert!(app.composer.input.is_empty());
         attach(&mut app, image, None).unwrap();
-        assert_eq!(app.input, "[Image 1]");
+        assert_eq!(app.composer.input, "[Image 1]");
     }
 
     #[tokio::test]
@@ -461,7 +469,7 @@ mod tests {
         let mut app = App::default();
         app.language_choice = Some(0);
         paste(&mut app, "/tmp/screenshot.png").await;
-        assert!(app.input_images.is_empty());
-        assert!(app.input.is_empty());
+        assert!(app.composer.input_images.is_empty());
+        assert!(app.composer.input.is_empty());
     }
 }

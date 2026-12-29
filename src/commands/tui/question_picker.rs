@@ -401,7 +401,10 @@ mod tests {
     #[test]
     fn nonblocking_picker_shows_options_immediately_and_escape_keeps_the_question() {
         let mut app = App {
-            input: "unsent draft".into(),
+            composer: crate::commands::tui::app::ComposerState {
+                input: "unsent draft".into(),
+                ..Default::default()
+            },
             ..App::default()
         };
         let question = question();
@@ -426,7 +429,7 @@ mod tests {
         assert!(matches!(key(&mut app, KeyCode::Esc), Action::Close));
         assert!(!app.set_async_questions(vec![question]));
         assert!(!app.question_visible());
-        assert_eq!(app.input, "unsent draft");
+        assert_eq!(app.composer.input, "unsent draft");
         key(&mut app, KeyCode::F(4));
         assert!(
             matches!(key(&mut app, KeyCode::Enter), Action::Submit(got, Answer::Choice { index: 0 }) if got == id)
@@ -488,7 +491,10 @@ mod tests {
     #[test]
     fn custom_answer_is_explicit_and_does_not_change_the_chat_draft() {
         let mut app = App {
-            input: "unsent chat draft".into(),
+            composer: crate::commands::tui::app::ComposerState {
+                input: "unsent chat draft".into(),
+                ..Default::default()
+            },
             ..App::default()
         };
         let question = question();
@@ -502,7 +508,7 @@ mod tests {
         assert!(
             matches!(key(&mut app, KeyCode::Enter), Action::Submit(got, Answer::Text { text }) if got == id && text == "На запад")
         );
-        assert_eq!(app.input, "unsent chat draft");
+        assert_eq!(app.composer.input, "unsent chat draft");
     }
 
     #[test]

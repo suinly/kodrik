@@ -1119,8 +1119,11 @@ mod tests {
     #[test]
     fn inline_full_tool_reaches_100k_rows_with_normal_editor_and_copy() {
         let mut app = App {
-            input: "draft sentinel".into(),
-            input_cursor: 14,
+            composer: crate::commands::tui::app::ComposerState {
+                input: "draft sentinel".into(),
+                input_cursor: 14,
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.push_tool_message("compact tail".into());
@@ -1878,7 +1881,7 @@ mod tests {
         assert_eq!(find(&terminal, "слово"), (3, from.1 + 2));
         let (x, y) = find(&terminal, "last");
         assert_eq!(select(&mut app, from, (x + 3, y)).as_deref(), Some(input));
-        assert_eq!(app.input, input);
+        assert_eq!(app.composer.input, input);
     }
 
     #[test]
@@ -1962,7 +1965,7 @@ mod tests {
                 app.push_kodrik_message(format!("row {index}"));
             }
             app.insert_input("draft");
-            let cursor = app.input_cursor;
+            let cursor = app.composer.input_cursor;
             let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             mouse(&mut app, MouseEventKind::ScrollUp, 10, 10);
@@ -1982,8 +1985,8 @@ mod tests {
                 KeyModifiers::NONE,
             ));
             assert_eq!(app.scroll, 0);
-            assert_eq!(app.input, "draft");
-            assert_eq!(app.input_cursor, cursor);
+            assert_eq!(app.composer.input, "draft");
+            assert_eq!(app.composer.input_cursor, cursor);
             assert!(app.navigation.escape.is_none());
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             find(&terminal, "row 29");
@@ -1997,7 +2000,7 @@ mod tests {
             app.push_kodrik_message(format!("row {index}"));
         }
         app.insert_input("draft");
-        let cursor = app.input_cursor;
+        let cursor = app.composer.input_cursor;
         let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         for _ in 0..100 {
@@ -2007,7 +2010,7 @@ mod tests {
         assert!(top > 0);
         mouse(&mut app, MouseEventKind::ScrollUp, 10, 10);
         assert_eq!(app.scroll, top);
-        assert_eq!(app.input_cursor, cursor);
+        assert_eq!(app.composer.input_cursor, cursor);
         for _ in 0..100 {
             mouse(&mut app, MouseEventKind::ScrollDown, 10, 10);
         }

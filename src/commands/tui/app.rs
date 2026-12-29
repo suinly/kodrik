@@ -5,6 +5,128 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 #[derive(Default)]
+pub(super) struct ComposerState {
+    pub input: String,
+    pub input_images: Vec<crate::agent::Image>,
+    pub(super) image_markers: Vec<(Range<usize>, Option<String>)>,
+    pub(super) next_image_id: usize,
+    pub input_cursor: usize,
+    pub input_width: usize,
+    pub commands_dismissed: bool,
+    pub command_index: usize,
+    pub(super) file_search: super::file_search::FileSearch,
+    pub(super) recallable: Vec<QueuedDraft>,
+}
+
+impl ComposerState {
+    pub(super) fn clear_input_images(&mut self) {
+        self.input_images.clear();
+        self.image_markers.clear();
+        self.next_image_id = 0;
+    }
+
+    pub(super) fn snap_image_cursor(&mut self, forward: bool) {
+        for (range, _) in &self.image_markers {
+            if range.start < self.input_cursor && self.input_cursor < range.end {
+                self.input_cursor = if forward { range.end } else { range.start };
+                break;
+            }
+        }
+    }
+
+    fn line_start(&self) -> usize {
+        self.input[..self.input_cursor]
+            .rfind('\n')
+            .map_or(0, |index| index + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        self.input[self.input_cursor..]
+            .find('\n')
+            .map_or(self.input.len(), |index| self.input_cursor + index)
+    }
+
+    fn move_vertical(&mut self, up: bool) {
+        let width = if self.input_width == 0 {
+            usize::MAX
+        } else {
+            self.input_width
+        };
+        let (rows, (column, row)) = self.input_layout(width);
+        let target = if up {
+            row.saturating_sub(1)
+        } else {
+            (row + 1).min(rows.len() - 1)
+        };
+        if target == row {
+            return;
+        }
+        let range = &rows[target];
+        let line = Span::raw(&self.input[range.clone()]);
+        let mut cells = 0;
+        self.input_cursor = range.start;
+        for grapheme in line.styled_graphemes(Style::default()) {
+            cells += super::wrap::cell_width(&grapheme);
+            if cells > column || cells >= width {
+                break;
+            }
+            let end = self.input_cursor
+                + self.input[self.input_cursor..range.end]
+                    .find(grapheme.symbol)
+                    .unwrap()
+                + grapheme.symbol.len();
+            if end == range.end && rows.get(target + 1).is_some_and(|next| next.start == end) {
+                break;
+            }
+            self.input_cursor = end;
+        }
+    }
+
+    pub fn input_layout(&self, width: usize) -> (Vec<Range<usize>>, (usize, usize)) {
+        let width = width.max(1);
+        let mut rows = Vec::new();
+        let mut offset = 0;
+        let mut cursor = (0, 0);
+        for line in self.input.split('\n') {
+            let end = offset + line.len();
+            let span = Span::raw(line);
+            let graphemes: Vec<_> = span.styled_graphemes(Style::default()).collect();
+            let mut offsets = vec![offset];
+            for grapheme in &graphemes {
+                // Control characters are omitted by ratatui's grapheme iterator.
+                offset +=
+                    self.input[offset..end].find(grapheme.symbol).unwrap() + grapheme.symbol.len();
+                offsets.push(offset);
+            }
+            *offsets.last_mut().unwrap() = end;
+            let mut wrapped = super::wrap::rows(&graphemes, width, width).peekable();
+            while let Some(range) = wrapped.next() {
+                let start = offsets[range.start];
+                let next = wrapped.peek().map_or(end + 1, |row| offsets[row.start]);
+                if (start..next).contains(&self.input_cursor) {
+                    let column = graphemes[range.clone()]
+                        .iter()
+                        .zip(&offsets[range.start + 1..=range.end])
+                        .take_while(|&(_, &end)| end <= self.input_cursor)
+                        .map(|(grapheme, _)| super::wrap::cell_width(grapheme))
+                        .sum::<usize>();
+                    if column >= width && wrapped.peek().is_none() {
+                        rows.push(start..offsets[range.end]);
+                        rows.push(end..end);
+                        cursor = (0, rows.len() - 1);
+                        break;
+                    }
+                    cursor = (column.min(width - 1), rows.len());
+                }
+                rows.push(start..offsets[range.end]);
+            }
+            offset = end + 1;
+        }
+        (rows, cursor)
+    }
+}
+
+#[derive(Default)]
 pub struct App {
     pub language: Language,
     pub should_quit: bool,
@@ -29,15 +151,7 @@ pub struct App {
     pub(super) stats_report: Option<String>,
     pub compacting: bool,
     pub compaction_progress: Option<crate::agent::CompactionProgress>,
-    pub input: String,
-    pub input_images: Vec<crate::agent::Image>,
-    pub(super) image_markers: Vec<(Range<usize>, Option<String>)>,
-    pub(super) next_image_id: usize,
-    pub input_cursor: usize,
-    pub input_width: usize,
-    pub commands_dismissed: bool,
-    pub command_index: usize,
-    pub(super) file_search: super::file_search::FileSearch,
+    pub(super) composer: ComposerState,
     pub language_choice: Option<usize>,
     pub(super) sessions: Option<super::session_picker::Rows>,
     pub(super) recent: Option<super::session_picker::Rows>,
@@ -67,7 +181,6 @@ pub struct App {
     pub(super) async_question_index: usize,
     pub(super) shown_async_answers: usize,
     pub(super) pending_question: Option<crate::agent::tools::ask_user::VisibleQuestion>,
-    pub(super) recallable: Vec<QueuedDraft>,
     pub plan_completed: bool,
     pub generation_preview: String,
     pub streaming_message: Option<usize>,
@@ -124,33 +237,33 @@ impl App {
 
     pub(super) fn remember_queued_draft(&mut self, request_id: uuid::Uuid, text: String) {
         // The inbox limits the number of waiting submissions. Keep no more drafts than that.
-        if self.recallable.len() == crate::agent::inbox::MAX_QUEUED_SUBMISSIONS {
-            self.recallable.remove(0);
+        if self.composer.recallable.len() == crate::agent::inbox::MAX_QUEUED_SUBMISSIONS {
+            self.composer.recallable.remove(0);
         }
-        self.recallable.push(QueuedDraft {
+        self.composer.recallable.push(QueuedDraft {
             request_id,
             text,
-            images: std::mem::take(&mut self.input_images),
-            markers: std::mem::take(&mut self.image_markers),
-            next_image_id: std::mem::take(&mut self.next_image_id),
+            images: std::mem::take(&mut self.composer.input_images),
+            markers: std::mem::take(&mut self.composer.image_markers),
+            next_image_id: std::mem::take(&mut self.composer.next_image_id),
         });
     }
 
     pub(super) fn clear_queue_drafts(&mut self) {
-        self.recallable.clear();
+        self.composer.recallable.clear();
     }
 
     pub(super) fn can_show_recall_hint(&self) -> bool {
         !self.composer_has_overlay()
-            && self.input.is_empty()
-            && self.input_images.is_empty()
-            && !self.recallable.is_empty()
+            && self.composer.input.is_empty()
+            && self.composer.input_images.is_empty()
+            && !self.composer.recallable.is_empty()
             && !self.waiting_messages.is_empty()
     }
 
     pub(super) fn queued_draft_to_recall(&mut self) -> Option<uuid::Uuid> {
-        let id = self.recallable.last()?.request_id;
-        if !self.input.is_empty() || !self.input_images.is_empty() {
+        let id = self.composer.recallable.last()?.request_id;
+        if !self.composer.input.is_empty() || !self.composer.input_images.is_empty() {
             self.set_copy_notice(
                 self.language
                     .pick(
@@ -177,17 +290,17 @@ impl App {
             );
             return;
         }
-        let Some(draft) = self.recallable.pop() else {
+        let Some(draft) = self.composer.recallable.pop() else {
             return;
         };
-        self.input = draft.text;
-        self.input_cursor = self.input.len();
-        self.input_images = draft.images;
-        self.image_markers = draft.markers;
-        self.next_image_id = draft.next_image_id;
+        self.composer.input = draft.text;
+        self.composer.input_cursor = self.composer.input.len();
+        self.composer.input_images = draft.images;
+        self.composer.image_markers = draft.markers;
+        self.composer.next_image_id = draft.next_image_id;
         self.navigation.clear_history();
-        self.commands_dismissed = true;
-        self.command_index = 0;
+        self.composer.commands_dismissed = true;
+        self.composer.command_index = 0;
         self.set_copy_notice(
             self.language
                 .pick("Returned to draft", "Возвращено в поле ввода")
@@ -282,37 +395,46 @@ impl App {
     }
 
     fn file_token(&self) -> Option<(Range<usize>, &str)> {
-        if self.composer_has_overlay() || self.commands_dismissed || !self.file_search.enabled() {
+        if self.composer_has_overlay()
+            || self.composer.commands_dismissed
+            || !self.composer.file_search.enabled()
+        {
             return None;
         }
         let mut start = 0;
-        let mut end = self.input.len();
-        for (marker, _) in &self.image_markers {
-            if marker.end <= self.input_cursor {
+        let mut end = self.composer.input.len();
+        for (marker, _) in &self.composer.image_markers {
+            if marker.end <= self.composer.input_cursor {
                 start = start.max(marker.end);
-            } else if marker.start >= self.input_cursor {
+            } else if marker.start >= self.composer.input_cursor {
                 end = end.min(marker.start);
             } else {
                 return None;
             }
         }
-        let (range, query) =
-            super::file_search::token(&self.input[start..end], self.input_cursor - start)?;
+        let (range, query) = super::file_search::token(
+            &self.composer.input[start..end],
+            self.composer.input_cursor - start,
+        )?;
         Some((range.start + start..range.end + start, query))
     }
 
-    pub(super) fn file_suggestions(&self) -> Option<(Option<Vec<&str>>, usize)> {
+    pub(super) fn file_suggestions(
+        &self,
+    ) -> Option<(Option<super::file_search::Matches<'_>>, usize)> {
         let (_, query) = self.file_token()?;
-        let matches = self.file_search.matches(query);
+        let matches = self.composer.file_search.matches(query);
         let index = matches.as_ref().map_or(0, |paths| {
-            self.command_index.min(paths.len().saturating_sub(1))
+            self.composer
+                .command_index
+                .min(paths.len().saturating_sub(1))
         });
         Some((matches, index))
     }
 
     pub(super) async fn refresh_file_search(&mut self) -> bool {
         let open = self.file_token().is_some();
-        self.file_search.refresh(open).await
+        self.composer.file_search.refresh(open).await
     }
 
     pub(super) fn has_composer_suggestions(&self) -> bool {
@@ -321,7 +443,7 @@ impl App {
 
     #[cfg(test)]
     pub(super) fn enable_file_search_from(&mut self, files: Vec<String>) {
-        self.file_search = super::file_search::FileSearch::from_files(files);
+        self.composer.file_search = super::file_search::FileSearch::from_files(files);
     }
 
     fn update_file_search(&mut self, key: KeyEvent) -> bool {
@@ -337,30 +459,30 @@ impl App {
             return false;
         };
         if key.code == KeyCode::Esc {
-            self.commands_dismissed = true;
-            self.command_index = 0;
+            self.composer.commands_dismissed = true;
+            self.composer.command_index = 0;
             self.navigation.escape = None;
             return true;
         }
-        let Some(paths) = self.file_search.matches(query) else {
+        let Some(paths) = self.composer.file_search.matches(query) else {
             return true;
         };
         if paths.is_empty() {
             return true;
         }
-        let index = self.command_index.min(paths.len() - 1);
+        let index = self.composer.command_index.min(paths.len() - 1);
         match key.code {
             KeyCode::Tab | KeyCode::Enter => {
-                let mut replacement = paths[index].to_owned();
-                if !self.input[range.end..].starts_with(char::is_whitespace) {
+                let mut replacement = paths.path(index).to_owned();
+                if !self.composer.input[range.end..].starts_with(char::is_whitespace) {
                     replacement.push(' ');
                 }
                 self.replace_input_range(range, &replacement);
-                self.commands_dismissed = true;
-                self.command_index = 0;
+                self.composer.commands_dismissed = true;
+                self.composer.command_index = 0;
             }
-            KeyCode::Up => self.command_index = (index + paths.len() - 1) % paths.len(),
-            KeyCode::Down => self.command_index = (index + 1) % paths.len(),
+            KeyCode::Up => self.composer.command_index = (index + paths.len() - 1) % paths.len(),
+            KeyCode::Down => self.composer.command_index = (index + 1) % paths.len(),
             _ => unreachable!(),
         }
         true
@@ -472,9 +594,10 @@ impl App {
             ]);
         }
         let Some(query) = self
+            .composer
             .input
             .strip_prefix('/')
-            .filter(|_| !self.commands_dismissed)
+            .filter(|_| !self.composer.commands_dismissed)
         else {
             return Vec::new();
         };
@@ -501,49 +624,38 @@ impl App {
     pub fn command_suggestion(&self) -> Option<(&'static str, &'static str)> {
         let commands = self.command_suggestions();
         commands
-            .get(self.command_index.min(commands.len().saturating_sub(1)))
+            .get(
+                self.composer
+                    .command_index
+                    .min(commands.len().saturating_sub(1)),
+            )
             .copied()
     }
 
-    pub(super) fn clear_input_images(&mut self) {
-        self.input_images.clear();
-        self.image_markers.clear();
-        self.next_image_id = 0;
-    }
-
-    pub(super) fn snap_image_cursor(&mut self, forward: bool) {
-        for (range, _) in &self.image_markers {
-            if range.start < self.input_cursor && self.input_cursor < range.end {
-                self.input_cursor = if forward { range.end } else { range.start };
-                break;
-            }
-        }
-    }
-
     fn replace_input_range(&mut self, mut range: Range<usize>, text: &str) {
-        for (marker, _) in &self.image_markers {
+        for (marker, _) in &self.composer.image_markers {
             if marker.start < range.end && range.start < marker.end {
                 range.start = range.start.min(marker.start);
                 range.end = range.end.max(marker.end);
             }
         }
-        for index in (0..self.image_markers.len()).rev() {
-            let marker = &self.image_markers[index].0;
+        for index in (0..self.composer.image_markers.len()).rev() {
+            let marker = &self.composer.image_markers[index].0;
             if marker.start < range.end && range.start < marker.end {
-                self.image_markers.remove(index);
-                self.input_images.remove(index);
+                self.composer.image_markers.remove(index);
+                self.composer.input_images.remove(index);
             }
         }
         let removed = range.end - range.start;
-        for (marker, _) in &mut self.image_markers {
+        for (marker, _) in &mut self.composer.image_markers {
             if marker.start >= range.end {
                 marker.start = marker.start - removed + text.len();
                 marker.end = marker.end - removed + text.len();
             }
         }
         self.stats_report = None;
-        self.input.replace_range(range.clone(), text);
-        self.input_cursor = range.start + text.len();
+        self.composer.input.replace_range(range.clone(), text);
+        self.composer.input_cursor = range.start + text.len();
     }
 
     pub fn insert_input(&mut self, text: &str) {
@@ -556,102 +668,14 @@ impl App {
         {
             return;
         }
-        self.commands_dismissed = false;
-        self.command_index = 0;
+        self.composer.commands_dismissed = false;
+        self.composer.command_index = 0;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.snap_image_cursor(true);
-        self.replace_input_range(self.input_cursor..self.input_cursor, &text);
-    }
-
-    fn line_start(&self) -> usize {
-        self.input[..self.input_cursor]
-            .rfind('\n')
-            .map_or(0, |index| index + 1)
-    }
-
-    fn line_end(&self) -> usize {
-        self.input[self.input_cursor..]
-            .find('\n')
-            .map_or(self.input.len(), |index| self.input_cursor + index)
-    }
-
-    fn move_vertical(&mut self, up: bool) {
-        let width = if self.input_width == 0 {
-            usize::MAX
-        } else {
-            self.input_width
-        };
-        let (rows, (column, row)) = self.input_layout(width);
-        let target = if up {
-            row.saturating_sub(1)
-        } else {
-            (row + 1).min(rows.len() - 1)
-        };
-        if target == row {
-            return;
-        }
-        let range = &rows[target];
-        let line = Span::raw(&self.input[range.clone()]);
-        let mut cells = 0;
-        self.input_cursor = range.start;
-        for grapheme in line.styled_graphemes(Style::default()) {
-            cells += super::wrap::cell_width(&grapheme);
-            if cells > column || cells >= width {
-                break;
-            }
-            let end = self.input_cursor
-                + self.input[self.input_cursor..range.end]
-                    .find(grapheme.symbol)
-                    .unwrap()
-                + grapheme.symbol.len();
-            if end == range.end && rows.get(target + 1).is_some_and(|next| next.start == end) {
-                break;
-            }
-            self.input_cursor = end;
-        }
-    }
-
-    pub fn input_layout(&self, width: usize) -> (Vec<Range<usize>>, (usize, usize)) {
-        let width = width.max(1);
-        let mut rows = Vec::new();
-        let mut offset = 0;
-        let mut cursor = (0, 0);
-        for line in self.input.split('\n') {
-            let end = offset + line.len();
-            let span = Span::raw(line);
-            let graphemes: Vec<_> = span.styled_graphemes(Style::default()).collect();
-            let mut offsets = vec![offset];
-            for grapheme in &graphemes {
-                // Control characters are omitted by ratatui's grapheme iterator.
-                offset +=
-                    self.input[offset..end].find(grapheme.symbol).unwrap() + grapheme.symbol.len();
-                offsets.push(offset);
-            }
-            *offsets.last_mut().unwrap() = end;
-            let mut wrapped = super::wrap::rows(&graphemes, width, width).peekable();
-            while let Some(range) = wrapped.next() {
-                let start = offsets[range.start];
-                let next = wrapped.peek().map_or(end + 1, |row| offsets[row.start]);
-                if (start..next).contains(&self.input_cursor) {
-                    let column = graphemes[range.clone()]
-                        .iter()
-                        .zip(&offsets[range.start + 1..=range.end])
-                        .take_while(|&(_, &end)| end <= self.input_cursor)
-                        .map(|(grapheme, _)| super::wrap::cell_width(grapheme))
-                        .sum::<usize>();
-                    if column >= width && wrapped.peek().is_none() {
-                        rows.push(start..offsets[range.end]);
-                        rows.push(end..end);
-                        cursor = (0, rows.len() - 1);
-                        break;
-                    }
-                    cursor = (column.min(width - 1), rows.len());
-                }
-                rows.push(start..offsets[range.end]);
-            }
-            offset = end + 1;
-        }
-        (rows, cursor)
+        self.composer.snap_image_cursor(true);
+        self.replace_input_range(
+            self.composer.input_cursor..self.composer.input_cursor,
+            &text,
+        );
     }
 
     pub fn finish_stream(&mut self, content: String) {
@@ -683,8 +707,10 @@ impl App {
             self.plan = None;
             self.plan_completed = false;
         }
-        self.waiting_messages
-            .push(super::waiting_summary(input, self.input_images.len()));
+        self.waiting_messages.push(super::waiting_summary(
+            input,
+            self.composer.input_images.len(),
+        ));
         if !matches!(self.status, Status::Working) {
             self.task_started_at = Some(chrono::Utc::now());
             self.task_finished_at = None;
@@ -941,26 +967,26 @@ impl App {
         {
             match key.code {
                 KeyCode::Esc => {
-                    self.commands_dismissed = true;
+                    self.composer.commands_dismissed = true;
                     return None;
                 }
                 KeyCode::Tab | KeyCode::Enter => {
-                    if !self.input_images.is_empty() {
+                    if !self.composer.input_images.is_empty() {
                         return None;
                     }
-                    self.input = command.to_owned();
-                    self.input_cursor = self.input.len();
-                    self.commands_dismissed = true;
+                    self.composer.input = command.to_owned();
+                    self.composer.input_cursor = self.composer.input.len();
+                    self.composer.commands_dismissed = true;
                     if key.code == KeyCode::Tab {
                         return None;
                     }
                 }
                 KeyCode::Up | KeyCode::Down => {
                     let count = self.command_suggestions().len();
-                    self.command_index = if key.code == KeyCode::Down {
-                        (self.command_index + 1) % count
+                    self.composer.command_index = if key.code == KeyCode::Down {
+                        (self.composer.command_index + 1) % count
                     } else {
-                        (self.command_index + count - 1) % count
+                        (self.composer.command_index + count - 1) % count
                     };
                     return None;
                 }
@@ -973,7 +999,7 @@ impl App {
         if key.code == KeyCode::Tab
             && (!key.modifiers.is_empty()
                 || self.navigation.editing.is_some()
-                || self.input.trim_start().starts_with('/'))
+                || self.composer.input.trim_start().starts_with('/'))
         {
             return None;
         }
@@ -981,7 +1007,7 @@ impl App {
             && key.modifiers.is_empty()
             && self.navigation.editing.is_none()
         {
-            let (rows, (_, row)) = self.input_layout(self.input_width.max(1));
+            let (rows, (_, row)) = self.composer.input_layout(self.composer.input_width.max(1));
             let previous = key.code == KeyCode::Up;
             if ((previous && row == 0) || (!previous && row + 1 == rows.len()))
                 && self.recall_input(previous)
@@ -993,15 +1019,15 @@ impl App {
             KeyCode::Char('c' | 'C' | 'с' | 'С')
                 if key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
-                if self.input.is_empty() && self.input_images.is_empty() {
+                if self.composer.input.is_empty() && self.composer.input_images.is_empty() {
                     self.should_quit = true;
                 } else {
                     self.navigation.clear_history();
-                    self.commands_dismissed = false;
-                    self.command_index = 0;
-                    self.input.clear();
-                    self.clear_input_images();
-                    self.input_cursor = 0;
+                    self.composer.commands_dismissed = false;
+                    self.composer.command_index = 0;
+                    self.composer.input.clear();
+                    self.composer.clear_input_images();
+                    self.composer.input_cursor = 0;
                 }
             }
             KeyCode::Enter
@@ -1019,13 +1045,14 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Tab
                 if (!matches!(self.status, Status::Recovering | Status::Stopping)
-                    || super::approvals::is_command(&self.input)
-                    || super::is_stop_job(&self.input))
-                    && (!self.input.trim().is_empty() || !self.input_images.is_empty()) =>
+                    || super::approvals::is_command(&self.composer.input)
+                    || super::is_stop_job(&self.composer.input))
+                    && (!self.composer.input.trim().is_empty()
+                        || !self.composer.input_images.is_empty()) =>
             {
-                if !self.input_images.is_empty()
+                if !self.composer.input_images.is_empty()
                     && (matches!(
-                        self.input.split_whitespace().next(),
+                        self.composer.input.split_whitespace().next(),
                         Some(
                             "/new"
                                 | "/sessions"
@@ -1040,8 +1067,8 @@ impl App {
                                 | "/older"
                                 | "/retry"
                         )
-                    ) || self.input.trim() == "/stats"
-                        || super::approvals::is_command(self.input.trim()))
+                    ) || self.composer.input.trim() == "/stats"
+                        || super::approvals::is_command(self.composer.input.trim()))
                 {
                     self.set_copy_notice(
                         self.language
@@ -1054,26 +1081,26 @@ impl App {
                     return None;
                 }
                 if matches!(self.status, Status::Working)
-                    && matches!(self.input.trim(), "/new" | "/sessions")
+                    && matches!(self.composer.input.trim(), "/new" | "/sessions")
                 {
                     return None;
                 }
                 if self.navigation.editing.is_some()
                     && matches!(
-                        self.input.split_whitespace().next(),
+                        self.composer.input.split_whitespace().next(),
                         Some("/models" | "/model")
                     )
                 {
                     return None;
                 }
                 if self.navigation.editing.is_some() {
-                    self.input_cursor = 0;
-                    return Some(std::mem::take(&mut self.input));
+                    self.composer.input_cursor = 0;
+                    return Some(std::mem::take(&mut self.composer.input));
                 }
                 self.stats_report = None;
                 self.navigation.clear_history();
-                let input = std::mem::take(&mut self.input);
-                self.input_cursor = 0;
+                let input = std::mem::take(&mut self.composer.input);
+                self.composer.input_cursor = 0;
                 let command = input.trim();
                 if command == "/language" {
                     self.language_choice = Some(usize::from(self.language == Language::Ru));
@@ -1107,53 +1134,62 @@ impl App {
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                self.commands_dismissed = false;
-                self.command_index = 0;
+                self.composer.commands_dismissed = false;
+                self.composer.command_index = 0;
                 self.insert_input(&c.to_string());
             }
             KeyCode::Backspace => {
-                self.commands_dismissed = false;
-                self.command_index = 0;
-                if let Some(c) = self.input[..self.input_cursor].chars().next_back() {
+                self.composer.commands_dismissed = false;
+                self.composer.command_index = 0;
+                if let Some(c) = self.composer.input[..self.composer.input_cursor]
+                    .chars()
+                    .next_back()
+                {
                     self.replace_input_range(
-                        self.input_cursor - c.len_utf8()..self.input_cursor,
+                        self.composer.input_cursor - c.len_utf8()..self.composer.input_cursor,
                         "",
                     );
                 }
             }
-            KeyCode::Delete if self.input_cursor < self.input.len() => {
-                self.commands_dismissed = false;
-                self.command_index = 0;
-                let end = self.input_cursor
-                    + self.input[self.input_cursor..]
+            KeyCode::Delete if self.composer.input_cursor < self.composer.input.len() => {
+                self.composer.commands_dismissed = false;
+                self.composer.command_index = 0;
+                let end = self.composer.input_cursor
+                    + self.composer.input[self.composer.input_cursor..]
                         .chars()
                         .next()
                         .unwrap()
                         .len_utf8();
-                self.replace_input_range(self.input_cursor..end, "");
+                self.replace_input_range(self.composer.input_cursor..end, "");
             }
             KeyCode::Left => {
-                if let Some(c) = self.input[..self.input_cursor].chars().next_back() {
-                    self.input_cursor -= c.len_utf8();
+                if let Some(c) = self.composer.input[..self.composer.input_cursor]
+                    .chars()
+                    .next_back()
+                {
+                    self.composer.input_cursor -= c.len_utf8();
                 }
             }
             KeyCode::Right => {
-                if let Some(c) = self.input[self.input_cursor..].chars().next() {
-                    self.input_cursor += c.len_utf8();
+                if let Some(c) = self.composer.input[self.composer.input_cursor..]
+                    .chars()
+                    .next()
+                {
+                    self.composer.input_cursor += c.len_utf8();
                 }
             }
-            KeyCode::Home => self.input_cursor = self.line_start(),
-            KeyCode::End => self.input_cursor = self.line_end(),
+            KeyCode::Home => self.composer.input_cursor = self.composer.line_start(),
+            KeyCode::End => self.composer.input_cursor = self.composer.line_end(),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_add(10),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
-            KeyCode::Up | KeyCode::Down if !self.input.is_empty() => {
-                self.move_vertical(key.code == KeyCode::Up);
+            KeyCode::Up | KeyCode::Down if !self.composer.input.is_empty() => {
+                self.composer.move_vertical(key.code == KeyCode::Up);
             }
             KeyCode::Up => self.scroll = self.scroll.saturating_add(1),
             KeyCode::Down => self.scroll = self.scroll.saturating_sub(1),
             _ => {}
         }
-        self.snap_image_cursor(!matches!(
+        self.composer.snap_image_cursor(!matches!(
             key.code,
             KeyCode::Left | KeyCode::Home | KeyCode::Up
         ));
@@ -1205,17 +1241,17 @@ mod tests {
         app.remember_queued_draft(latest, "latest".into());
         app.insert_input("existing draft");
         assert_eq!(app.queued_draft_to_recall(), None);
-        assert_eq!(app.input, "existing draft");
-        app.input.clear();
-        app.input_cursor = 0;
+        assert_eq!(app.composer.input, "existing draft");
+        app.composer.input.clear();
+        app.composer.input_cursor = 0;
         assert_eq!(app.queued_draft_to_recall(), Some(latest));
         app.finish_queue_recall(true);
-        assert_eq!(app.input, "latest");
-        assert_eq!(app.input_cursor, app.input.len());
-        app.input.clear();
+        assert_eq!(app.composer.input, "latest");
+        assert_eq!(app.composer.input_cursor, app.composer.input.len());
+        app.composer.input.clear();
         assert_eq!(app.queued_draft_to_recall(), Some(first));
         app.finish_queue_recall(false);
-        assert!(app.input.is_empty());
+        assert!(app.composer.input.is_empty());
     }
 
     #[test]
@@ -1234,7 +1270,7 @@ mod tests {
                 app.update_with_mode(KeyEvent::new(code, KeyModifiers::NONE)),
                 Some(("next message".into(), expected))
             );
-            assert!(app.input.is_empty());
+            assert!(app.composer.input.is_empty());
             assert_eq!(app.waiting_messages, ["next message"]);
         }
     }
@@ -1246,12 +1282,12 @@ mod tests {
             source: None,
             user_turn: 0,
         });
-        app.input = "/models".into();
+        app.composer.input = "/models".into();
         assert_eq!(
             app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             None
         );
-        assert_eq!(app.input, "/models");
+        assert_eq!(app.composer.input, "/models");
     }
 
     #[test]
@@ -1302,10 +1338,10 @@ mod tests {
             let mut app = App::default();
             app.enable_file_search_from(vec!["docs/ответ.md".into(), "src/ответ.rs".into()]);
             app.insert_input("Проверь @отвZZ пожалуйста");
-            app.input_cursor = "Проверь @отв".len();
+            app.composer.input_cursor = "Проверь @отв".len();
             assert_eq!(key(&mut app, KeyCode::Down), None);
             assert_eq!(key(&mut app, accept), None);
-            assert_eq!(app.input, "Проверь src/ответ.rs пожалуйста");
+            assert_eq!(app.composer.input, "Проверь src/ответ.rs пожалуйста");
             assert!(app.waiting_messages.is_empty());
             assert!(app.file_suggestions().is_none());
         }
@@ -1323,7 +1359,7 @@ mod tests {
         app.insert_input(" @mail");
         assert!(app.file_suggestions().is_some());
         assert_eq!(key(&mut app, KeyCode::Esc), None);
-        assert_eq!(app.input, "user@mail @mail");
+        assert_eq!(app.composer.input, "user@mail @mail");
         assert!(matches!(app.status, Status::Working));
         assert!(app.file_suggestions().is_none());
         key(&mut app, KeyCode::Backspace);
@@ -1336,7 +1372,7 @@ mod tests {
         app.enable_file_search_from(vec![]);
         app.insert_input("@missing");
         assert_eq!(key(&mut app, KeyCode::Enter), None);
-        assert_eq!(app.input, "@missing");
+        assert_eq!(app.composer.input, "@missing");
         key(&mut app, KeyCode::Esc);
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("@missing"));
     }
@@ -1352,12 +1388,15 @@ mod tests {
                 details: "manifest".into(),
                 choice: 1,
             }),
-            input: "/audit trusted".into(),
+            composer: crate::commands::tui::app::ComposerState {
+                input: "/audit trusted".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.insert_input("pasted");
         key(&mut app, KeyCode::Char('x'));
-        assert_eq!(app.input, "/audit trusted");
+        assert_eq!(app.composer.input, "/audit trusted");
         assert!(app.command_suggestions().is_empty());
         assert_eq!(
             key(&mut app, KeyCode::Enter).as_deref(),
@@ -1485,20 +1524,23 @@ mod tests {
     #[test]
     fn recall_only_replaces_multiline_input_at_its_outer_rows() {
         let mut app = App {
-            input_width: 80,
+            composer: crate::commands::tui::app::ComposerState {
+                input_width: 80,
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.push_user_message("earlier".into());
         app.insert_input("top\nbottom");
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input, "top\nbottom");
-        assert!(app.input_cursor <= 3);
-        let cursor = app.input_cursor;
+        assert_eq!(app.composer.input, "top\nbottom");
+        assert!(app.composer.input_cursor <= 3);
+        let cursor = app.composer.input_cursor;
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input, "earlier");
+        assert_eq!(app.composer.input, "earlier");
         key(&mut app, KeyCode::Down);
-        assert_eq!(app.input, "top\nbottom");
-        assert_eq!(app.input_cursor, cursor);
+        assert_eq!(app.composer.input, "top\nbottom");
+        assert_eq!(app.composer.input_cursor, cursor);
     }
 
     #[test]
@@ -1525,25 +1567,28 @@ mod tests {
     #[test]
     fn history_recall_restores_the_draft_and_does_not_change_messages() {
         let mut app = App {
-            input_width: 80,
+            composer: crate::commands::tui::app::ComposerState {
+                input_width: 80,
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.push_user_message("first".into());
         app.push_kodrik_message("answer".into());
         app.push_user_message("second".into());
         app.insert_input("draft");
-        app.input_cursor = 2;
+        app.composer.input_cursor = 2;
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input, "second");
+        assert_eq!(app.composer.input, "second");
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input, "first");
+        assert_eq!(app.composer.input, "first");
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input, "first");
+        assert_eq!(app.composer.input, "first");
         key(&mut app, KeyCode::Down);
-        assert_eq!(app.input, "second");
+        assert_eq!(app.composer.input, "second");
         key(&mut app, KeyCode::Down);
-        assert_eq!(app.input, "draft");
-        assert_eq!(app.input_cursor, 2);
+        assert_eq!(app.composer.input, "draft");
+        assert_eq!(app.composer.input_cursor, 2);
         assert_eq!(app.messages.len(), 3);
         assert_eq!(app.messages[0].content, "first");
     }
@@ -1551,7 +1596,10 @@ mod tests {
     #[test]
     fn double_escape_selects_a_user_turn_and_enter_opens_it_for_editing() {
         let mut app = App {
-            input_width: 80,
+            composer: crate::commands::tui::app::ComposerState {
+                input_width: 80,
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.push_user_message("first".into());
@@ -1564,12 +1612,12 @@ mod tests {
         key(&mut app, KeyCode::Char('j'));
         key(&mut app, KeyCode::Up);
         assert_eq!(key(&mut app, KeyCode::Enter), None);
-        assert_eq!(app.input, "first");
+        assert_eq!(app.composer.input, "first");
         assert_eq!(app.messages.len(), 3);
         app.insert_input(" edited");
         key(&mut app, KeyCode::Esc);
-        assert_eq!(app.input, "draft");
-        assert_eq!(app.input_cursor, 5);
+        assert_eq!(app.composer.input, "draft");
+        assert_eq!(app.composer.input_cursor, 5);
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Esc);
         assert_eq!(key(&mut app, KeyCode::Enter), None);
@@ -1591,7 +1639,7 @@ mod tests {
         key(&mut app, KeyCode::Char('j'));
         key(&mut app, KeyCode::Char('k'));
         app.update(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
-        assert_eq!(app.input, "jk\n");
+        assert_eq!(app.composer.input, "jk\n");
         app.sessions = Some(vec![
             (
                 crate::agent::session::SessionId::new("one"),
@@ -1608,19 +1656,19 @@ mod tests {
         key(&mut app, KeyCode::Char('k'));
         assert_eq!(app.session_index, 0);
         assert_eq!(app.sessions_query, "jk");
-        assert_eq!(app.input, "jk\n");
+        assert_eq!(app.composer.input, "jk\n");
     }
 
     #[test]
     fn f2_leaves_the_composer_active() {
         let mut app = App::default();
         app.insert_input("draft");
-        app.input_cursor = 2;
+        app.composer.input_cursor = 2;
         app.scroll = 7;
         assert_eq!(key(&mut app, KeyCode::F(2)), None);
         app.insert_input("x");
-        assert_eq!(app.input, "drxaft");
-        assert_eq!(app.input_cursor, 3);
+        assert_eq!(app.composer.input, "drxaft");
+        assert_eq!(app.composer.input_cursor, 3);
         assert_eq!(app.scroll, 7);
     }
 
@@ -1636,7 +1684,7 @@ mod tests {
             assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some(input));
             assert!(app.messages.is_empty());
             assert!(matches!(app.status, Status::Working));
-            assert!(app.input.is_empty());
+            assert!(app.composer.input.is_empty());
         }
         let mut app = App {
             language: Language::Ru,
@@ -1648,7 +1696,7 @@ mod tests {
             Some(("/language", "Язык интерфейса: en|ru"))
         );
         assert!(key(&mut app, KeyCode::Enter).is_none());
-        assert!(app.input.is_empty());
+        assert!(app.composer.input.is_empty());
         key(&mut app, KeyCode::Up);
         assert_eq!(
             key(&mut app, KeyCode::Enter).as_deref(),
@@ -1677,7 +1725,7 @@ mod tests {
                 Some(expected),
                 "{input}"
             );
-            assert!(app.input.is_empty());
+            assert!(app.composer.input.is_empty());
             assert!(app.messages.is_empty());
             assert!(matches!(app.status, Status::Ready));
             assert!(
@@ -1696,9 +1744,9 @@ mod tests {
         let mut app = App::default();
         app.insert_input("/lang");
         assert!(key(&mut app, KeyCode::Enter).is_none());
-        assert!(app.input.is_empty());
+        assert!(app.composer.input.is_empty());
         app.insert_input("ignored paste");
-        assert!(app.input.is_empty());
+        assert!(app.composer.input.is_empty());
         assert!(
             app.update(KeyEvent::new_with_kind(
                 KeyCode::Enter,
@@ -1734,7 +1782,7 @@ mod tests {
         key(&mut app, KeyCode::Esc);
         app.insert_input("текст");
         app.update(KeyEvent::new(KeyCode::Char('о'), KeyModifiers::CONTROL));
-        assert_eq!(app.input, "текст\n");
+        assert_eq!(app.composer.input, "текст\n");
     }
 
     #[test]
@@ -1782,7 +1830,7 @@ mod tests {
             for c in "/sk".chars() {
                 key(&mut app, KeyCode::Char(c));
             }
-            assert_eq!(app.input, "/sk");
+            assert_eq!(app.composer.input, "/sk");
             assert_eq!(
                 app.command_suggestion().map(|(name, _)| name),
                 Some("/skills")
@@ -1792,7 +1840,7 @@ mod tests {
         for c in "/sj".chars() {
             key(&mut app, KeyCode::Char(c));
         }
-        assert_eq!(app.input, "/sj");
+        assert_eq!(app.composer.input, "/sj");
     }
 
     #[test]
@@ -1823,7 +1871,7 @@ mod tests {
         app.status = Status::Working;
         app.insert_input("/ses");
         assert!(key(&mut app, KeyCode::Enter).is_none());
-        assert_eq!(app.input, "/sessions");
+        assert_eq!(app.composer.input, "/sessions");
         app.status = Status::Ready;
         app.sessions = Some(vec![
             (
@@ -1841,7 +1889,7 @@ mod tests {
         key(&mut app, KeyCode::Down);
         assert_eq!(app.session_index, 1);
         key(&mut app, KeyCode::Char('x'));
-        assert_eq!(app.input, "/sessions");
+        assert_eq!(app.composer.input, "/sessions");
         key(&mut app, KeyCode::Esc);
         assert!(app.sessions.is_none());
         app.sessions = Some(vec![]);
@@ -1881,23 +1929,23 @@ mod tests {
             assert_eq!(app.command_suggestion().unwrap().0, "/new");
             key(&mut app, KeyCode::Down);
             key(&mut app, KeyCode::Up);
-            assert_eq!(app.input_cursor, 1);
+            assert_eq!(app.composer.input_cursor, 1);
             key(&mut app, KeyCode::Char('n'));
             assert!(key(&mut app, accept).is_none());
-            assert_eq!(app.input, "/new");
-            assert_eq!(app.input_cursor, 4);
+            assert_eq!(app.composer.input, "/new");
+            assert_eq!(app.composer.input_cursor, 4);
             assert!(app.messages.is_empty());
             assert!(app.command_suggestion().is_none());
             app.status = Status::Working;
             assert!(key(&mut app, KeyCode::Enter).is_none());
-            assert_eq!(app.input, "/new");
+            assert_eq!(app.composer.input, "/new");
             app.status = Status::Ready;
             assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("/new"));
             key(&mut app, KeyCode::Char('/'));
             assert!(app.command_suggestion().is_some());
             key(&mut app, KeyCode::Esc);
             assert!(app.command_suggestion().is_none());
-            assert_eq!(app.input, "/");
+            assert_eq!(app.composer.input, "/");
             key(&mut app, KeyCode::Char('n'));
             assert!(app.command_suggestion().is_some());
         }
@@ -1938,8 +1986,8 @@ mod tests {
                 key(&mut app, KeyCode::Left);
                 let ctrl_c = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
                 assert!(app.update(ctrl_c).is_none());
-                assert!(app.input.is_empty());
-                assert_eq!(app.input_cursor, 0);
+                assert!(app.composer.input.is_empty());
+                assert_eq!(app.composer.input_cursor, 0);
                 assert!(!app.should_quit);
                 assert!(matches!(app.status, Status::Working));
                 assert!(app.update(ctrl_c).is_none());
@@ -1965,43 +2013,46 @@ mod tests {
         ] {
             let mut app = App::default();
             app.insert_input(text);
-            let (rows, position) = app.input_layout(width);
+            let (rows, position) = app.composer.input_layout(width);
             assert_eq!(
                 rows.iter()
-                    .map(|r| &app.input[r.clone()])
+                    .map(|r| &app.composer.input[r.clone()])
                     .collect::<Vec<_>>(),
                 expected
             );
             assert_eq!(position, cursor);
-            assert_eq!(app.input, text);
+            assert_eq!(app.composer.input, text);
         }
         let mut app = App::default();
-        app.input_width = 4;
+        app.composer.input_width = 4;
         app.insert_input("abcdefghij");
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input_cursor, 6);
+        assert_eq!(app.composer.input_cursor, 6);
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input_cursor, 2);
+        assert_eq!(app.composer.input_cursor, 2);
         key(&mut app, KeyCode::Down);
-        assert_eq!(app.input_cursor, 6);
+        assert_eq!(app.composer.input_cursor, 6);
         key(&mut app, KeyCode::Char('!'));
-        assert_eq!(app.input, "abcdef!ghij");
-        app.input_cursor = 4;
-        assert_eq!(app.input_layout(4).1, (0, 1));
-        assert_eq!(app.input_layout(8).1, (4, 0));
+        assert_eq!(app.composer.input, "abcdef!ghij");
+        app.composer.input_cursor = 4;
+        assert_eq!(app.composer.input_layout(4).1, (0, 1));
+        assert_eq!(app.composer.input_layout(8).1, (4, 0));
     }
 
     #[test]
     fn up_from_a_wrapped_word_moves_to_the_shorter_row() {
         let mut app = App {
-            input_width: 8,
+            composer: crate::commands::tui::app::ComposerState {
+                input_width: 8,
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.insert_input("да слово!");
         key(&mut app, KeyCode::Up);
-        assert_eq!(app.input_layout(8).1, (2, 0));
+        assert_eq!(app.composer.input_layout(8).1, (2, 0));
         key(&mut app, KeyCode::Down);
-        assert_eq!(app.input_layout(8).1, (2, 1));
+        assert_eq!(app.composer.input_layout(8).1, (2, 1));
     }
 
     #[test]
@@ -2012,10 +2063,10 @@ mod tests {
         key(&mut app, KeyCode::Backspace);
         key(&mut app, KeyCode::Char('т'));
         key(&mut app, KeyCode::Delete);
-        assert_eq!(app.input, "Привет");
+        assert_eq!(app.composer.input, "Привет");
         app.update(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         app.insert_input("мир\r\n三\r!");
-        assert_eq!(app.input, "Привет\nмир\n三\n!");
+        assert_eq!(app.composer.input, "Привет\nмир\n三\n!");
         key(&mut app, KeyCode::Home);
         app.insert_input("новый ");
         key(&mut app, KeyCode::End);
@@ -2023,8 +2074,8 @@ mod tests {
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some(expected));
         assert!(app.messages.is_empty());
         assert_eq!(app.waiting_messages, [expected]);
-        assert!(app.input.is_empty());
-        assert_eq!(app.input_cursor, 0);
+        assert!(app.composer.input.is_empty());
+        assert_eq!(app.composer.input_cursor, 0);
         assert!(matches!(app.status, Status::Working));
     }
 
@@ -2035,26 +2086,26 @@ mod tests {
         key(&mut app, KeyCode::Home);
         key(&mut app, KeyCode::Right);
         key(&mut app, KeyCode::Up);
-        assert_eq!(&app.input[..app.input_cursor], "абв\nx");
+        assert_eq!(&app.composer.input[..app.composer.input_cursor], "абв\nx");
         key(&mut app, KeyCode::Up);
-        assert_eq!(&app.input[..app.input_cursor], "а");
+        assert_eq!(&app.composer.input[..app.composer.input_cursor], "а");
         key(&mut app, KeyCode::Up);
-        assert_eq!(&app.input[..app.input_cursor], "а");
+        assert_eq!(&app.composer.input[..app.composer.input_cursor], "а");
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Home);
         key(&mut app, KeyCode::Backspace);
-        assert_eq!(app.input, "абвx\n🙂yz");
+        assert_eq!(app.composer.input, "абвx\n🙂yz");
         key(&mut app, KeyCode::End);
         key(&mut app, KeyCode::Delete);
-        assert_eq!(app.input, "абвx🙂yz");
+        assert_eq!(app.composer.input, "абвx🙂yz");
         key(&mut app, KeyCode::Home);
         key(&mut app, KeyCode::Left);
         key(&mut app, KeyCode::Backspace);
-        assert_eq!(app.input_cursor, 0);
+        assert_eq!(app.composer.input_cursor, 0);
         key(&mut app, KeyCode::End);
         key(&mut app, KeyCode::Right);
         key(&mut app, KeyCode::Delete);
-        assert_eq!(app.input_cursor, app.input.len());
+        assert_eq!(app.composer.input_cursor, app.composer.input.len());
         assert_eq!(app.scroll, 0);
         key(&mut app, KeyCode::PageUp);
         assert_eq!(app.scroll, 10);
@@ -2069,7 +2120,7 @@ mod tests {
             };
             app.insert_input(text);
             assert!(key(&mut app, KeyCode::Enter).is_none());
-            assert_eq!(app.input, text);
+            assert_eq!(app.composer.input, text);
             assert!(app.messages.is_empty());
         }
     }
@@ -2082,12 +2133,12 @@ mod tests {
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("draft"));
         app.insert_input("draft");
         app.update(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
-        assert_eq!(app.input, "draft\n");
+        assert_eq!(app.composer.input, "draft\n");
         app.status = Status::Ready;
         key(&mut app, KeyCode::Enter);
         app.status = Status::Ready;
         app.insert_input("/new");
         assert_eq!(key(&mut app, KeyCode::Enter).as_deref(), Some("/new"));
-        assert_eq!(app.input_cursor, 0);
+        assert_eq!(app.composer.input_cursor, 0);
     }
 }

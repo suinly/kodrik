@@ -122,7 +122,7 @@ mod tests {
             key(&mut app, KeyCode::Enter).as_deref(),
             Some("/model provider/model with spaces")
         );
-        assert_eq!(app.input, "unfinished draft");
+        assert_eq!(app.composer.input, "unfinished draft");
         assert!(app.waiting_messages.is_empty());
     }
 

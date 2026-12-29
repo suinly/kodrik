@@ -561,7 +561,8 @@ impl Remote {
             self.worktrees
                 .select(self.session.clone(), root, &self.root);
             app.recent = None;
-            app.file_search = super::file_search::FileSearch::new(self.project_root().to_owned());
+            app.composer.file_search =
+                super::file_search::FileSearch::new(self.project_root().to_owned());
             app.remote_connection = Some("detached");
         }
         self.manual_attach(app).await
@@ -813,7 +814,8 @@ impl Remote {
         self.epoch += 1;
         self.session = id;
         app.recent = None;
-        app.file_search = super::file_search::FileSearch::new(self.project_root().to_owned());
+        app.composer.file_search =
+            super::file_search::FileSearch::new(self.project_root().to_owned());
         self.detached_jobs = Default::default();
         self.projection = Projection::default();
         self.snapshot = snapshot;
@@ -821,7 +823,7 @@ impl Remote {
         app.cancel_message_navigation();
         app.clear_queue_drafts();
         app.sessions = None;
-        app.clear_input_images();
+        app.composer.clear_input_images();
         self.projection.accept(app, &self.snapshot)?;
         self.update_preview_targets();
         self.observer = Some(observe(
@@ -838,13 +840,13 @@ impl Remote {
     }
     async fn send(&mut self, app: &mut App, text: String, follow_up: bool) -> anyhow::Result<()> {
         if !self.check_device(app) {
-            app.input = text;
-            app.input_cursor = app.input.len();
+            app.composer.input = text;
+            app.composer.input_cursor = app.composer.input.len();
             return Ok(());
         }
         if self.uncertain.is_some() {
-            app.input = text;
-            app.input_cursor = app.input.len();
+            app.composer.input = text;
+            app.composer.input_cursor = app.composer.input.len();
             anyhow::bail!(app.language.pick(
                 "Previous input is unconfirmed; use /retry to check the same request ID first",
                 "Предыдущий ввод не подтверждён; сначала проверьте исходный ID запроса через /retry"
@@ -864,11 +866,11 @@ impl Remote {
                 user_turn: turn,
                 text: text.clone(),
             }
-        } else if !app.input_images.is_empty() {
+        } else if !app.composer.input_images.is_empty() {
             ChatCommand::SendImages {
                 request_id: uuid::Uuid::new_v4(),
                 text: text.clone(),
-                images: app.input_images.clone(),
+                images: app.composer.input_images.clone(),
                 follow_up,
             }
         } else {
@@ -904,7 +906,7 @@ impl Remote {
                 {
                     app.remember_queued_draft(id, text);
                 } else {
-                    app.clear_input_images();
+                    app.composer.clear_input_images();
                 }
                 if is_edit {
                     let id = SessionId::new(response["id"].as_str().context(app.language.pick(
@@ -918,10 +920,10 @@ impl Remote {
             }
             Err(error) => {
                 if !is_edit {
-                    app.discard_pending_input(&text, app.input_images.len());
+                    app.discard_pending_input(&text, app.composer.input_images.len());
                 }
-                app.input = text;
-                app.input_cursor = app.input.len();
+                app.composer.input = text;
+                app.composer.input_cursor = app.composer.input.len();
                 Err(error)
             }
         }
@@ -1145,9 +1147,9 @@ impl Remote {
                         .await?;
                     }
                 }
-                app.input.clear();
-                app.clear_input_images();
-                app.input_cursor = 0;
+                app.composer.input.clear();
+                app.composer.clear_input_images();
+                app.composer.input_cursor = 0;
             }
             "/approvals" => {
                 let snapshot = self.chat.snapshot(&self.session).await?;
@@ -1330,7 +1332,10 @@ pub(crate) async fn run_with(
     let mut app = App {
         language,
         remote_server: Some(config.server.to_string()),
-        file_search: super::file_search::FileSearch::new(remote.root.clone()),
+        composer: crate::commands::tui::app::ComposerState {
+            file_search: super::file_search::FileSearch::new(remote.root.clone()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     remote.projection.accept(&mut app, &remote.snapshot)?;
@@ -2051,8 +2056,11 @@ mod binding_tests {
         };
         let mut app = App {
             language: Language::En,
-            input: "keep this draft".into(),
-            input_cursor: "keep this draft".len(),
+            composer: crate::commands::tui::app::ComposerState {
+                input: "keep this draft".into(),
+                input_cursor: "keep this draft".len(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let (text, _) = app
@@ -2062,7 +2070,7 @@ mod binding_tests {
             result = remote.send(&mut app, text, false) => result.unwrap(),
             result = listener.accept() => panic!("disconnected terminal opened an HTTP connection: {result:?}"),
         }
-        assert_eq!(app.input, "keep this draft");
+        assert_eq!(app.composer.input, "keep this draft");
         assert!(app.waiting_messages.is_empty());
         assert!(matches!(app.status, Status::Ready));
         assert!(remote.uncertain.is_none());

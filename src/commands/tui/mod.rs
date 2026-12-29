@@ -206,7 +206,7 @@ async fn run_session_inner(
     let mut redraw = true;
     let mut drawn_size = None;
     let directory = std::env::current_dir()?.canonicalize()?;
-    app.file_search = file_search::FileSearch::new(directory.clone());
+    app.composer.file_search = file_search::FileSearch::new(directory.clone());
     let directory = directory
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("Non-UTF8 working directory"))?;
@@ -629,11 +629,11 @@ async fn run_session_inner(
                                     {
                                         app.remember_queued_draft(id, message.text.clone());
                                     } else {
-                                        app.clear_input_images();
+                                        app.composer.clear_input_images();
                                     }
                                     input_tx.send(message)?;
                                 },
-                                Err(error)=>{app.discard_pending_input(&message.text, message.images.len());app.input = message.text.clone(); app.input_cursor = app.input.len();app.push_kodrik_message(format!("{}: {error:#}", app.language.pick("Input was not confirmed", "Ввод не подтверждён")));app.status=Status::Error;}
+                                Err(error)=>{app.discard_pending_input(&message.text, message.images.len());app.composer.input = message.text.clone(); app.composer.input_cursor = app.composer.input.len();app.push_kodrik_message(format!("{}: {error:#}", app.language.pick("Input was not confirmed", "Ввод не подтверждён")));app.status=Status::Error;}
                             }
                         }
                         redraw = true;
@@ -947,11 +947,34 @@ fn handle_language_command(app: &mut App, input: &str, path: &Path) -> bool {
     true
 }
 
+#[test]
+fn session_reset_keeps_project_search_but_not_editor_or_queue_state() {
+    let mut app = App::default();
+    app.enable_file_search_from(vec!["Src/Draft.rs".into()]);
+    app.remember_queued_draft(uuid::Uuid::new_v4(), "queued".into());
+    app.insert_input("unfinished");
+    app.composer.next_image_id = 4;
+    app.composer.commands_dismissed = true;
+    reset_session(&mut app);
+    assert!(app.composer.input.is_empty());
+    assert_eq!(app.composer.input_cursor, 0);
+    assert_eq!(app.composer.next_image_id, 0);
+    assert!(app.queued_draft_to_recall().is_none());
+    app.insert_input("@draft");
+    let (Some(paths), 0) = app.file_suggestions().unwrap() else {
+        panic!("missing suggestions")
+    };
+    assert_eq!(paths.path(0), "Src/Draft.rs");
+}
+
 fn reset_session(app: &mut App) {
     *app = App {
         language: app.language,
         model: std::mem::take(&mut app.model),
-        file_search: std::mem::take(&mut app.file_search),
+        composer: crate::commands::tui::app::ComposerState {
+            file_search: std::mem::take(&mut app.composer.file_search),
+            ..Default::default()
+        },
         context_compaction_threshold: app.context_compaction_threshold,
         ..Default::default()
     };
@@ -1164,14 +1187,14 @@ async fn first_input_stays_visible_while_local_model_has_not_replied() {
         image::ImageFormat::Png,
     ))
     .unwrap();
-    app.input_images.push(image.clone());
+    app.composer.input_images.push(image.clone());
     app.insert_input("first question");
     app.update(crossterm::event::KeyEvent::new(
         KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     ));
     let message = images::message(&app, conversation.as_str(), "first question".into());
-    app.clear_input_images();
+    app.composer.clear_input_images();
     runner
         .submit(crate::agent::inbox::SubmissionRequest::new(
             &conversation,
@@ -1279,8 +1302,8 @@ async fn submit_edit(
     let (branch, message) = match result {
         Ok(result) => result,
         Err(error) => {
-            app.input = input;
-            app.input_cursor = app.input.len();
+            app.composer.input = input;
+            app.composer.input_cursor = app.composer.input.len();
             return Err(error);
         }
     };
@@ -1339,13 +1362,12 @@ async fn select_message_version(
     let session = runner.select_session(conversation, id).await?;
     app.cancel_message_navigation();
     let navigation = std::mem::take(&mut app.navigation);
-    let draft = std::mem::take(&mut app.input);
-    let cursor = app.input_cursor;
+    let composer = std::mem::take(&mut app.composer);
     reset_session(app);
     restore_history(app, &session);
     app.navigation = navigation;
-    app.input = draft;
-    app.input_cursor = cursor;
+    app.composer = composer;
+    app.clear_queue_drafts();
     app.select_user_turn(user_turn);
     refresh_versions(app, runner, &session).await?;
     approvals::refresh(app, runner, conversation).await?;
@@ -1728,7 +1750,10 @@ fn message_navigation_survives_reloaded_history_and_session_identity_changes() {
     }
     for selecting in [false, true] {
         let mut app = App {
-            input_width: 80,
+            composer: crate::commands::tui::app::ComposerState {
+                input_width: 80,
+                ..Default::default()
+            },
             ..Default::default()
         };
         restore_history(&mut app, &session);
@@ -1746,7 +1771,7 @@ fn message_navigation_survives_reloaded_history_and_session_identity_changes() {
             }
         } else {
             app.update(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-            assert_eq!(app.input, "second");
+            assert_eq!(app.composer.input, "second");
         }
         refresh_history(&mut app, &session);
         app.update(KeyEvent::new(
@@ -1757,7 +1782,10 @@ fn message_navigation_survives_reloaded_history_and_session_identity_changes() {
             },
             KeyModifiers::NONE,
         ));
-        assert_eq!(app.input, if selecting { "second" } else { "first" });
+        assert_eq!(
+            app.composer.input,
+            if selecting { "second" } else { "first" }
+        );
     }
     let mut app = App::default();
     restore_history(&mut app, &session);
@@ -1784,8 +1812,8 @@ fn idle_history_refresh_shows_wakeup_without_losing_the_draft() {
     let mut app = App::default();
     restore_history(&mut app, &session);
 
-    app.input = "unfinished draft".into();
-    app.input_cursor = 3;
+    app.composer.input = "unfinished draft".into();
+    app.composer.input_cursor = 3;
     app.scroll = 7;
     assert!(!refresh_history(&mut app, &session));
     session.push(Message::User(crate::agent::UserMessage {
@@ -1802,8 +1830,8 @@ fn idle_history_refresh_shows_wakeup_without_losing_the_draft() {
     assert!(refresh_history(&mut app, &session));
     assert_eq!(app.messages.len(), 2);
     assert_eq!(app.messages[1].content, "Scheduled result");
-    assert_eq!(app.input, "unfinished draft");
-    assert_eq!(app.input_cursor, 3);
+    assert_eq!(app.composer.input, "unfinished draft");
+    assert_eq!(app.composer.input_cursor, 3);
     assert_eq!(app.scroll, 7);
     assert!(!refresh_history(&mut app, &session));
 }
@@ -2937,7 +2965,7 @@ mod tests {
         app.stats_report = Some("report".into());
         app.insert_input("next");
         assert!(app.stats_report.is_none());
-        assert_eq!(app.input, "next");
+        assert_eq!(app.composer.input, "next");
     }
 
     #[test]
@@ -2971,7 +2999,7 @@ mod tests {
             ),
             Some(SelectionCommand::Copy("draft".into()))
         );
-        assert_eq!(app.input, "draft");
+        assert_eq!(app.composer.input, "draft");
         assert!(!app.should_quit);
         assert!(matches!(app.status, Status::Working));
         assert_eq!(
@@ -2997,12 +3025,12 @@ mod tests {
         app.status = Status::Working;
         app.model = "model-id".into();
         app.scroll = 4;
-        let cursor = app.input_cursor;
+        let cursor = app.composer.input_cursor;
         assert!(handle_language_command(&mut app, "/language ru", &path));
         assert_eq!(app.language, Language::Ru);
         assert_eq!(load_language(&path, Language::En).unwrap(), Language::Ru);
-        assert_eq!(app.input, "unfinished draft");
-        assert_eq!(app.input_cursor, cursor);
+        assert_eq!(app.composer.input, "unfinished draft");
+        assert_eq!(app.composer.input_cursor, cursor);
         assert_eq!(app.messages[0].content, "original message");
         assert_eq!(app.messages[1].content, "model text");
         assert_eq!(app.streaming_message, Some(1));
@@ -3201,7 +3229,7 @@ mod tests {
         app.push_kodrik_message("old answer".into());
         app.push_user_message("new topic".into());
         app.push_user_message("queued correction".into());
-        app.input = "unfinished draft".into();
+        app.composer.input = "unfinished draft".into();
         app.context_tokens = Some(900);
         app.navigation.selected = Some(0);
         show_progress(
@@ -3215,7 +3243,7 @@ mod tests {
         assert_eq!(app.messages[0].content, "new topic");
         assert_eq!(app.messages[1].content, "queued correction");
         assert_eq!(app.messages.len(), 3);
-        assert_eq!(app.input, "unfinished draft");
+        assert_eq!(app.composer.input, "unfinished draft");
         assert_eq!(app.context_tokens, None);
         assert_eq!(app.session.as_ref().unwrap().as_str(), "new-session");
         assert!(app.navigation.selected.is_none());
@@ -3225,7 +3253,7 @@ mod tests {
     fn switched_session_refresh_restores_target_history_and_request() {
         let mut app = App::default();
         app.push_user_message("source request".into());
-        app.input = "unfinished draft".into();
+        app.composer.input = "unfinished draft".into();
         show_progress(
             &mut app,
             AgentEvent::SessionChanged {
@@ -3247,7 +3275,7 @@ mod tests {
         assert!(refresh_history(&mut app, &target));
         assert_eq!(app.messages[0].content, "target history");
         assert_eq!(app.messages[1].content, "source request");
-        assert_eq!(app.input, "unfinished draft");
+        assert_eq!(app.composer.input, "unfinished draft");
     }
 
     #[test]
@@ -3405,7 +3433,7 @@ mod tests {
         use crate::agent::message::{ToolCall, ToolResult};
         let mut session = Session::new(SessionId::new("plan-history"));
         let mut app = App::default();
-        app.input = "unfinished draft".into();
+        app.composer.input = "unfinished draft".into();
         for (id, status, output, expected) in [
             (
                 "1",
@@ -3451,7 +3479,7 @@ mod tests {
                     _ => 0,
                 }
             );
-            assert_eq!(app.input, "unfinished draft");
+            assert_eq!(app.composer.input, "unfinished draft");
             assert!(!refresh_history(&mut app, &session));
         }
         let mut restored = App::default();

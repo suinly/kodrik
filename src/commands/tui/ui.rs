@@ -288,8 +288,8 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         app.view.finish_frame(frame.buffer_mut(), None);
         return;
     }
-    app.input_width = usize::from(area.width.saturating_sub(3).max(1));
-    let (input_rows, (cursor_x, cursor_y)) = app.input_layout(app.input_width);
+    app.composer.input_width = usize::from(area.width.saturating_sub(3).max(1));
+    let (input_rows, (cursor_x, cursor_y)) = app.composer.input_layout(app.composer.input_width);
     let input_lines = if question_visible {
         app.question_picker
             .input_lines(app.active_question().unwrap(), area.width)
@@ -344,7 +344,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         || app.navigation.selected.is_some()
         || app.navigation.editing.is_some()
         || !app.async_questions.is_empty()
-        || !app.input_images.is_empty()
+        || !app.composer.input_images.is_empty()
         || app.near_compaction();
     let stopped_in_history = app.has_stopped_work();
     let idle =
@@ -441,10 +441,10 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         language.pick("Local", "Локально").into()
     };
     if history.is_empty() && history_height >= 8 {
-        if !app.file_search.project.is_empty() {
+        if !app.composer.file_search.project.is_empty() {
             app.view.startup_detail.push_str(&format!(
                 "\n{}",
-                literal_text(&app.file_search.project).replace('\n', " ")
+                literal_text(&app.composer.file_search.project).replace('\n', " ")
             ));
         }
         if let Some(recent) = app.recent.as_ref().filter(|rows| !rows.is_empty())
@@ -550,14 +550,14 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             ))],
             theme::muted(),
         )
-    } else if app.input.is_empty() && matches!(app.status, Status::Recovering) {
+    } else if app.composer.input.is_empty() && matches!(app.status, Status::Recovering) {
         (
             vec![Line::raw(
                 language.pick("Enter a draft…", "Введите черновик…"),
             )],
             theme::muted(),
         )
-    } else if app.input.is_empty() {
+    } else if app.composer.input.is_empty() {
         (
             vec![Line::raw(
                 language.pick("What shall we work on?", "Что будем делать?"),
@@ -568,7 +568,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         (
             input_rows
                 .iter()
-                .map(|row| Line::raw(&app.input[row.clone()]))
+                .map(|row| Line::raw(&app.composer.input[row.clone()]))
                 .collect(),
             USER_TEXT_COLOR,
         )
@@ -764,15 +764,15 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             && app.scroll == 0
             && app.stats_report.is_none()
             && matches!(app.status, Status::Working)
-            && !app.input.trim_start().starts_with('/')
-            && (!app.input.trim().is_empty() || !app.input_images.is_empty())
+            && !app.composer.input.trim_start().starts_with('/')
+            && (!app.composer.input.trim().is_empty() || !app.composer.input_images.is_empty())
         {
             hints.push(language.pick("Tab to queue", "Tab в очередь"));
         }
         if app.can_show_recall_hint() {
             hints.push(language.pick("Ctrl+U to recall", "Ctrl+U вернуть из очереди"));
         }
-        if !app.input_images.is_empty() {
+        if !app.composer.input_images.is_empty() {
             hints.push(language.pick("Ctrl+C clear", "Ctrl+C очистить"));
         }
         if !app.async_questions.is_empty() {
@@ -782,7 +782,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     let empty_hint = (composer_hints
         && app.messages.is_empty()
         && app.waiting_messages.is_empty()
-        && app.input.is_empty())
+        && app.composer.input.is_empty())
     .then(|| language.pick("/ commands  @ files", "/ команды  @ файлы"));
     if !suggestions.is_empty() {
         frame.render_widget(Paragraph::new(suggestions), layout[0]);
@@ -794,15 +794,17 @@ fn render_content(app: &mut App, frame: &mut Frame) {
                 Span::styled(
                     format!(
                         "{versions}{elapsed}{questions}{}{}",
-                        if question_visible || app.input_images.is_empty() {
+                        if question_visible || app.composer.input_images.is_empty() {
                             String::new()
                         } else {
                             format!(
                                 " · ▧ {}",
-                                app.input_images
+                                app.composer
+                                    .input_images
                                     .iter()
                                     .enumerate()
                                     .map(|(index, img)| app
+                                        .composer
                                         .image_markers
                                         .get(index)
                                         .and_then(|(_, name)| name.as_deref())
@@ -1012,7 +1014,7 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         frame.buffer_mut(),
         (!has_picker && !question_visible && app.navigation.selected.is_none()).then_some(
             super::view::InputRows {
-                text: &app.input,
+                text: &app.composer.input,
                 rows: &input_rows,
                 area: input_area,
                 scroll: scroll_y as usize,
@@ -1497,7 +1499,7 @@ mod tests {
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 app.insert_input("/");
                 for i in 0..app.command_suggestions().len() {
-                    app.command_index = i;
+                    app.composer.command_index = i;
                     let area = Rect::new(0, 0, width, height);
                     for line in crate::commands::tui::composer::suggestions(&app, area) {
                         assert!(line.width() <= width as usize, "{line:?}");
@@ -1513,7 +1515,7 @@ mod tests {
                     terminal.get_cursor_position().unwrap(),
                     (4, height - 3).into()
                 );
-                app.input = language.pick("/model", "/модел").into();
+                app.composer.input = language.pick("/model", "/модел").into();
                 assert_eq!(app.command_suggestion().unwrap().0, "/models");
             }
         }
@@ -1698,7 +1700,7 @@ mod tests {
         assert!(screen.contains("❯ src/file6.rs"), "{screen}");
         assert_eq!(screen.matches("src/file").count(), 6);
         app.update(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        assert_eq!(app.input.trim_end(), "See src/file6.rs");
+        assert_eq!(app.composer.input.trim_end(), "See src/file6.rs");
     }
 
     #[test]
@@ -2323,7 +2325,10 @@ mod tests {
                 ),
                 choice: 1,
             }),
-            input: "do not show this draft".into(),
+            composer: crate::commands::tui::app::ComposerState {
+                input: "do not show this draft".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
@@ -2815,7 +2820,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
         let mut working_row = None;
         for (draft, expected) in [("", false), ("  ", false), ("Follow-up", true), ("", false)] {
-            app.input = draft.into();
+            app.composer.input = draft.into();
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             let rows: Vec<_> = screen_lines(&terminal).collect();
             let y = rows
@@ -3239,7 +3244,7 @@ mod tests {
             assert_eq!(text.contains("Verify"), expanded);
             assert_eq!(text.contains("Check the result carefully"), expanded);
             assert!(!text.contains("Ready"));
-            assert_eq!(app.input, "Keep my draft");
+            assert_eq!(app.composer.input, "Keep my draft");
             assert_eq!(terminal.get_cursor_position().unwrap(), cursor);
         }
         app.view.plan_expanded = true;
@@ -3344,8 +3349,8 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(24, 16)).unwrap();
         for text in ["", "hello", "one\ntwo\nthree"] {
-            app.input.clear();
-            app.input_cursor = 0;
+            app.composer.input.clear();
+            app.composer.input_cursor = 0;
             app.insert_input(text);
             terminal.draw(|frame| render(&mut app, frame)).unwrap();
             assert!(terminal.backend().cursor_visible(), "input: {text:?}");
@@ -3358,7 +3363,7 @@ mod tests {
                     if text == "hello" { "h" } else { "t" }
                 );
             }
-            assert_eq!(app.input, text);
+            assert_eq!(app.composer.input, text);
         }
     }
 
@@ -3454,7 +3459,7 @@ mod tests {
                 terminal.get_cursor_position().unwrap(),
                 (3 + expected.last().unwrap().len() as u16, 17).into()
             );
-            assert_eq!(app.input, text);
+            assert_eq!(app.composer.input, text);
         }
     }
 
