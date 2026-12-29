@@ -1,7 +1,10 @@
+mod layout;
+
+use self::layout::{ScreenLayout, ScreenRows};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span, Text},
     widgets::{Block, List, ListItem, ListState, Paragraph, Widget, Wrap},
@@ -167,125 +170,8 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         || app.model_picker.is_some()
         || app.language_choice.is_some();
     let question_visible = app.question_visible();
-    if let Some(sessions) = &app.sessions {
-        app.view
-            .prepare(&app.messages, area, 0, &mut app.scroll, true);
-        let today = chrono::Local::now().date_naive();
-        let mut previous = String::new();
-        let mut items = Vec::new();
-        let mut selected = None;
-        for (index, (id, entry)) in sessions.iter().enumerate() {
-            let date = entry.date(language, today);
-            if previous != date && !date.is_empty() && area.height > 8 {
-                let mut header = Line::styled(format!("{date} "), theme::muted());
-                let rule = usize::from(area.width.saturating_sub(5)).saturating_sub(header.width());
-                header.push_span(Span::styled("─".repeat(rule), Style::default().dim()));
-                items.push(ListItem::new(header));
-            }
-            previous = date;
-            if index == app.session_index {
-                selected = Some(items.len());
-            }
-            let current = if app.session.as_ref() == Some(id) {
-                "● "
-            } else {
-                ""
-            };
-            let title = literal_text(&entry.title).replace('\n', " ");
-            let stamp = entry
-                .updated
-                .map(|time| {
-                    time.format(if entry.pinned { "%d.%m %H:%M" } else { "%H:%M" })
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let width = usize::from(area.width.saturating_sub(5));
-            let mut line = Line::raw(format!("{current}{title}"));
-            if line.width() + stamp.len() < width {
-                line.push_span(Span::styled(
-                    format!("{stamp:>space$}", space = width - line.width()),
-                    theme::muted(),
-                ));
-            }
-            items.push(ListItem::new(line));
-        }
-        let title = if area.width < 54 {
-            language.pick(" Sessions · ↑↓  Enter  Esc ", " Сеансы · ↑↓  Enter  Esc ")
-        } else {
-            language.pick(
-                " Sessions · ↑/↓ select · Enter open · Esc close ",
-                " Сеансы · ↑/↓ выбор · Enter открыть · Esc закрыть ",
-            )
-        };
-        let mut block = Block::bordered()
-            .border_style(Style::default().fg(theme::muted()))
-            .title(title);
-        let mut notices = Vec::new();
-        if app.sessions_loading {
-            notices.push(format!(
-                "{} {}",
-                FRAMES[app.animation_frame % FRAMES.len()],
-                language.pick("Loading sessions…", "Загружаю сеансы…")
-            ));
-        }
-        if let Some(error) = &app.sessions_error {
-            notices.push(format!(
-                "{} · {}: {}",
-                language.pick("Could not load sessions", "Не удалось загрузить сеансы"),
-                language.pick("Ctrl+R retry", "Ctrl+R повторить"),
-                literal_text(error).replace('\n', " ")
-            ));
-        } else if app.sessions_more {
-            notices.push(
-                language
-                    .pick("More sessions available", "Есть ещё сеансы")
-                    .to_owned(),
-            );
-        }
-        if !notices.is_empty() {
-            block = block.title_bottom(format!(" {} ", notices.join(" · ")));
-        }
-        let mut inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.height > 0 && inner.width > 0 {
-            let search = Rect {
-                height: super::session_picker::SEARCH_ROWS.min(inner.height),
-                ..inner
-            };
-            let prefix = language.pick("Search: ", "Поиск: ");
-            let line = Line::raw(format!("{prefix}{}", literal_text(&app.sessions_query)));
-            let width = line.width();
-            let scroll = width.saturating_sub(usize::from(search.width - 1));
-            frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), search);
-            frame.set_cursor_position((search.x + (width - scroll) as u16, search.y));
-            inner.y += search.height;
-            inner.height -= search.height;
-        }
-        if items.is_empty() {
-            frame.render_widget(
-                Paragraph::new(if app.sessions_loading {
-                    notices[0].as_str()
-                } else if app.sessions_error.is_some() {
-                    language.pick(
-                        "Could not load sessions · Ctrl+R retry",
-                        "Не удалось загрузить сеансы · Ctrl+R повторить",
-                    )
-                } else if !app.sessions_query.trim().is_empty() {
-                    language.pick("No matching sessions", "Ничего не найдено")
-                } else {
-                    language.pick("No saved sessions", "Нет сохранённых сеансов")
-                }),
-                inner,
-            );
-        } else {
-            frame.render_stateful_widget(
-                picker(items).scroll_padding(1),
-                inner,
-                &mut ListState::default().with_selected(selected),
-            );
-        }
-        app.view.restore_footer(frame.buffer_mut());
-        app.view.finish_frame(frame.buffer_mut(), None);
+
+    if render_sessions(app, frame, area) {
         return;
     }
     app.composer.input_width = usize::from(area.width.saturating_sub(3).max(1));
@@ -311,34 +197,8 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else {
         super::composer::suggestions(app, area)
     };
-    // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
-    let mut messages = app.display_messages();
-    app.view
-        .tool_started
-        .retain(|id, _| app.pending_tools.contains_key(id));
-    for (id, index) in &app.pending_tools {
-        let start = app
-            .view
-            .tool_started
-            .entry(id.clone())
-            .or_insert_with(std::time::Instant::now);
-        let seconds = start.elapsed().as_secs();
-        if seconds > 0
-            && let Some(message) = messages.get_mut(*index)
-        {
-            let end = message.content.find('\n').unwrap_or(message.content.len());
-            message
-                .content
-                .insert_str(end, &format!(" · {seconds}{}", language.pick("s", "с")));
-        }
-    }
-    let mut tool_rows = app.compact_tools(&mut messages);
-    let history_messages = messages.len();
-    messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
-        role: AppMessageRole::PendingUser,
-        content: text.clone(),
-    }));
-    let live_work = app.fold_work(&mut messages, &mut tool_rows);
+
+    let (messages, history_messages, live_work) = prepare_messages(app);
     let needs_status = has_picker
         || question_visible
         || app.navigation.selected.is_some()
@@ -350,37 +210,8 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     let idle =
         (matches!(app.status, Status::Ready | Status::Done) || stopped_in_history) && !needs_status;
     let status_in_history = live_work && !app.compacting && !needs_status;
-    let command_height = if !suggestions.is_empty() {
-        suggestions.len() as u16
-    } else if idle || status_in_history {
-        0
-    } else {
-        1 + u16::from(area.height > input_lines + 5)
-    };
-    let footer_height = 3 + input_lines + command_height;
-    let available_plan_height = area.height.saturating_sub(footer_height + 2);
-    let summary = app.plan.as_deref().unwrap_or_default();
-    let summary = if app.view.plan_expanded {
-        summary.split(" · ").take(2).collect::<Vec<_>>().join(" · ")
-    } else {
-        summary.to_owned()
-    };
-    let plan = Paragraph::new(summary).style(Style::default().fg(theme::accent()));
-    let summary_height = u16::from(app.plan.is_some());
-    let details = Paragraph::new(
-        app.plan_details
-            .lines()
-            .map(|line| {
-                let color = match line.chars().next() {
-                    Some('✓') => Color::Green,
-                    Some('→') => theme::accent(),
-                    _ => theme::muted(),
-                };
-                Line::styled(line, color)
-            })
-            .collect::<Vec<_>>(),
-    )
-    .wrap(Wrap { trim: false });
+
+    let details = plan_details(&app.plan_details);
     let details_height = if app.view.plan_expanded {
         details
             .line_count(area.width.saturating_sub(3).max(1))
@@ -388,23 +219,19 @@ fn render_content(app: &mut App, frame: &mut Frame) {
     } else {
         0
     };
-    let plan_top_gap = u16::from(app.plan.is_some() && available_plan_height >= 3);
-    let plan_height = if app.plan.is_some() && available_plan_height > 0 {
-        summary_height
-            .saturating_add(details_height)
-            .saturating_add(1 + plan_top_gap)
-            .min(available_plan_height)
-    } else {
-        // The plan already includes the blank row above the editor.
-        u16::from(!has_picker && !question_visible)
-    };
-    let history_height = area.height.saturating_sub(footer_height + plan_height);
-    for (&index, tool) in &mut tool_rows {
-        tool.leading_gap = (tool.work.is_some() || tool.summary.is_some())
-            && index > 0
-            && uses_user_background(messages[index - 1].role);
-    }
-    app.view.tool_rows = tool_rows;
+
+    let screen = ScreenLayout::calculate(
+        area,
+        ScreenRows {
+            input: input_lines,
+            suggestions: suggestions.len() as u16,
+            slash_menu: !suggestions.is_empty() && app.command_suggestion().is_some(),
+            show_status: !idle && !status_in_history,
+            picker: has_picker || question_visible,
+            plan_details: app.plan.as_ref().map(|_| details_height),
+        },
+    );
+    let history_height = screen.history.height;
     let history = &messages;
     app.view.preview_sizes.clear();
     if let Some(cell) = app.view.image_cell {
@@ -476,72 +303,9 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         app.navigation.selected,
         app.animation_frame,
     );
-    let footer = Rect::new(
-        area.x,
-        area.y + history_height,
-        area.width,
-        area.height - history_height,
-    );
-    let slash_menu = !suggestions.is_empty() && app.command_suggestion().is_some();
-    let mut constraints = [
-        Constraint::Length(command_height),
-        Constraint::Length(plan_height),
-        Constraint::Min(3),
-        Constraint::Length(1),
-    ];
-    if slash_menu {
-        constraints.swap(0, 1);
-    }
-    let layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(constraints)
-        .split(footer);
-    let (command_slot, plan_slot) = if slash_menu {
-        (layout[1], layout[0])
-    } else {
-        (layout[0], layout[1])
-    };
-    let plan_area = Rect::new(
-        plan_slot.x,
-        plan_slot.y.saturating_add(plan_top_gap),
-        plan_slot.width,
-        plan_slot.height.saturating_sub(1 + plan_top_gap),
-    );
-    app.view.plan_area = plan_area;
-    if plan_area.height > 0 {
-        frame.render_widget(
-            Paragraph::new(if app.view.plan_expanded {
-                " ▾"
-            } else {
-                " ≡"
-            })
-            .style(Style::default().fg(theme::accent()).bold()),
-            Rect::new(plan_area.x, plan_area.y, plan_area.width.min(3), 1),
-        );
-    }
-    frame.render_widget(
-        plan,
-        Rect::new(
-            plan_area.x.saturating_add(3),
-            plan_area.y,
-            plan_area.width.saturating_sub(3),
-            summary_height.min(plan_area.height),
-        ),
-    );
 
-    if app.view.plan_expanded {
-        frame.render_widget(
-            details,
-            Rect::new(
-                plan_area.x.saturating_add(3),
-                plan_area.y.saturating_add(summary_height),
-                plan_area.width.saturating_sub(3),
-                plan_area.height.saturating_sub(summary_height),
-            ),
-        );
-    }
-    let layout = [command_slot, layout[2], layout[3]];
-
+    app.view.plan_area = screen.plan;
+    render_plan(app, frame, screen.plan, details);
     let (input, input_color) = if app.navigation.selected.is_some() {
         (
             vec![Line::raw(language.pick(
@@ -574,6 +338,357 @@ fn render_content(app: &mut App, frame: &mut Frame) {
         )
     };
 
+    let composer_hints = !has_picker
+        && !question_visible
+        && app.navigation.selected.is_none()
+        && app.navigation.editing.is_none();
+    let esc_hint = if composer_hints && suggestions.is_empty() {
+        if app.scroll > 0 {
+            Some(language.pick("Esc to latest", "Esc в конец"))
+        } else if app.stats_report.is_some() {
+            Some(language.pick("Esc close stats", "Esc закрыть статистику"))
+        } else if matches!(app.status, Status::Working | Status::Recovering) {
+            Some(language.pick("Esc to stop", "Esc для остановки"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut hints = Vec::new();
+    if composer_hints {
+        if suggestions.is_empty()
+            && app.scroll == 0
+            && app.stats_report.is_none()
+            && matches!(app.status, Status::Working)
+            && !app.composer.input.trim_start().starts_with('/')
+            && (!app.composer.input.trim().is_empty() || !app.composer.input_images.is_empty())
+        {
+            hints.push(language.pick("Tab to queue", "Tab в очередь"));
+        }
+        if app.can_show_recall_hint() {
+            hints.push(language.pick("Ctrl+U to recall", "Ctrl+U вернуть из очереди"));
+        }
+        if !app.composer.input_images.is_empty() {
+            hints.push(language.pick("Ctrl+C clear", "Ctrl+C очистить"));
+        }
+        if !app.async_questions.is_empty() {
+            hints.push(language.pick("F4 questions", "F4 вопросы"));
+        }
+    }
+    let empty_hint = (composer_hints
+        && app.messages.is_empty()
+        && app.waiting_messages.is_empty()
+        && app.composer.input.is_empty())
+    .then(|| language.pick("/ commands  @ files", "/ команды  @ файлы"));
+
+    if !suggestions.is_empty() {
+        frame.render_widget(Paragraph::new(suggestions), screen.command);
+    } else if screen.command.height > 0 {
+        render_status(
+            app,
+            frame,
+            screen.command,
+            live_work,
+            stopped_in_history,
+            question_visible,
+        );
+    }
+    if !has_picker && !question_visible {
+        super::composer::editor(frame, screen.editor);
+    }
+
+    let input_area = screen.input;
+    let cursor_x = cursor_x.min(u16::MAX as usize) as u16;
+    let cursor_y = cursor_y.min(u16::MAX as usize) as u16;
+    let scroll_y = cursor_y.saturating_sub(input_area.height.saturating_sub(1));
+    if question_visible {
+        let question = app.active_question().unwrap().clone();
+        let position = app.async_question_position();
+        app.question_picker.render(
+            &question,
+            language,
+            app.pending_question.is_some(),
+            position,
+            frame,
+            screen.editor,
+        );
+    } else if has_picker {
+        render_picker(app, frame, screen.editor);
+    } else {
+        frame.render_widget(
+            Paragraph::new(input)
+                .style(Style::default().fg(input_color))
+                .scroll((scroll_y, 0)),
+            input_area,
+        );
+    }
+
+    super::footer::render(app, frame, screen.footer, esc_hint, &hints, empty_hint);
+
+    app.view.restore_footer(frame.buffer_mut());
+    app.view.finish_frame(
+        frame.buffer_mut(),
+        (!has_picker && !question_visible && app.navigation.selected.is_none()).then_some(
+            super::view::InputRows {
+                text: &app.composer.input,
+                rows: &input_rows,
+                area: input_area,
+                scroll: scroll_y as usize,
+            },
+        ),
+    );
+
+    if !has_picker
+        && !question_visible
+        && app.navigation.selected.is_none()
+        && input_area.width > 0
+        && input_area.height > 0
+    {
+        frame.set_cursor_position((
+            input_area.x + cursor_x.min(input_area.width - 1),
+            input_area.y + cursor_y.saturating_sub(scroll_y),
+        ));
+    }
+}
+
+fn render_sessions(app: &mut App, frame: &mut Frame, area: Rect) -> bool {
+    let Some(sessions) = &app.sessions else {
+        return false;
+    };
+    let language = app.language;
+
+    app.view
+        .prepare(&app.messages, area, 0, &mut app.scroll, true);
+    let today = chrono::Local::now().date_naive();
+    let mut previous = String::new();
+    let mut items = Vec::new();
+    let mut selected = None;
+    for (index, (id, entry)) in sessions.iter().enumerate() {
+        let date = entry.date(language, today);
+        if previous != date && !date.is_empty() && area.height > 8 {
+            let mut header = Line::styled(format!("{date} "), theme::muted());
+            let rule = usize::from(area.width.saturating_sub(5)).saturating_sub(header.width());
+            header.push_span(Span::styled("─".repeat(rule), Style::default().dim()));
+            items.push(ListItem::new(header));
+        }
+        previous = date;
+        if index == app.session_index {
+            selected = Some(items.len());
+        }
+        let current = if app.session.as_ref() == Some(id) {
+            "● "
+        } else {
+            ""
+        };
+        let title = literal_text(&entry.title).replace('\n', " ");
+        let stamp = entry
+            .updated
+            .map(|time| {
+                time.format(if entry.pinned { "%d.%m %H:%M" } else { "%H:%M" })
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let width = usize::from(area.width.saturating_sub(5));
+        let mut line = Line::raw(format!("{current}{title}"));
+        if line.width() + stamp.len() < width {
+            line.push_span(Span::styled(
+                format!("{stamp:>space$}", space = width - line.width()),
+                theme::muted(),
+            ));
+        }
+        items.push(ListItem::new(line));
+    }
+    let title = if area.width < 54 {
+        language.pick(" Sessions · ↑↓  Enter  Esc ", " Сеансы · ↑↓  Enter  Esc ")
+    } else {
+        language.pick(
+            " Sessions · ↑/↓ select · Enter open · Esc close ",
+            " Сеансы · ↑/↓ выбор · Enter открыть · Esc закрыть ",
+        )
+    };
+    let mut block = Block::bordered()
+        .border_style(Style::default().fg(theme::muted()))
+        .title(title);
+    let mut notices = Vec::new();
+    if app.sessions_loading {
+        notices.push(format!(
+            "{} {}",
+            FRAMES[app.animation_frame % FRAMES.len()],
+            language.pick("Loading sessions…", "Загружаю сеансы…")
+        ));
+    }
+    if let Some(error) = &app.sessions_error {
+        notices.push(format!(
+            "{} · {}: {}",
+            language.pick("Could not load sessions", "Не удалось загрузить сеансы"),
+            language.pick("Ctrl+R retry", "Ctrl+R повторить"),
+            literal_text(error).replace('\n', " ")
+        ));
+    } else if app.sessions_more {
+        notices.push(
+            language
+                .pick("More sessions available", "Есть ещё сеансы")
+                .to_owned(),
+        );
+    }
+    if !notices.is_empty() {
+        block = block.title_bottom(format!(" {} ", notices.join(" · ")));
+    }
+    let mut inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height > 0 && inner.width > 0 {
+        let search = Rect {
+            height: super::session_picker::SEARCH_ROWS.min(inner.height),
+            ..inner
+        };
+        let prefix = language.pick("Search: ", "Поиск: ");
+        let line = Line::raw(format!("{prefix}{}", literal_text(&app.sessions_query)));
+        let width = line.width();
+        let scroll = width.saturating_sub(usize::from(search.width - 1));
+        frame.render_widget(Paragraph::new(line).scroll((0, scroll as u16)), search);
+        frame.set_cursor_position((search.x + (width - scroll) as u16, search.y));
+        inner.y += search.height;
+        inner.height -= search.height;
+    }
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new(if app.sessions_loading {
+                notices[0].as_str()
+            } else if app.sessions_error.is_some() {
+                language.pick(
+                    "Could not load sessions · Ctrl+R retry",
+                    "Не удалось загрузить сеансы · Ctrl+R повторить",
+                )
+            } else if !app.sessions_query.trim().is_empty() {
+                language.pick("No matching sessions", "Ничего не найдено")
+            } else {
+                language.pick("No saved sessions", "Нет сохранённых сеансов")
+            }),
+            inner,
+        );
+    } else {
+        frame.render_stateful_widget(
+            picker(items).scroll_padding(1),
+            inner,
+            &mut ListState::default().with_selected(selected),
+        );
+    }
+    app.view.restore_footer(frame.buffer_mut());
+    app.view.finish_frame(frame.buffer_mut(), None);
+
+    true
+}
+
+fn prepare_messages(app: &mut App) -> (Vec<AppMessage>, usize, bool) {
+    let language = app.language;
+    // Pending inputs use the same layout as confirmed messages to avoid a jump on acceptance.
+    let mut messages = app.display_messages();
+    app.view
+        .tool_started
+        .retain(|id, _| app.pending_tools.contains_key(id));
+    for (id, index) in &app.pending_tools {
+        let start = app
+            .view
+            .tool_started
+            .entry(id.clone())
+            .or_insert_with(std::time::Instant::now);
+        let seconds = start.elapsed().as_secs();
+        if seconds > 0
+            && let Some(message) = messages.get_mut(*index)
+        {
+            let end = message.content.find('\n').unwrap_or(message.content.len());
+            message
+                .content
+                .insert_str(end, &format!(" · {seconds}{}", language.pick("s", "с")));
+        }
+    }
+    let mut tool_rows = app.compact_tools(&mut messages);
+    let history_messages = messages.len();
+    messages.extend(app.waiting_messages.iter().map(|text| AppMessage {
+        role: AppMessageRole::PendingUser,
+        content: text.clone(),
+    }));
+    let live_work = app.fold_work(&mut messages, &mut tool_rows);
+    for (&index, tool) in &mut tool_rows {
+        tool.leading_gap = (tool.work.is_some() || tool.summary.is_some())
+            && index > 0
+            && uses_user_background(messages[index - 1].role);
+    }
+    app.view.tool_rows = tool_rows;
+
+    (messages, history_messages, live_work)
+}
+
+fn plan_details(text: &str) -> Paragraph<'_> {
+    Paragraph::new(
+        text.lines()
+            .map(|line| {
+                let color = match line.chars().next() {
+                    Some('✓') => Color::Green,
+                    Some('→') => theme::accent(),
+                    _ => theme::muted(),
+                };
+                Line::styled(line, color)
+            })
+            .collect::<Vec<_>>(),
+    )
+    .wrap(Wrap { trim: false })
+}
+
+fn render_plan(app: &App, frame: &mut Frame, plan_area: Rect, details: Paragraph<'_>) {
+    let summary = app.plan.as_deref().unwrap_or_default();
+    let summary = if app.view.plan_expanded {
+        summary.split(" · ").take(2).collect::<Vec<_>>().join(" · ")
+    } else {
+        summary.to_owned()
+    };
+    let plan = Paragraph::new(summary).style(Style::default().fg(theme::accent()));
+    let summary_height = u16::from(app.plan.is_some());
+
+    if plan_area.height > 0 {
+        frame.render_widget(
+            Paragraph::new(if app.view.plan_expanded {
+                " ▾"
+            } else {
+                " ≡"
+            })
+            .style(Style::default().fg(theme::accent()).bold()),
+            Rect::new(plan_area.x, plan_area.y, plan_area.width.min(3), 1),
+        );
+    }
+    frame.render_widget(
+        plan,
+        Rect::new(
+            plan_area.x.saturating_add(3),
+            plan_area.y,
+            plan_area.width.saturating_sub(3),
+            summary_height.min(plan_area.height),
+        ),
+    );
+
+    if app.view.plan_expanded {
+        frame.render_widget(
+            details,
+            Rect::new(
+                plan_area.x.saturating_add(3),
+                plan_area.y.saturating_add(summary_height),
+                plan_area.width.saturating_sub(3),
+                plan_area.height.saturating_sub(summary_height),
+            ),
+        );
+    }
+}
+
+fn render_status(
+    app: &App,
+    frame: &mut Frame,
+    area: Rect,
+    live_work: bool,
+    stopped_in_history: bool,
+    question_visible: bool,
+) {
+    let language = app.language;
     let mut working_state = if live_work {
         String::new()
     } else {
@@ -741,298 +856,188 @@ fn render_content(app: &mut App, frame: &mut Frame) {
             app.async_questions.len()
         )
     };
-    let composer_hints = !has_picker
-        && !question_visible
-        && app.navigation.selected.is_none()
-        && app.navigation.editing.is_none();
-    let esc_hint = if composer_hints && suggestions.is_empty() {
-        if app.scroll > 0 {
-            Some(language.pick("Esc to latest", "Esc в конец"))
-        } else if app.stats_report.is_some() {
-            Some(language.pick("Esc close stats", "Esc закрыть статистику"))
-        } else if matches!(app.status, Status::Working | Status::Recovering) {
-            Some(language.pick("Esc to stop", "Esc для остановки"))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let mut hints = Vec::new();
-    if composer_hints {
-        if suggestions.is_empty()
-            && app.scroll == 0
-            && app.stats_report.is_none()
-            && matches!(app.status, Status::Working)
-            && !app.composer.input.trim_start().starts_with('/')
-            && (!app.composer.input.trim().is_empty() || !app.composer.input_images.is_empty())
-        {
-            hints.push(language.pick("Tab to queue", "Tab в очередь"));
-        }
-        if app.can_show_recall_hint() {
-            hints.push(language.pick("Ctrl+U to recall", "Ctrl+U вернуть из очереди"));
-        }
-        if !app.composer.input_images.is_empty() {
-            hints.push(language.pick("Ctrl+C clear", "Ctrl+C очистить"));
-        }
-        if !app.async_questions.is_empty() {
-            hints.push(language.pick("F4 questions", "F4 вопросы"));
-        }
-    }
-    let empty_hint = (composer_hints
-        && app.messages.is_empty()
-        && app.waiting_messages.is_empty()
-        && app.composer.input.is_empty())
-    .then(|| language.pick("/ commands  @ files", "/ команды  @ файлы"));
-    if !suggestions.is_empty() {
-        frame.render_widget(Paragraph::new(suggestions), layout[0]);
-    } else if command_height > 0 {
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {animation_frame:1} "), icon_color),
-                Span::raw(state),
-                Span::styled(
-                    format!(
-                        "{versions}{elapsed}{questions}{}{}",
-                        if question_visible || app.composer.input_images.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                " · ▧ {}",
-                                app.composer
-                                    .input_images
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, img)| app
-                                        .composer
-                                        .image_markers
-                                        .get(index)
-                                        .and_then(|(_, name)| name.as_deref())
-                                        .map_or_else(
-                                            || format!("{}×{}", img.width, img.height),
-                                            |name| literal_text(name).replace('\n', " ")
-                                        ))
-                                    .collect::<Vec<_>>()
-                                    .join("  ▧ ")
-                            )
-                        },
-                        if context_warning {
-                            language
-                                .pick(" · Context nearing compaction", " · Скоро сжатие контекста")
-                        } else {
-                            ""
-                        },
-                    ),
-                    Style::default().fg(if app.selected_versions().is_some() {
-                        Color::Cyan
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {animation_frame:1} "), icon_color),
+            Span::raw(state),
+            Span::styled(
+                format!(
+                    "{versions}{elapsed}{questions}{}{}",
+                    if question_visible || app.composer.input_images.is_empty() {
+                        String::new()
                     } else {
-                        Color::Gray
-                    }),
+                        format!(
+                            " · ▧ {}",
+                            app.composer
+                                .input_images
+                                .iter()
+                                .enumerate()
+                                .map(|(index, img)| app
+                                    .composer
+                                    .image_markers
+                                    .get(index)
+                                    .and_then(|(_, name)| name.as_deref())
+                                    .map_or_else(
+                                        || format!("{}×{}", img.width, img.height),
+                                        |name| literal_text(name).replace('\n', " ")
+                                    ))
+                                .collect::<Vec<_>>()
+                                .join("  ▧ ")
+                        )
+                    },
+                    if context_warning {
+                        language.pick(" · Context nearing compaction", " · Скоро сжатие контекста")
+                    } else {
+                        ""
+                    },
                 ),
-            ]))
-            .style(Style::default().fg(Color::Gray)),
-            layout[0].rows().next_back().unwrap_or_default(),
-        );
-    }
-    if !has_picker && !question_visible {
-        super::composer::editor(frame, layout[1]);
-    }
-
-    let input_area = Rect::new(
-        layout[1].x.saturating_add(3),
-        layout[1].y.saturating_add(1),
-        layout[1].width.saturating_sub(3),
-        layout[1].height.saturating_sub(2),
+                Style::default().fg(if app.selected_versions().is_some() {
+                    Color::Cyan
+                } else {
+                    Color::Gray
+                }),
+            ),
+        ]))
+        .style(Style::default().fg(Color::Gray)),
+        area.rows().next_back().unwrap_or_default(),
     );
-    let cursor_x = cursor_x.min(u16::MAX as usize) as u16;
-    let cursor_y = cursor_y.min(u16::MAX as usize) as u16;
-    let scroll_y = cursor_y.saturating_sub(input_area.height.saturating_sub(1));
-    if question_visible {
-        let question = app.active_question().unwrap().clone();
-        let position = app.async_question_position();
-        app.question_picker.render(
-            &question,
-            language,
-            app.pending_question.is_some(),
-            position,
-            frame,
-            layout[1],
+}
+
+fn render_picker(app: &App, frame: &mut Frame, area: Rect) {
+    let language = app.language;
+    frame.render_widget(Block::new().style(theme::panel()), area);
+    if let Some(picker) = &app.model_picker {
+        frame.render_widget(
+            Paragraph::new(format!(
+                "{}: {}",
+                language.pick("Model search", "Поиск модели"),
+                picker.query
+            ))
+            .style(theme::panel().bold()),
+            Rect::new(
+                area.x.saturating_add(1),
+                area.y.saturating_add(1),
+                area.width.saturating_sub(1),
+                1,
+            ),
         );
-    } else if has_picker {
-        frame.render_widget(Block::new().style(theme::panel()), layout[1]);
-        if let Some(picker) = &app.model_picker {
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "{}: {}",
-                    language.pick("Model search", "Поиск модели"),
-                    picker.query
-                ))
+    }
+    if app.audit_picker.is_some() {
+        frame.render_widget(
+            Paragraph::new(language.pick("Command review mode", "Режим проверки команд"))
                 .style(theme::panel().bold()),
-                Rect::new(
-                    layout[1].x.saturating_add(1),
-                    layout[1].y.saturating_add(1),
-                    layout[1].width.saturating_sub(1),
-                    1,
-                ),
-            );
-        }
-        if app.audit_picker.is_some() {
-            frame.render_widget(
-                Paragraph::new(language.pick("Command review mode", "Режим проверки команд"))
-                    .style(theme::panel().bold()),
-                Rect::new(
-                    layout[1].x.saturating_add(1),
-                    layout[1].y.saturating_add(1),
-                    layout[1].width.saturating_sub(1),
-                    1,
-                ),
-            );
-        }
-        let selection_style = theme::selected();
-        let (items, selected, highlight_style) = if let Some(picker) = &app.model_picker {
-            (
-                picker
-                    .filtered(language)
-                    .into_iter()
-                    .map(|id| ListItem::new(literal_text(&picker.label(id, language))))
-                    .collect::<Vec<_>>(),
-                Some(picker.choice),
-                selection_style,
-            )
-        } else if let Some(picker) = &app.audit_picker {
-            let label_width = super::approvals::AUDIT_MODES
-                .iter()
-                .map(|mode| Span::raw(mode.label(language)).width())
-                .max()
-                .unwrap_or(0);
-            let items = super::approvals::AUDIT_MODES
-                .iter()
-                .enumerate()
-                .map(|(index, mode)| {
-                    let description = match mode {
-                        CommandAuditMode::Trusted => language.pick(
-                            "Run tool calls without review",
-                            "Выполнять действия без проверок",
-                        ),
-                        CommandAuditMode::Review => language.pick(
-                            "Safe task reads/edits; ask for secrets or risks",
-                            "Чтение и правки по задаче; секреты и риски — с запросом",
-                        ),
-                        CommandAuditMode::Ask => {
-                            language.pick("Approve every tool call", "Подтверждать каждое действие")
-                        }
-                        CommandAuditMode::ReadOnly => language.pick(
-                            "Safe reads only; switch modes to write",
-                            "Только безопасное чтение; для записи смените режим",
-                        ),
-                    };
-                    ListItem::new(Line::from(vec![
-                        Span::styled(
-                            format!("{:<label_width$}  ", mode.label(language)),
-                            if index == picker.choice {
-                                selection_style
-                            } else {
-                                theme::panel()
-                            },
-                        ),
-                        Span::styled(description, Style::default().fg(Color::Gray).dim()),
-                    ]))
-                })
-                .collect::<Vec<_>>();
-            (
-                items,
-                Some(picker.choice),
-                Style::default().bg(theme::surface()),
-            )
-        } else if let Some(choice) = app.language_choice {
-            (
-                ["English", "Русский"]
-                    .into_iter()
-                    .map(ListItem::new)
-                    .collect(),
-                Some(choice),
-                selection_style,
-            )
-        } else {
-            (
-                [
-                    language.pick("Allow once", "Разрешить один раз"),
-                    language.pick("Reject", "Отклонить"),
-                    language.pick(
-                        "Allow all for this session",
-                        "Разрешить всё для этого сеанса",
+            Rect::new(
+                area.x.saturating_add(1),
+                area.y.saturating_add(1),
+                area.width.saturating_sub(1),
+                1,
+            ),
+        );
+    }
+    let selection_style = theme::selected();
+    let (items, selected, highlight_style) = if let Some(picker) = &app.model_picker {
+        (
+            picker
+                .filtered(language)
+                .into_iter()
+                .map(|id| ListItem::new(literal_text(&picker.label(id, language))))
+                .collect::<Vec<_>>(),
+            Some(picker.choice),
+            selection_style,
+        )
+    } else if let Some(picker) = &app.audit_picker {
+        let label_width = super::approvals::AUDIT_MODES
+            .iter()
+            .map(|mode| Span::raw(mode.label(language)).width())
+            .max()
+            .unwrap_or(0);
+        let items = super::approvals::AUDIT_MODES
+            .iter()
+            .enumerate()
+            .map(|(index, mode)| {
+                let description = match mode {
+                    CommandAuditMode::Trusted => language.pick(
+                        "Run tool calls without review",
+                        "Выполнять действия без проверок",
                     ),
-                ]
+                    CommandAuditMode::Review => language.pick(
+                        "Safe task reads/edits; ask for secrets or risks",
+                        "Чтение и правки по задаче; секреты и риски — с запросом",
+                    ),
+                    CommandAuditMode::Ask => {
+                        language.pick("Approve every tool call", "Подтверждать каждое действие")
+                    }
+                    CommandAuditMode::ReadOnly => language.pick(
+                        "Safe reads only; switch modes to write",
+                        "Только безопасное чтение; для записи смените режим",
+                    ),
+                };
+                ListItem::new(Line::from(vec![
+                    Span::styled(
+                        format!("{:<label_width$}  ", mode.label(language)),
+                        if index == picker.choice {
+                            selection_style
+                        } else {
+                            theme::panel()
+                        },
+                    ),
+                    Span::styled(description, Style::default().fg(Color::Gray).dim()),
+                ]))
+            })
+            .collect::<Vec<_>>();
+        (
+            items,
+            Some(picker.choice),
+            Style::default().bg(theme::surface()),
+        )
+    } else if let Some(choice) = app.language_choice {
+        (
+            ["English", "Русский"]
                 .into_iter()
                 .map(ListItem::new)
                 .collect(),
-                app.approval_choice,
-                selection_style,
-            )
-        };
-        frame.render_stateful_widget(
-            picker(items).highlight_style(highlight_style),
-            Rect::new(
-                layout[1].x.saturating_add(1),
-                layout[1].y.saturating_add(
-                    if app.audit_picker.is_some() || app.model_picker.is_some() {
-                        3
-                    } else {
-                        1
-                    },
-                ),
-                layout[1].width.saturating_sub(1),
-                layout[1].height.saturating_sub(
-                    if app.audit_picker.is_some() || app.model_picker.is_some() {
-                        4
-                    } else {
-                        2
-                    },
-                ),
-            ),
-            &mut ListState::default().with_selected(selected),
-        );
+            Some(choice),
+            selection_style,
+        )
     } else {
-        frame.render_widget(
-            Paragraph::new(input)
-                .style(Style::default().fg(input_color))
-                .scroll((scroll_y, 0)),
-            input_area,
-        );
-    }
-
-    let footer = Rect::new(
-        layout[2].x.saturating_add(1),
-        layout[2].y,
-        layout[2].width.saturating_sub(1),
-        layout[2].height,
-    );
-    super::footer::render(app, frame, footer, esc_hint, &hints, empty_hint);
-
-    app.view.restore_footer(frame.buffer_mut());
-    app.view.finish_frame(
-        frame.buffer_mut(),
-        (!has_picker && !question_visible && app.navigation.selected.is_none()).then_some(
-            super::view::InputRows {
-                text: &app.composer.input,
-                rows: &input_rows,
-                area: input_area,
-                scroll: scroll_y as usize,
-            },
+        (
+            [
+                language.pick("Allow once", "Разрешить один раз"),
+                language.pick("Reject", "Отклонить"),
+                language.pick(
+                    "Allow all for this session",
+                    "Разрешить всё для этого сеанса",
+                ),
+            ]
+            .into_iter()
+            .map(ListItem::new)
+            .collect(),
+            app.approval_choice,
+            selection_style,
+        )
+    };
+    frame.render_stateful_widget(
+        picker(items).highlight_style(highlight_style),
+        Rect::new(
+            area.x.saturating_add(1),
+            area.y.saturating_add(
+                if app.audit_picker.is_some() || app.model_picker.is_some() {
+                    3
+                } else {
+                    1
+                },
+            ),
+            area.width.saturating_sub(1),
+            area.height.saturating_sub(
+                if app.audit_picker.is_some() || app.model_picker.is_some() {
+                    4
+                } else {
+                    2
+                },
+            ),
         ),
+        &mut ListState::default().with_selected(selected),
     );
-
-    if !has_picker
-        && !question_visible
-        && app.navigation.selected.is_none()
-        && input_area.width > 0
-        && input_area.height > 0
-    {
-        frame.set_cursor_position((
-            input_area.x + cursor_x.min(input_area.width - 1),
-            input_area.y + cursor_y.saturating_sub(scroll_y),
-        ));
-    }
 }
 
 pub(super) fn literal_text(text: &str) -> String {
