@@ -1,3 +1,7 @@
+mod input;
+use input::complete_copy;
+#[cfg(test)]
+use input::{SelectionCommand, selection_command};
 mod app;
 mod approvals;
 mod clipboard;
@@ -441,15 +445,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if images::key(key) { images::clipboard(&mut app).await; redraw = true; continue; }
-                        match selection_command(&mut app, key) {
-                            Some(SelectionCommand::Clear) => { app.navigation.escape = None; redraw = true; continue; }
-                            Some(SelectionCommand::Copy(text)) => {
-                                copies.request(app.view.selection_id(), text);
-                                continue;
-                            }
-                            None => {}
-                        }
+                        if app.selection_key(key,&mut copies).await {redraw=true;continue;}
                         if app.model_picker.is_some() {
                             if let Some(input) = app.update(key) { models::handle_command(&mut app, &runner, &session_id, &input).await; }
                             redraw = true;
@@ -507,7 +503,7 @@ async fn run_session_inner(
                             redraw = true;
                             continue;
                         }
-                        if key.code == KeyCode::Esc && app.sessions.is_none() && !app.has_composer_suggestions() && app.language_choice.is_none() && matches!(app.status, Status::Working) {
+                        if app.stop_key(key) {
                             if let Some(cancel) = cancel_request.take() {
                                 let _ = cancel.send(());
                                 app.status = Status::Stopping;
@@ -638,28 +634,8 @@ async fn run_session_inner(
                         }
                         redraw = true;
                     }
-                    Ok(Event::Paste(text)) => {
-                        app.view.clear_selection();
-                        if app.sessions.is_some() {
-                            app.append_session_query(&text);
-                        } else {
-                            images::paste(&mut app, &text).await;
-                        }
-                        redraw = true;
-                    }
-                    Ok(Event::Mouse(mouse)) => {
-                        if let Some(text) = app.mouse(mouse) {
-                            copies.request(app.view.selection_id(), text);
-                        }
-                        redraw = true;
-                    }
-                    Ok(Event::Resize(_, _)) | Ok(Event::FocusLost) => {
-                        app.view.clear_selection();
-                        app.view.clear_pointer();
-                        redraw = true;
-                    }
+                    Ok(event) => redraw |= app.handle_surface_event(event,&mut copies).await,
                     Err(error) => return Err(error.into()),
-                    _ => {}
                 }
             }
             Some(event) = progress_rx.recv() => {
@@ -811,81 +787,6 @@ async fn run_session_inner(
     }
     tui.exit()?;
     Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum SelectionCommand {
-    Clear,
-    Copy(String),
-}
-
-fn complete_copy(
-    app: &mut App,
-    selection_id: Option<u64>,
-    result: io::Result<clipboard::CopyOutcome>,
-    terminal_copy: impl FnOnce(&str) -> io::Result<()>,
-) {
-    let outcome = result.and_then(|outcome| match outcome {
-        clipboard::CopyOutcome::Confirmed => Ok(true),
-        clipboard::CopyOutcome::Terminal(sequence) => terminal_copy(&sequence).map(|()| false),
-    });
-    match outcome {
-        Ok(confirmed) => {
-            app.view.clear_copied_selection(selection_id);
-            app.set_copy_notice(if confirmed {
-                app.language
-                    .pick("Copied to clipboard", "Скопировано в буфер обмена")
-                    .into()
-            } else {
-                app.language
-                    .pick(
-                        "Copy requested from terminal",
-                        "Запрос копирования отправлен терминалу",
-                    )
-                    .into()
-            });
-        }
-        Err(error) => app.set_copy_notice(format!(
-            "{}: {error}",
-            app.language.pick("Copy failed", "Не удалось скопировать")
-        )),
-    }
-}
-
-fn selection_command(app: &mut App, key: KeyEvent) -> Option<SelectionCommand> {
-    if key.code == KeyCode::Esc
-        && key.kind == KeyEventKind::Press
-        && key.modifiers.is_empty()
-        && (app.scroll > 0 || app.stats_report.is_some())
-        && app.remote_grant.is_none()
-        && app.sessions.is_none()
-        && app.model_picker.is_none()
-        && app.audit_picker.is_none()
-        && app.language_choice.is_none()
-        && app.approval.is_none()
-        && app.navigation.selected.is_none()
-        && app.navigation.editing.is_none()
-        && !app.has_composer_suggestions()
-    {
-        if app.scroll == 0 && app.view.selection_id().is_none() {
-            app.stats_report = None;
-        }
-        app.view.clear_selection();
-        app.scroll = 0;
-        app.navigation.escape = None;
-        return Some(SelectionCommand::Clear);
-    }
-    if key.code == KeyCode::Esc && app.view.clear_selection() {
-        return Some(SelectionCommand::Clear);
-    }
-    if matches!(key.code, KeyCode::Char('c' | 'C' | 'с' | 'С'))
-        && key.modifiers.contains(KeyModifiers::CONTROL)
-        && let Some(text) = app.view.selected_text()
-    {
-        return Some(SelectionCommand::Copy(text));
-    }
-    app.view.clear_selection();
-    None
 }
 
 fn load_language(path: &Path, fallback: Language) -> anyhow::Result<Language> {
@@ -4013,42 +3914,4 @@ mod tests {
         assert!(!expanded[0].content.contains("changed_files"));
         assert_eq!(expanded[1].content, app.messages[1].content);
     }
-}
-
-impl App {
-    fn mouse(&mut self, mouse: crossterm::event::MouseEvent) -> Option<String> {
-        if let Some(sessions) = &self.sessions
-            && matches!(
-                mouse.kind,
-                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-            )
-        {
-            self.view.clear_selection();
-            self.session_index = if mouse.kind == MouseEventKind::ScrollUp {
-                self.session_index.saturating_sub(1)
-            } else {
-                (self.session_index + 1).min(sessions.len().saturating_sub(1))
-            };
-            return None;
-        }
-        self.view.mouse(mouse, &mut self.scroll)
-    }
-}
-#[test]
-fn session_wheel_stops_at_last_session_without_scrolling_history() {
-    let mut app = App::default();
-    app.sessions = Some(vec![
-        (SessionId::new("one"), Default::default()),
-        (SessionId::new("two"), Default::default()),
-    ]);
-    for _ in 0..3 {
-        app.mouse(crossterm::event::MouseEvent {
-            kind: MouseEventKind::ScrollDown,
-            column: 2,
-            row: 2,
-            modifiers: KeyModifiers::NONE,
-        });
-    }
-    assert_eq!(app.session_index, 1);
-    assert_eq!(app.scroll, 0);
 }

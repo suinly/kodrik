@@ -1628,12 +1628,7 @@ async fn event_loop(
                 Event::Key(key) if matches!(key.kind,KeyEventKind::Press|KeyEventKind::Repeat)=>{
                     if matches!(key.code, KeyCode::Enter | KeyCode::Esc) && key.kind != KeyEventKind::Press { continue; }
                     if app.tool_details_key(key) { continue; }
-                    if super::images::key(key) { super::images::clipboard(app).await; continue; }
-                    match selection_command(app,key) {
-                        Some(SelectionCommand::Clear)=>continue,
-                        Some(SelectionCommand::Copy(text))=>{copies.request(app.view.selection_id(), text);continue;},
-                        None=>(),
-                    }
+                    if app.selection_key(key,&mut copies).await {continue;}
                     let grant_was_visible = app.remote_grant.is_some();
                     let operation=async {
                         if reconnect_key {
@@ -1649,7 +1644,7 @@ async fn event_loop(
                         if app.remote_grant.is_none() && key.code==KeyCode::Enter && key.kind==KeyEventKind::Press && let Some((id,_))=app.sessions.as_ref().and_then(|rows|rows.get(app.session_index)) {
                             return remote.select(app,ChatCommand::Select{session_id:id.clone()}).await;
                         }
-                        if key.code==KeyCode::Esc && app.remote_grant.is_none() && app.sessions.is_none() && app.model_picker.is_none() && app.audit_picker.is_none() && app.language_choice.is_none() && app.approval.is_none() && app.navigation.selected.is_none() && app.navigation.editing.is_none() && !app.has_composer_suggestions() && matches!(app.status,Status::Working) {
+                        if app.stop_key(key) {
                             remote.chat.command(&remote.session,ChatCommand::Stop).await?;app.status=Status::Stopping;return Ok(());
                         }
                         let turn=app.selected_user_turn();
@@ -1685,13 +1680,7 @@ async fn event_loop(
                     if !grant_was_visible && app.remote_grant.is_some() { deferred.clear(); }
                     if let Err(error)=operation {if !matches!(app.status, Status::Working | Status::Recovering | Status::Stopping) { app.status=Status::Error; }let message=app.language.pick(&format!("Remote action not confirmed: {error}. Uncertain input: /retry checks its original ID."), &format!("Удалённое действие не подтверждено: {error}. Для неподтверждённого ввода /retry проверяет исходный ID запроса.")).to_owned();if app.navigation.editing.is_some() {app.set_copy_notice(app.language.pick("Remote action not confirmed", "Удалённое действие не подтверждено").into());}app.push_kodrik_message(message);}
                 }
-                Event::Paste(text) if app.sessions.is_some() && app.remote_grant.is_none()=>app.append_session_query(&text),
-                Event::Paste(text)=>{super::images::paste(app, &text).await;},
-                Event::Mouse(mouse)=>{
-                    if let Some(text)=app.mouse(mouse){copies.request(app.view.selection_id(), text);}
-                }
-                Event::Resize(..)|Event::FocusLost=>{app.view.clear_selection();app.view.clear_pointer();},
-                _=>(),
+                event=>{app.handle_surface_event(event,&mut copies).await;}
                 }
             }
         }
