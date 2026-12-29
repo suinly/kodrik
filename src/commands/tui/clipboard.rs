@@ -286,3 +286,42 @@ pub(super) async fn image_bytes() -> anyhow::Result<Vec<u8>> {
         .await
         .context("Clipboard read timed out")?
 }
+
+// Serialize native writers and suppress superseded terminal escape sequences.
+#[derive(Default)]
+pub(super) struct Copies {
+    active: tokio::task::JoinSet<(Option<u64>, io::Result<CopyOutcome>)>,
+    pending: Option<(Option<u64>, String)>,
+}
+impl Copies {
+    pub fn request(&mut self, id: Option<u64>, text: String) {
+        if self.active.is_empty() {
+            self.active.spawn(async move { (id, copy(text).await) });
+        } else {
+            self.pending = Some((id, text));
+        }
+    }
+    pub async fn finish(&mut self) -> Option<(Option<u64>, io::Result<CopyOutcome>)> {
+        while let Some(result) = self.active.join_next().await {
+            if let Some((id, text)) = self.pending.take() {
+                self.request(id, text);
+                continue;
+            }
+            return Some(result.unwrap_or_else(|e| (None, Err(io::Error::other(e)))));
+        }
+        None
+    }
+}
+#[tokio::test]
+async fn only_latest_queued_copy_reports_completion() {
+    let mut copies = Copies::default();
+    copies
+        .active
+        .spawn(async { (Some(1), Ok(CopyOutcome::Terminal("old".into()))) });
+    copies.request(Some(2), String::new());
+    copies.request(Some(3), String::new());
+    let (id, result) = copies.finish().await.unwrap();
+    assert_eq!(id, Some(3));
+    assert!(result.is_err());
+    assert!(copies.finish().await.is_none());
+}

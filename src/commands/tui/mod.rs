@@ -199,7 +199,7 @@ async fn run_session_inner(
     let (progress_tx, mut progress_rx) = mpsc::channel(32);
     let live_tool_images = LiveToolImages::default();
     let mut requests = JoinSet::new();
-    let mut copies = JoinSet::new();
+    let mut copies = clipboard::Copies::default();
     let (input_tx, input_rx) = mpsc::unbounded_channel::<IncomingMessage>();
     let mut idle_inputs = Some(input_rx);
     let mut cancel_request: Option<oneshot::Sender<()>> = None;
@@ -445,10 +445,7 @@ async fn run_session_inner(
                         match selection_command(&mut app, key) {
                             Some(SelectionCommand::Clear) => { app.navigation.escape = None; redraw = true; continue; }
                             Some(SelectionCommand::Copy(text)) => {
-                                copies.abort_all();
-                                while copies.try_join_next().is_some() {}
-                                let selection_id = app.view.selection_id();
-                                copies.spawn(async move { (selection_id, clipboard::copy(text).await) });
+                                copies.request(app.view.selection_id(), text);
                                 continue;
                             }
                             None => {}
@@ -651,18 +648,8 @@ async fn run_session_inner(
                         redraw = true;
                     }
                     Ok(Event::Mouse(mouse)) => {
-                        if let Some(sessions) = &app.sessions {
-                            match mouse.kind {
-                                MouseEventKind::ScrollUp => { app.view.clear_selection(); app.session_index = app.session_index.saturating_sub(1); },
-                                MouseEventKind::ScrollDown => { app.view.clear_selection(); app.session_index = (app.session_index + 1).min(sessions.len().saturating_sub(1)); },
-                                _ => {}
-                            }
-                        }
-                        if let Some(text) = app.view.mouse(mouse, &mut app.scroll) {
-                            copies.abort_all();
-                            while copies.try_join_next().is_some() {}
-                            let selection_id = app.view.selection_id();
-                            copies.spawn(async move { (selection_id, clipboard::copy(text).await) });
+                        if let Some(text) = app.mouse(mouse) {
+                            copies.request(app.view.selection_id(), text);
                         }
                         redraw = true;
                     }
@@ -679,12 +666,8 @@ async fn run_session_inner(
                 show_local_progress(&mut app, &runner, &session_id, &live_tool_images, event).await?;
                 redraw = true;
             }
-            Some(result) = copies.join_next(), if !copies.is_empty() => {
-                match result {
-                    Ok((selection_id, result)) => complete_copy(&mut app, selection_id, result, |sequence| tui.copy_to_terminal(sequence)),
-                    Err(error) if error.is_cancelled() => {},
-                    Err(error) => app.set_copy_notice(format!("{}: {error}", app.language.pick("Copy failed", "Не удалось скопировать"))),
-                }
+            Some((selection_id,result)) = copies.finish() => {
+                complete_copy(&mut app, selection_id, result, |sequence| tui.copy_to_terminal(sequence));
                 redraw = true;
             }
             Some(result) = requests.join_next(), if !requests.is_empty() => {
@@ -822,7 +805,7 @@ async fn run_session_inner(
     if recovering {
         let _ = recovery.await;
     }
-    copies.abort_all();
+    drop(copies);
     while !requests.is_empty() {
         tokio::select! {_=requests.join_next()=>{},_=progress_rx.recv()=>{}}
     }
@@ -4002,4 +3985,42 @@ mod tests {
         assert!(!expanded[0].content.contains("changed_files"));
         assert_eq!(expanded[1].content, app.messages[1].content);
     }
+}
+
+impl App {
+    fn mouse(&mut self, mouse: crossterm::event::MouseEvent) -> Option<String> {
+        if let Some(sessions) = &self.sessions
+            && matches!(
+                mouse.kind,
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            )
+        {
+            self.view.clear_selection();
+            self.session_index = if mouse.kind == MouseEventKind::ScrollUp {
+                self.session_index.saturating_sub(1)
+            } else {
+                (self.session_index + 1).min(sessions.len().saturating_sub(1))
+            };
+            return None;
+        }
+        self.view.mouse(mouse, &mut self.scroll)
+    }
+}
+#[test]
+fn session_wheel_stops_at_last_session_without_scrolling_history() {
+    let mut app = App::default();
+    app.sessions = Some(vec![
+        (SessionId::new("one"), Default::default()),
+        (SessionId::new("two"), Default::default()),
+    ]);
+    for _ in 0..3 {
+        app.mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 2,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert_eq!(app.session_index, 1);
+    assert_eq!(app.scroll, 0);
 }

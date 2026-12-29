@@ -1366,7 +1366,7 @@ async fn event_loop(
     let mut wakeup_requests = JoinSet::new();
     let mut next_wakeup = None;
     let mut server_jobs = None;
-    let mut copies = JoinSet::new();
+    let mut copies = clipboard::Copies::default();
     let mut deferred = std::collections::VecDeque::new();
     let shutdown = crate::commands::shutdown_signal();
     tokio::pin!(shutdown);
@@ -1384,8 +1384,7 @@ async fn event_loop(
                 event = next_terminal_event() => {
                     let event = event?;
                     if matches!(event, Event::Key(key) if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c'|'C'|'с'|'С'))) { break None; }
-                    if deferred.len() >= 64 || matches!(&event, Event::Paste(text) if text.len()>64*1024) { break Some(Err(anyhow::anyhow!(language.pick("Pending UI input limit reached", "Достигнут лимит ожидающего ввода")))); }
-                    deferred.push_back(event);
+                    if !defer(&mut deferred,event) { break Some(Err(anyhow::anyhow!(language.pick("Pending UI input limit reached", "Достигнут лимит ожидающего ввода")))); }
                 }
             }
         }
@@ -1549,8 +1548,8 @@ async fn event_loop(
                     project_with_previews(app, &remote.snapshot, remote.previews.as_ref())?;
                 }
             },
-            Some(copy)=copies.join_next(),if !copies.is_empty()=>{
-                if let Ok((id,result))=copy {complete_copy(app,id,result,|sequence|tui.copy_to_terminal(sequence));}
+            Some((id,result))=copies.finish()=>{
+                complete_copy(app,id,result,|sequence|tui.copy_to_terminal(sequence));
             },
             event=async {match deferred.pop_front(){Some(event)=>Ok(event),None=>next_terminal_event().await}}=>{
                 let event = event?;
@@ -1627,7 +1626,7 @@ async fn event_loop(
                     if super::images::key(key) { super::images::clipboard(app).await; continue; }
                     match selection_command(app,key) {
                         Some(SelectionCommand::Clear)=>continue,
-                        Some(SelectionCommand::Copy(text))=>{let id=app.view.selection_id();copies.spawn(async move{(id,clipboard::copy(text).await)});continue;},
+                        Some(SelectionCommand::Copy(text))=>{copies.request(app.view.selection_id(), text);continue;},
                         None=>(),
                     }
                     let grant_was_visible = app.remote_grant.is_some();
@@ -1670,10 +1669,9 @@ async fn event_loop(
                                         break None;
                                     }
                                     // Bound pending UI input while serializing a server action.
-                                    if deferred.len()>=64 || matches!(&event,Event::Paste(text) if text.len()>64*1024) {
+                                    if !defer(&mut deferred,event) {
                                         break Some(Err(anyhow::anyhow!(language.pick("Pending UI input limit reached; action may be unconfirmed", "Достигнут лимит ожидающего ввода; действие может быть не подтверждено"))));
                                     }
-                                    deferred.push_back(event);
                                 }
                             }
                         }
@@ -1685,7 +1683,7 @@ async fn event_loop(
                 Event::Paste(text) if app.sessions.is_some() && app.remote_grant.is_none()=>app.append_session_query(&text),
                 Event::Paste(text)=>{super::images::paste(app, &text).await;},
                 Event::Mouse(mouse)=>{
-                    if let Some(text)=app.view.mouse(mouse,&mut app.scroll){let id=app.view.selection_id();copies.spawn(async move{(id,clipboard::copy(text).await)});}
+                    if let Some(text)=app.mouse(mouse){copies.request(app.view.selection_id(), text);}
                 }
                 Event::Resize(..)|Event::FocusLost=>{app.view.clear_selection();app.view.clear_pointer();},
                 _=>(),
@@ -3253,4 +3251,63 @@ fn project_snapshot(
         app.push_kodrik_message(app.language.pick(reason, translated).into());
     }
     Ok(())
+}
+
+fn defer(queue: &mut std::collections::VecDeque<Event>, event: Event) -> bool {
+    // Hover and resize are hints, not user input. They must never cancel an RPC.
+    fn hint(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::Resize(..)
+                | Event::Mouse(crossterm::event::MouseEvent {
+                    kind: MouseEventKind::Moved,
+                    ..
+                })
+        )
+    }
+    if matches!(&event,Event::Paste(text) if text.len()>64*1024) {
+        return false;
+    }
+    if hint(&event) {
+        queue.retain(|old| {
+            !hint(old) || std::mem::discriminant(old) != std::mem::discriminant(&event)
+        });
+    }
+    if queue.len() >= 64 {
+        if hint(&event) {
+            return true;
+        }
+        let Some(i) = queue.iter().position(hint) else {
+            return false;
+        };
+        queue.remove(i);
+    }
+    queue.push_back(event);
+    true
+}
+
+#[test]
+fn pointer_flood_does_not_displace_pending_input() {
+    let mut queue = std::collections::VecDeque::new();
+    let moved = |column| {
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    for n in 0..500 {
+        assert!(defer(&mut queue, moved(n)));
+        assert!(defer(&mut queue, Event::Resize(n, 20)));
+    }
+    assert!(queue.contains(&moved(499)));
+    assert!(queue.contains(&Event::Resize(499, 20)));
+    for n in 0..64 {
+        assert!(defer(&mut queue, Event::Paste(n.to_string())));
+    }
+    assert!(defer(&mut queue, moved(1)));
+    assert!(!defer(&mut queue, Event::FocusLost));
+    assert_eq!(queue.pop_front(), Some(Event::Paste("0".into())));
+    assert!(!defer(&mut queue, Event::Paste("x".repeat(65537))));
 }
