@@ -327,6 +327,18 @@ impl ClassicRun<'_> {
             let mut context = agent
                 .context
                 .build_with(session, std::borrow::Cow::Borrowed(instructions));
+            if self.silent_rounds >= 3
+                && progress.is_some()
+                && !self.source_wakeup
+                && session.child_policy.is_none()
+                && agent.limits.is_none()
+                && !agent.isolated()
+            {
+                llm.append_developer_note(
+                    &mut context,
+                    "[Progress reminder] If substantial work remains, give the user one brief update in assistant text before the next tool calls: what you found and what you’re doing next. Skip for silent or structured-only tasks. If finished, just answer.".into(),
+                );
+            }
             if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
                 llm.append_developer_note(
                     &mut context,
@@ -606,12 +618,17 @@ impl ClassicRun<'_> {
             messages
         };
         let has_tool_calls = messages.iter().any(|m| matches!(m, Message::ToolCall(_)));
+        // Count batches, not parallel calls or model retries.
+        if has_tool_calls {
+            self.silent_rounds += 1;
+        }
         for message in &messages {
             if has_tool_calls
                 && let Message::Assistant(message) = message
                 && !message.content.trim().is_empty()
                 && let Some(tx) = progress
             {
+                self.silent_rounds = 0;
                 let _ = tx.try_send(AgentEvent::Message(message.clone()));
             }
         }

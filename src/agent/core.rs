@@ -552,6 +552,7 @@ impl Agent {
             audit_context,
             browser_client_id,
             requests,
+            silent_rounds: 0,
             turn_model,
             overflow_retry_used,
             overflow_compaction_from,
@@ -573,6 +574,7 @@ struct ClassicRun<'a> {
     audit_context: crate::audit::Context,
     browser_client_id: Option<String>,
     requests: usize,
+    silent_rounds: usize,
     turn_model: Option<ModelTier>,
     overflow_retry_used: bool,
     overflow_compaction_from: Option<usize>,
@@ -710,6 +712,62 @@ mod tests {
         let mut session = Session::new(SessionId::new("revoked"));
         let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
         agent.run(&mut session, input, None, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn progress_reminder_after_silent_rounds_resets_on_comment() {
+        struct Model;
+        #[async_trait::async_trait]
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
+            async fn generate(
+                &self,
+                context: &LlmContext<'_>,
+                _: &[&dyn Tool],
+                _: Option<&mpsc::Sender<AgentEvent>>,
+            ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                let round = context
+                    .messages
+                    .iter()
+                    .filter(|m| matches!(m, Message::ToolResult(_)))
+                    .count();
+                let reminded = context
+                    .turn_clocks
+                    .iter()
+                    .any(|(_, note)| note.starts_with("[Progress reminder]"));
+                assert_eq!(reminded, round == 3, "round {round}");
+                let text = |s: &str| Message::Assistant(AssistantMessage { content: s.into() });
+                if round >= 4 {
+                    return Ok((vec![text("done")], None));
+                }
+                let mut messages = vec![];
+                if round == 3 {
+                    messages.push(text("Checking the fix."));
+                }
+                messages.push(Message::ToolCall(ToolCall {
+                    call_id: round.to_string(),
+                    name: "update_plan".into(),
+                    arguments: serde_json::json!({"plan":[{"step":"Test","status":"in_progress"}]}),
+                }));
+                Ok((messages, None))
+            }
+        }
+        let agent = Agent::new(
+            Arc::new(Model),
+            ToolRegistry::default().register(Arc::new(UpdatePlanTool)),
+            ContextBuilder::bundled(),
+        );
+        let (tx, _rx) = mpsc::channel(64);
+        let mut session = Session::new(SessionId::new("cli:progress"));
+        let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
+        agent
+            .run(&mut session, input, Some(&tx), None)
+            .await
+            .unwrap();
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("[Progress reminder]")
+        );
     }
 
     #[tokio::test]
