@@ -1285,6 +1285,71 @@ pub(crate) async fn run(config: &RemoteConfig) -> anyhow::Result<()> {
     run_with(config, None, None).await
 }
 
+async fn connect_chat(
+    tui: &mut Tui,
+    language: Language,
+    chat: &ChatClient,
+    resume: Option<&str>,
+) -> anyhow::Result<Option<(SessionId, RemoteChatSnapshot)>> {
+    let mut session = resume.map(SessionId::new);
+    let mut failure = None;
+    let shutdown = crate::commands::shutdown_signal();
+    tokio::pin!(shutdown);
+    loop {
+        let mut button = tui.draw_connecting(language, failure)?;
+        let attempt = async {
+            if session.is_none() {
+                let result = chat
+                    .command(&SessionId::new("new"), ChatCommand::New)
+                    .await?;
+                let id = result["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .context("Missing session ID")?;
+                session = Some(SessionId::new(id));
+            }
+            chat.snapshot(session.as_ref().unwrap()).await
+        };
+        tokio::pin!(attempt);
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => return Ok(None),
+                result = &mut attempt, if failure.is_none() => match result {
+                    Ok(snapshot) => return Ok(Some((snapshot.session_id.clone(), snapshot))),
+                    Err(error) => {
+                        log::debug!("Remote chat startup failed: {error:#}");
+                        failure = Some(match error.downcast_ref::<reqwest::StatusCode>().copied() {
+                            Some(reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) => language.pick("Access denied. Check the device credentials.", "Нет доступа. Проверьте авторизацию устройства."),
+                            Some(reqwest::StatusCode::NOT_FOUND) if resume.is_some() => language.pick("Conversation not found.", "Диалог не найден."),
+                            _ => language.pick("Server unavailable. Check your connection.", "Сервер недоступен. Проверьте соединение."),
+                        });
+                        button = tui.draw_connecting(language, failure)?;
+                    }
+                },
+                event = next_terminal_event() => {
+                    let event = event?;
+                    if is_exit_key(&event) { return Ok(None); }
+                    let retry = match event {
+                        Event::Resize(..) => {
+                            button = tui.draw_connecting(language, failure)?;
+                            false
+                        }
+                        Event::Key(key) => key.kind == KeyEventKind::Press && key.modifiers.is_empty()
+                            && matches!(key.code, KeyCode::F(5) | KeyCode::Enter),
+                        Event::Mouse(mouse) => mouse.kind == MouseEventKind::Down(event::MouseButton::Left)
+                            && button.contains((mouse.column, mouse.row).into()),
+                        _ => false,
+                    };
+                    if retry && failure.is_some() {
+                        failure = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn run_with(
     config: &RemoteConfig,
     config_path: Option<&Path>,
@@ -1296,20 +1361,10 @@ pub(crate) async fn run_with(
     )?;
     let config = &config.pin_credential()?;
     let chat = ChatClient::new(config)?;
-    let session = if let Some(id) = resume {
-        SessionId::new(id)
-    } else {
-        SessionId::new(
-            chat.command(&SessionId::new("new"), ChatCommand::New)
-                .await?["id"]
-                .as_str()
-                .context(language.pick(
-                    "Server returned no session ID",
-                    "Сервер не вернул ID диалога",
-                ))?,
-        )
+    let mut tui = Tui::enter_remote()?;
+    let Some((session, snapshot)) = connect_chat(&mut tui, language, &chat, resume).await? else {
+        return tui.exit();
     };
-    let snapshot = chat.snapshot(&session).await?;
     let (tx, mut rx) = mpsc::channel(4);
     let mut remote = Remote {
         config: config.clone(),
@@ -1343,7 +1398,6 @@ pub(crate) async fn run_with(
         ..Default::default()
     };
     remote.projection.accept(&mut app, &remote.snapshot)?;
-    let mut tui = Tui::enter_remote()?;
     if tui.supports_images() {
         match ImageClient::new(config) {
             Ok(client) => {

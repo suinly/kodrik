@@ -180,6 +180,56 @@ impl Tui {
         Ok(())
     }
 
+    pub(super) fn draw_connecting(
+        &mut self,
+        language: Language,
+        failure: Option<&str>,
+    ) -> anyhow::Result<ratatui::layout::Rect> {
+        use super::theme;
+        use ratatui::{
+            layout::Rect,
+            widgets::{Paragraph, Wrap},
+        };
+        let mut button = Rect::default();
+        io::stderr().sync_update(|_| {
+            self.render_frame(|frame| {
+                let area = frame.area();
+                let message =
+                    Paragraph::new(failure.unwrap_or(
+                        language.pick("Connecting to server…", "Подключение к серверу…"),
+                    ))
+                    .centered()
+                    .wrap(Wrap { trim: true });
+                let height = (message.line_count(area.width) as u16).max(1);
+                let top = area.height.saturating_sub(height + 4) / 2;
+                frame.render_widget(
+                    message,
+                    Rect::new(0, top, area.width, height.min(area.height - top)),
+                );
+                if failure.is_some() && top + height < area.height {
+                    let label =
+                        language.pick(" F5 · Retry connection ", " F5 · Повторить подключение ");
+                    let width = (label.chars().count() as u16).min(area.width);
+                    let row = (top + height + 1).min(area.height - 1);
+                    button = Rect::new((area.width - width) / 2, row, width, 1);
+                    frame.render_widget(
+                        Paragraph::new(label).style(theme::command_selected()),
+                        button,
+                    );
+                    if row + 2 < area.height {
+                        frame.render_widget(
+                            Paragraph::new(language.pick("Ctrl+C · Exit", "Ctrl+C · Выйти"))
+                                .centered(),
+                            Rect::new(0, row + 2, area.width, 1),
+                        );
+                    }
+                }
+                theme::apply(frame);
+            })
+        })??;
+        Ok(button)
+    }
+
     pub fn draw_directory_prompt(
         &mut self,
         prompt: &DirectoryPrompt,

@@ -850,6 +850,12 @@ async fn terminal_remote_fixture() {
         State(state): State<Arc<Mutex<RemoteChatSnapshot>>>,
         Json(command): Json<ChatCommand>,
     ) -> axum::response::Response {
+        if matches!(command, ChatCommand::New)
+            && std::env::var("KODRIK_TUI_CASE").as_deref() == Ok("remote-start-offline")
+            && !Path::new("online").exists()
+        {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         if matches!(&command,ChatCommand::Send{text,..} if text=="slow") {
             std::fs::write("slow-request", b"1").unwrap();
             eprintln!("fixture-slow-request");
@@ -1046,6 +1052,11 @@ async fn terminal_remote_fixture() {
                     if query.contains_key("cursor") {
                         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
+                    if std::env::var("KODRIK_TUI_CASE").as_deref() == Ok("remote-start-snapshot")
+                        && !Path::new("online").exists()
+                    {
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                     let mut view = state.lock().unwrap().clone();
                     view.session_id = SessionId::new(id);
                     Json(view).into_response()
@@ -1142,6 +1153,44 @@ async fn terminal_remote_fixture() {
     std::fs::write(dir.join("remote-clean-exit"), b"1").unwrap();
     println!("remote-clean-exit");
     server.abort();
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_start_offline_retries_in_place_without_creating_a_second_session() {
+    for case in ["remote-start-offline", "remote-start-snapshot"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut terminal = startup_tests::PrivateTerminal::start_case(dir.path(), case);
+        terminal.wait_for(b"Server unavailable", 0);
+        terminal.wait_for(b"Retry connection", 0);
+        std::fs::write(dir.path().join("online"), b"1").unwrap();
+        if case == "remote-start-offline" {
+            terminal.send(b"\x1b[15~");
+        } else {
+            let screen = startup_tests::screen_text(&terminal.output);
+            let row = screen
+                .lines()
+                .position(|line| line.contains("Retry connection"))
+                .unwrap();
+            terminal.send(format!("\x1b[<0;40;{}M", row + 1).as_bytes());
+        }
+        terminal.wait_for(b"server answer", 0);
+        terminal.wait_for(b"fixture-attached-new-session", 0);
+        terminal.send(b"\x03");
+        terminal.wait_for(b"remote-clean-exit", 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_start_offline_can_exit_without_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut terminal =
+        startup_tests::PrivateTerminal::start_case(dir.path(), "remote-start-offline");
+    terminal.wait_for(b"Retry connection", 0);
+    terminal.send(b"\x03");
+    terminal.wait_for(b"remote-clean-exit", 0);
+    assert!(!dir.path().join("new-requested").exists());
 }
 
 #[cfg(unix)]

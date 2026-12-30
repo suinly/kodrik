@@ -702,11 +702,10 @@ async fn chat_response(request: reqwest::RequestBuilder) -> anyhow::Result<reqwe
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Remote chat request failed"))?;
-    ensure!(
-        response.status().is_success(),
-        "Remote chat request denied ({})",
-        response.status()
-    );
+    if !response.status().is_success() {
+        let status = response.status();
+        return Err(anyhow::anyhow!("Remote chat request denied ({status})").context(status));
+    }
     Ok(response)
 }
 
