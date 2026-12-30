@@ -3259,7 +3259,10 @@ impl ConfirmedHistory {
                                 "\n[Полное сообщение остаётся в истории на сервере]",
                             ));
                         }
-                        session.push(Message::Assistant(AssistantMessage { content: text }));
+                        session.push(Message::Assistant(AssistantMessage {
+                            phase: None,
+                            content: text,
+                        }));
                         if let Ok(mut work) =
                             serde_json::from_value::<crate::agent::session::FinishedWork>(
                                 part["finished_work"].clone(),
@@ -3314,6 +3317,7 @@ impl ConfirmedHistory {
                     }
                     Some("file") if !loaded.contains(&position) => {
                         session.push(Message::Assistant(AssistantMessage {
+                            phase: None,
                             content: attachment_notice(part, language),
                         }));
                     }

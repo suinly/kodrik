@@ -18,6 +18,7 @@ async fn web_stop_cancels_old_session_delivery_without_stopping_newer_telegram_w
     let channel = SessionId::new("telegram:bot:42");
     let mut old = Session::new(channel.clone());
     old.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Old answer awaiting delivery".into(),
     }));
     let mut cp = Checkpoint::new(&chat.sessions, &channel, &old);

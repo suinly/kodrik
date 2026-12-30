@@ -203,6 +203,7 @@ impl Completion {
                 }
             };
             output.push(ResponseItem::Message {
+                phase: None,
                 status: None,
                 content: vec![content],
             });

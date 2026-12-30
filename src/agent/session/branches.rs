@@ -367,6 +367,7 @@ mod tests {
         let mut original = Session::new(SessionId::new("root"));
         original.push(user("first"));
         original.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         original.push(user("second"));
@@ -523,6 +524,7 @@ mod tests {
         source.initialize_system_prompt("original system prompt");
         source.push(user("first"));
         source.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "original answer".into(),
         }));
         let file = FileAttachment::save(
@@ -544,6 +546,7 @@ mod tests {
             }],
         }));
         source.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "future answer".into(),
         }));
         store.save(&source).await.unwrap();

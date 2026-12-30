@@ -1003,6 +1003,7 @@ mod tests {
             files: vec![],
         }));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "Leaves at seven.".into(),
         }));
         checkpoint
@@ -1091,6 +1092,7 @@ mod tests {
                 files: vec![],
             }));
             current.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: reply.into(),
             }));
         }
@@ -1145,6 +1147,7 @@ mod tests {
         let notes = first.turn_clocks;
         assert!(notes.contains(&(5, note)));
         current.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "Seven.".into(),
         }));
         current.push(input("Thanks!"));
@@ -1236,6 +1239,7 @@ mod tests {
             .await
             .unwrap();
         history.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "An unrelated append".into(),
         }));
         store.save(&history).await.unwrap();

@@ -1386,6 +1386,7 @@ fn replay_history(
 ) -> usize {
     let mut shown = 0;
     let mut questions = HashMap::new();
+    let mut reports = std::collections::HashSet::new();
     let mut rows = Vec::with_capacity(session.messages().len());
     for (index, message) in session.messages().iter().enumerate() {
         rows.push(transcript_state.messages.len());
@@ -1420,6 +1421,13 @@ fn replay_history(
                     });
                 }
             }
+            Message::ToolCall(call) if call.name == "report_progress" => {
+                if let Some(text) = crate::agent::tools::report_progress::text(&call.arguments) {
+                    reports.insert(&call.call_id);
+                    transcript_state.push_kodrik_message(text.to_owned());
+                }
+            }
+            Message::ToolResult(result) if reports.remove(&result.call_id) => {}
             Message::ToolCall(call)
                 if call.name == "ask_user" && call.arguments["question"].is_string() =>
             {
@@ -1733,6 +1741,7 @@ fn message_navigation_survives_reloaded_history_and_session_identity_changes() {
 fn idle_history_refresh_shows_wakeup_without_losing_the_draft() {
     let mut session = Session::new(SessionId::new("history"));
     session.push(Message::Assistant(crate::agent::AssistantMessage {
+        phase: None,
         content: "Earlier answer".into(),
     }));
     let mut app = App::default();
@@ -1751,6 +1760,7 @@ fn idle_history_refresh_shows_wakeup_without_losing_the_draft() {
     }));
     assert!(!refresh_history(&mut app, &session));
     session.push(Message::Assistant(crate::agent::AssistantMessage {
+        phase: None,
         content: "Scheduled result".into(),
     }));
     assert!(refresh_history(&mut app, &session));
@@ -1913,6 +1923,7 @@ mod tests {
             ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
                 let message = if matches!(ctx.messages.last(), Some(Message::ToolResult(_))) {
                     Message::Assistant(crate::agent::AssistantMessage {
+                        phase: None,
                         content: "Done".into(),
                     })
                 } else {
@@ -2525,6 +2536,7 @@ mod tests {
         show_progress(
             &mut app,
             AgentEvent::Message(crate::agent::AssistantMessage {
+                phase: None,
                 content: "Проверяю файлы.".into(),
             }),
         );
@@ -2558,6 +2570,7 @@ mod tests {
         show_progress(
             &mut app,
             AgentEvent::Message(crate::agent::AssistantMessage {
+                phase: None,
                 content: "Old reply".into(),
             }),
         );

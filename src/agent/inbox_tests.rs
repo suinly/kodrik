@@ -151,6 +151,7 @@ impl super::llm::LlmProvider<super::llm::Kodrik> for InboxModel {
         Ok((
             vec![super::message::Message::Assistant(
                 super::AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 },
             )],
@@ -319,6 +320,7 @@ impl super::llm::LlmProvider<super::llm::Kodrik> for ControlledInboxModel {
         Ok((
             vec![super::message::Message::Assistant(
                 super::AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 },
             )],
@@ -722,6 +724,7 @@ async fn inbox_late_steering_keeps_original_session_after_new() {
     steer.mode = BusyMode::Steer;
     store.submit(steer).await.unwrap();
     session.push(Message::Assistant(super::AssistantMessage {
+        phase: None,
         content: "first answer".into(),
     }));
     cp.save(&session, RunPhase::Completed, None).await.unwrap();

@@ -53,6 +53,7 @@ async fn web_history_shows_saved_associative_recall_on_its_user_message() {
             session.record_recall_note(note.into());
         }
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "Reply".into(),
         }));
     }
@@ -639,6 +640,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
             .await;
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: format!("Обсуждение: {}", topic.chars().take(50).collect::<String>()),
                 })],
                 None,
@@ -668,6 +670,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
             }
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "Independent work finished".into(),
                 })],
                 None,
@@ -678,6 +681,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
         {
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "Answer received: South".into(),
                 })],
                 None,
@@ -689,6 +693,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
             });
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: if rich { "rich" } else { "plain" }.into(),
                 })],
                 None,
@@ -702,6 +707,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 return Ok((
                     vec![Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "Проверка тестов завершена".into(),
                     })],
                     None,
@@ -737,6 +743,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
                     })]
                 } else {
                     vec![Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "Дочерняя задача остановлена".into(),
                     })]
                 }
@@ -1092,6 +1099,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
         }
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "Привет!".into(),
             })],
             Some(42),
@@ -3588,6 +3596,7 @@ async fn chat_updates_stream_reports_sidebar_changes_and_resyncs_on_connect() {
     let mut webhook = Session::new(SessionId::new("webhook:updates"));
     webhook.webhook_instruction = Some("event".into());
     webhook.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Event answer".into(),
     }));
     f.sessions.save(&webhook).await.unwrap();
@@ -3649,6 +3658,7 @@ async fn activity_read_revision_is_persistent_and_stale_reads_cannot_hide_new_an
     let store = SqliteSessionStore::open(f.data.path().join("owner-sessions")).unwrap();
     let mut session = store.load(&SessionId::new(&id)).await.unwrap().unwrap();
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "first".into(),
     }));
     store.save(&session).await.unwrap();
@@ -3710,6 +3720,7 @@ async fn activity_read_revision_is_persistent_and_stale_reads_cannot_hide_new_an
     assert_eq!(row["unread"], false);
     assert!(row["unread_session_id"].is_null());
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "second".into(),
     }));
     store.save(&session).await.unwrap();
@@ -3759,6 +3770,7 @@ async fn activity_sidebar_reports_unread_for_the_latest_branch() {
     let store = SqliteSessionStore::open(f.data.path().join("owner-sessions")).unwrap();
     let mut branch = Session::new(SessionId::new("unread-branch"));
     branch.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "branch answer".into(),
     }));
     store.save(&branch).await.unwrap();
@@ -3872,6 +3884,7 @@ async fn activity_includes_unpaginated_webhooks_and_excludes_private_sessions() 
     ] {
         let mut hidden = Session::new(SessionId::new(id));
         hidden.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "hidden".into(),
         }));
         // Private events must not contribute to either category.
@@ -3893,6 +3906,7 @@ async fn activity_includes_unpaginated_webhooks_and_excludes_private_sessions() 
     );
     let mut child = Session::new(SessionId::new("companion:subagent:visible"));
     child.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "child answer".into(),
     }));
     store.save(&child).await.unwrap();
@@ -3933,6 +3947,7 @@ async fn activity_includes_unpaginated_webhooks_and_excludes_private_sessions() 
     let mut webhook = Session::new(SessionId::new("webhook:event"));
     webhook.webhook_instruction = Some("event".into());
     webhook.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "webhook answer".into(),
     }));
     store.save(&webhook).await.unwrap();
@@ -3965,6 +3980,7 @@ async fn sessions_filter_unread_conversations_before_pagination() {
             let mut session = Session::new(SessionId::new(&id));
             session.webhook_instruction = webhooks.then(|| "event".into());
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: content.into(),
             }));
             store.save(&session).await.unwrap();
@@ -4059,6 +4075,7 @@ async fn mark_all_read_is_scoped_to_the_requested_sidebar() {
         let mut session = Session::new(SessionId::new(id));
         session.webhook_instruction = event.then(|| "event".into());
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         store.save(&session).await.unwrap();
@@ -4110,6 +4127,7 @@ async fn activity_counts_unread_roots_in_both_categories_beyond_sidebar_pages() 
         // Multiple answers in one session still count as one unread conversation/event.
         for content in ["first answer", "second answer"] {
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: content.into(),
             }));
         }

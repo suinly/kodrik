@@ -59,7 +59,7 @@ impl AgentRunner {
                         "Telegram message is already mapped to a different wakeup session"
                     );
                 } else {
-                    current.push(Message::Assistant(AssistantMessage { content }));
+                    current.push(Message::Assistant(AssistantMessage { phase: None, content }));
                     save_in_transaction(&tx, &current)?;
                 }
                 tx.commit()?;
@@ -148,6 +148,7 @@ mod tests {
         ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "answer".into(),
                 })],
                 None,

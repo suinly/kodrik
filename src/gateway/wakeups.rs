@@ -256,6 +256,7 @@ mod tests {
                 })
             } else {
                 Message::Assistant(crate::agent::AssistantMessage {
+                    phase: None,
                     content: "{\"message\":null}".into(),
                 })
             };
@@ -352,6 +353,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(301)).await;
                 return Ok((
                     vec![Message::Assistant(crate::agent::AssistantMessage {
+                        phase: None,
                         content: r#"{"message":null}"#.into(),
                     })],
                     None,
@@ -379,6 +381,7 @@ mod tests {
                     arguments: json!({"action":"create", "instruction":"Follow up on build", "due_at":(Utc::now() + chrono::Duration::days(30)).to_rfc3339()}),
                 }),
                 _ => Message::Assistant(crate::agent::AssistantMessage {
+                    phase: None,
                     content: if self.result == "long" {
                         r#"{"message":null}"#
                     } else {
@@ -593,6 +596,7 @@ mod tests {
         let mut source = scheduler.runner.new_session(&conversation).await.unwrap();
         let id = create(&scheduler.store, source.id().as_str());
         source.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "Written after scheduling".into(),
         }));
         sessions.save(&source).await.unwrap();
@@ -750,6 +754,7 @@ mod tests {
                 })
             } else {
                 Message::Assistant(crate::agent::AssistantMessage {
+                    phase: None,
                     content: "{\"message\":null}".into(),
                 })
             };

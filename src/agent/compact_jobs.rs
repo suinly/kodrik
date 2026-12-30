@@ -746,6 +746,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "summary".into(),
                 })],
                 self.usage,
@@ -1041,7 +1042,7 @@ mod tests {
         impl LlmProvider<crate::agent::llm::Kodrik> for BadShape {
             async fn generate(&self, _: &LlmContext<'_>, _: &[&dyn Tool], _: Option<&mpsc::Sender<AgentEvent>>) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
                 let count = self.0.fetch_add(1, Ordering::SeqCst);
-                let message = Message::Assistant(AssistantMessage { content: "summary".into() });
+                let message = Message::Assistant(AssistantMessage { phase: None, content: "summary".into() });
                 Ok((if count == 0 { vec![message.clone(), message] } else { vec![message] }, Some(123)))
             }
         }
@@ -1545,6 +1546,7 @@ mod tests {
                 } else {
                     Ok((
                         vec![Message::Assistant(AssistantMessage {
+                            phase: None,
                             content: "done".into(),
                         })],
                         None,

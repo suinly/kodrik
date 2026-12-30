@@ -407,6 +407,7 @@ mod tests {
         for id in ["cli:seen", "cli:unseen"] {
             let mut session = Session::new(SessionId::new(id));
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "answer".into(),
             }));
             store.save(&session).await.unwrap();
@@ -476,7 +477,10 @@ mod tests {
         let store = SqliteSessionStore::open(dir.path().into()).unwrap();
         for id in ["cli:seen", "cli:unseen", "cli:missing"] {
             let mut session = Session::new(SessionId::new(id));
-            session.push(Message::Assistant(AssistantMessage { content: id.into() }));
+            session.push(Message::Assistant(AssistantMessage {
+                phase: None,
+                content: id.into(),
+            }));
             store.save(&session).await.unwrap();
             if id == "cli:seen" {
                 store
@@ -554,6 +558,7 @@ mod tests {
         let store = SqliteSessionStore::open(dir.path().into()).unwrap();
         let mut session = Session::new(SessionId::new("cli:old"));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "Old answer".into(),
         }));
         store.save(&session).await.unwrap();
@@ -568,6 +573,7 @@ mod tests {
         let store = SqliteSessionStore::open(dir.path().into()).unwrap();
         assert_eq!(store.chat_activity(vec![]).await.unwrap(), (false, false));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "New answer".into(),
         }));
         store.save(&session).await.unwrap();

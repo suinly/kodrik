@@ -16,6 +16,7 @@ pub(crate) mod messages;
 pub(crate) mod model_selection;
 mod publish_page;
 mod registry;
+pub(crate) mod report_progress;
 pub(crate) mod research_api;
 mod session_search;
 pub(crate) mod session_switch;

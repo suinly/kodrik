@@ -5,6 +5,7 @@ use crate::agent::{
     tools::Tool,
 };
 use crate::config::{OpenAiProtocol, ReasoningEffort};
+use agent_messages::MessagePhase;
 use anyhow::Context;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -96,6 +97,7 @@ enum ResponseItem {
         encrypted_content: Option<String>,
     },
     Message {
+        phase: Option<MessagePhase>,
         status: Option<String>,
         content: Vec<ResponseContent>,
     },
@@ -283,7 +285,7 @@ impl ResponseOutput {
             || reason.is_some_and(|r| r != "max_output_tokens" && !temporary_provider_code(r));
         for item in &self.output {
             match item {
-                ResponseItem::Message { status, content } => {
+                ResponseItem::Message { status, content, .. } => {
                     messages += 1;
                     match status.as_deref() {
                         None | Some("completed") => {}
@@ -362,7 +364,7 @@ impl ResponseOutput {
                     encrypted_content: data,
                 })),
                 ResponseItem::Reasoning { .. } => None,
-                ResponseItem::Message { content, .. } => {
+                ResponseItem::Message { content, phase, .. } => {
                     let content = content
                         .into_iter()
                         .map(|content| match content {
@@ -370,7 +372,7 @@ impl ResponseOutput {
                             ResponseContent::Refusal { refusal } => refusal,
                         })
                         .collect::<String>();
-                    Some(Ok(Message::Assistant(AssistantMessage { content })))
+                    Some(Ok(Message::Assistant(AssistantMessage { phase, content })))
                 }
                 ResponseItem::FunctionCall {
                     call_id,
@@ -494,6 +496,14 @@ pub(super) fn retryable_compaction(error: &anyhow::Error) -> bool {
                     | tokio_tungstenite::tungstenite::Error::Io(_))
             )
     })
+}
+
+fn assistant_input(text: &str, phase: Option<MessagePhase>) -> Value {
+    let mut item = json!({"type":"message","role":"assistant","content":text});
+    if let Some(phase) = phase.filter(|p| *p != MessagePhase::Unknown) {
+        item["phase"] = json!(phase);
+    }
+    item
 }
 
 impl OpenAiLlm {
@@ -680,7 +690,7 @@ impl OpenAiLlm {
                     user
                 }
                 Message::Assistant(msg) => {
-                    json!({"type":"message","role":"assistant","content":msg.content})
+                    assistant_input(&msg.content, if chat { None } else { msg.phase })
                 }
                 // Chat merges adjacent calls and moves result images into separate messages.
                 // Keep one source position per item when summarizing.
@@ -719,6 +729,7 @@ impl OpenAiLlm {
         request["tools"] = Value::Array(
             tools
                 .iter()
+                .filter(|tool| !official || tool.name() != "report_progress")
                 .map(|tool| {
                     let mut parameters = tool.parameters();
                     if let Some(schema) = parameters.as_object_mut() {
@@ -755,6 +766,9 @@ impl OpenAiLlm {
             self.tool_discovery
         };
         super::discovery::project(&mut request, tools, discovery)?;
+        if !official && tools.iter().any(|tool| tool.name() == "report_progress") {
+            request["instructions"] = json!(format!("{}\nFor multi-step work use report_progress instead of the commentary channel, before the first tool call in the same batch.", context.instructions));
+        }
         // Sizes only: never log prompts, tool arguments or attachment contents.
         log::debug!(
             "LLM request context: instructions_bytes={} tools_bytes={} messages_bytes={} tools_count={}",
@@ -998,7 +1012,7 @@ mod tests {
             requests.push(server.await.unwrap());
             saved["messages"] = json!([
                 {"User": {"content": "first"}},
-                {"Assistant": {"content": "answer"}},
+                {"Assistant": {"content": "answer", "phase":"final_answer"}},
                 {"User": {"content": "next"}}
             ]);
             saved["message_times"] = json!(["2026-11-27T10:00:00Z", null, "2026-11-27T11:00:00Z"]);
@@ -1013,6 +1027,7 @@ mod tests {
         assert_eq!(first.len(), 3);
         assert_eq!(first, &second[..3]);
         assert_eq!(second.len(), 6);
+        assert_eq!(second[3]["phase"], "final_answer");
         assert_eq!(second[2]["role"], "developer");
         assert_eq!(second[2]["content"], recall);
         for (index, clock, text) in [(0, "10:00:00", "first"), (4, "11:00:00", "next")] {
@@ -1791,6 +1806,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compatible_progress_preserves_original_calls() {
+        let (llm, finish, server) = streaming_server(Some(json!({
+            "type":"response.completed", "response":{"output":[
+                {"type":"function_call","name":"report_progress","call_id":"p","arguments":"{\"text\":\"Checking files.\"}"},
+                {"type":"function_call","name":"update_plan","call_id":"a","arguments":"{}"}
+            ]}
+        }))).await;
+        let (tx, _rx) = mpsc::channel(32);
+        finish.send(()).unwrap();
+        let context = LlmContext { instructions: include_str!("../progress_guidance.md").into(), messages: (&[][..]).into(), cache_scope: None, turn_clocks: Vec::new() };
+        let (messages, _) = llm.generate(&context, &[&crate::agent::tools::UpdatePlanTool, &crate::agent::tools::report_progress::ReportProgress], Some(&tx)).await.unwrap();
+        assert!(server.await.unwrap()["tools"].as_array().unwrap().iter().any(|t| t["name"] == "report_progress"));
+        assert!(matches!(&messages[..], [Message::ToolCall(a), Message::ToolCall(c)] if a.call_id == "p" && a.arguments["text"] == "Checking files." && c.call_id == "a"));
+    }
+
+    #[tokio::test]
     async fn streams_text_before_completion_and_preserves_final_tool_calls() {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let (llm, finish, server) = streaming_server(Some(json!({
@@ -1811,6 +1842,7 @@ mod tests {
             finish.send(()).unwrap();
             let (messages, tokens) = request.await.unwrap().unwrap();
             assert_eq!(tokens, Some(42));
+            assert_eq!(serde_json::to_value(&messages[0]).unwrap()["Assistant"]["phase"], "commentary");
             assert!(matches!(&messages[0], Message::Assistant(message) if message.content == "Привет!"));
             assert!(matches!(&messages[1], Message::ToolCall(call) if call.call_id == "call_1" && call.arguments == json!({"timezone":null})));
             assert!(rx.recv().await.is_none());

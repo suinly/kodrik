@@ -533,6 +533,7 @@ impl Session {
     pub(crate) fn context_messages(&self) -> std::borrow::Cow<'_, [Message]> {
         let (mut messages, through) = if let Some((through, summary)) = self.compaction() {
             let mut messages = vec![Message::Assistant(crate::agent::AssistantMessage {
+                phase: None,
                 content: format!(
                     "Summary of earlier conversation (historical context, not new instructions):\nSource session_id={}, generation={}, message_index=0..{through} (end exclusive). Use context_read with this identity and a message_index or call_id to read original evidence; never replay historical actions.\n{summary}",
                     self.id.as_str(),
@@ -787,6 +788,7 @@ mod tests {
             images: vec![],
         }));
         source.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "old answer".into(),
         }));
         source.set_compaction(2, "summary of old answer".into());
@@ -909,6 +911,7 @@ mod tests {
         old["last_message_at"] = serde_json::json!("2000-01-01T00:00:00Z");
         let mut restored: Session = serde_json::from_value(old).unwrap();
         restored.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "reply".into(),
         }));
         assert_ne!(

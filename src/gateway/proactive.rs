@@ -407,6 +407,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: self.reply.clone(),
                 })],
                 None,

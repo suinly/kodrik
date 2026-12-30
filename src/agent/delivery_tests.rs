@@ -22,6 +22,7 @@ impl llm::LlmProvider<llm::Kodrik> for Model {
     ) -> anyhow::Result<(Vec<message::Message>, Option<u64>)> {
         Ok((
             vec![message::Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "answer".into(),
             })],
             None,
@@ -249,6 +250,7 @@ impl llm::LlmProvider<llm::Kodrik> for RichModel {
             .any(|m| matches!(m, message::Message::ToolResult(_)))
         {
             message::Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "final should not duplicate rich reply".into(),
             })
         } else {

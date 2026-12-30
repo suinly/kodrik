@@ -38,6 +38,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for GatedModel {
         self.gates.acquire().await.unwrap().forget();
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: users.join(" | "),
             })],
             None,
@@ -732,6 +733,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for ParentModel {
             self.child_started.acquire().await.unwrap().forget();
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "parent done".into(),
                 })],
                 None,
@@ -825,6 +827,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for SandboxModel {
             assert!(!output.to_string().contains("HOST_SECRET"));
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "isolated".into(),
                 })],
                 None,
@@ -1267,6 +1270,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FailThenAnswer {
         }
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: users.join(" | "),
             })],
             None,

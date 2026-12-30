@@ -259,6 +259,7 @@ async fn messages_webhook_telegram_followup_uses_the_notification_history() {
                     assert!(context.messages.iter().any(|message| matches!(message, Message::User(message) if message.content == "Checkout failed")));
                     assert!(context.messages.iter().any(|message| matches!(message, Message::ToolCall(call) if call.name == "messages" && call.arguments["text"] == "Site is down")));
                     Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "Checkout failed; the notification refers to this event".into(),
                     })
                 }
@@ -268,6 +269,7 @@ async fn messages_webhook_telegram_followup_uses_the_notification_history() {
                     arguments: telegram(),
                 }),
                 Message::ToolResult(_) => Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "Notification sent".into(),
                 }),
                 _ => panic!("unexpected model input"),
@@ -434,6 +436,7 @@ async fn messages_web_waits_for_session_owner_without_an_active_run() {
     let f = Fixture::new().await;
     let mut target = Session::new(SessionId::new(uuid::Uuid::new_v4().to_string()));
     target.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Earlier message".into(),
     }));
     f.store.save(&target).await.unwrap();
@@ -464,6 +467,7 @@ async fn messages_web_waits_for_session_owner_without_an_active_run() {
         1
     );
     older_snapshot.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Reminder delivered".into(),
     }));
     f.store.save(&older_snapshot).await.unwrap();
@@ -490,6 +494,7 @@ async fn messages_web_waits_for_busy_history_and_appends_only_once() {
     let f = Fixture::new().await;
     let mut target = Session::new(SessionId::new(uuid::Uuid::new_v4().to_string()));
     target.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Earlier message".into(),
     }));
     f.store.save(&target).await.unwrap();
@@ -511,6 +516,7 @@ async fn messages_web_waits_for_busy_history_and_appends_only_once() {
         1
     );
     target.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Completed answer".into(),
     }));
     active
@@ -548,6 +554,7 @@ async fn messages_notification_preserves_original_final_reply() {
     .await
     .unwrap();
     f.source.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Sent your notification".into(),
     }));
     f.checkpoint

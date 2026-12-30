@@ -552,7 +552,7 @@ impl Agent {
             audit_context,
             browser_client_id,
             requests,
-            silent_rounds: 0,
+            consecutive_updates: 0,
             turn_model,
             overflow_retry_used,
             overflow_compaction_from,
@@ -574,7 +574,7 @@ struct ClassicRun<'a> {
     audit_context: crate::audit::Context,
     browser_client_id: Option<String>,
     requests: usize,
-    silent_rounds: usize,
+    consecutive_updates: u8,
     turn_model: Option<ModelTier>,
     overflow_retry_used: bool,
     overflow_compaction_from: Option<usize>,
@@ -698,6 +698,7 @@ mod tests {
                 ));
                 Ok((
                     vec![Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "done".into(),
                     })],
                     None,
@@ -715,7 +716,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn progress_reminder_after_silent_rounds_resets_on_comment() {
+    async fn standalone_phases_continue_without_tools() {
+        struct Model;
+        #[async_trait::async_trait]
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
+            async fn generate(
+                &self,
+                context: &LlmContext<'_>,
+                _: &[&dyn Tool],
+                _: Option<&mpsc::Sender<AgentEvent>>,
+            ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                let phase =
+                    ["commentary", "partial_answer", "final_answer"][context.messages.len() - 1];
+                let message = serde_json::from_value(
+                    serde_json::json!({"Assistant":{"phase":phase,"content":phase}}),
+                )?;
+                Ok((vec![message], None))
+            }
+        }
+        let agent = Agent::new(
+            Arc::new(Model),
+            ToolRegistry::default(),
+            ContextBuilder::new("test"),
+        );
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut session = Session::new(SessionId::new("cli:phases"));
+        let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
+        let answer = agent
+            .run(&mut session, input, Some(&tx), None)
+            .await
+            .unwrap();
+        assert_eq!(answer.content, "final_answer");
+        let mut comments = vec![];
+        while let Ok(event) = rx.try_recv() {
+            if let AgentEvent::Message(m) = event {
+                comments.push(m.content);
+            }
+        }
+        assert_eq!(comments, ["commentary", "partial_answer"]);
+    }
+
+    #[tokio::test]
+    async fn progress_call_remains_in_history_without_transient_notes() {
         struct Model;
         #[async_trait::async_trait]
         impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
@@ -734,14 +776,27 @@ mod tests {
                     .turn_clocks
                     .iter()
                     .any(|(_, note)| note.starts_with("[Progress reminder]"));
-                assert_eq!(reminded, round == 3, "round {round}");
-                let text = |s: &str| Message::Assistant(AssistantMessage { content: s.into() });
+                assert!(!reminded);
+                let text = |s: &str| {
+                    Message::Assistant(AssistantMessage {
+                        phase: None,
+                        content: s.into(),
+                    })
+                };
                 if round >= 4 {
+                    assert!(
+                        matches!(context.messages.as_ref(), [.., Message::ToolCall(c), Message::ToolResult(r)] if c.name == "report_progress" && c.call_id == r.call_id && r.content.output == "Progress recorded")
+                    );
                     return Ok((vec![text("done")], None));
                 }
                 let mut messages = vec![];
                 if round == 3 {
-                    messages.push(text("Checking the fix."));
+                    messages.push(Message::ToolCall(ToolCall {
+                        call_id: "progress".into(),
+                        name: "report_progress".into(),
+                        arguments: serde_json::json!({"text":"Checking the fix."}),
+                    }));
+                    return Ok((messages, None));
                 }
                 messages.push(Message::ToolCall(ToolCall {
                     call_id: round.to_string(),
@@ -756,13 +811,21 @@ mod tests {
             ToolRegistry::default().register(Arc::new(UpdatePlanTool)),
             ContextBuilder::bundled(),
         );
-        let (tx, _rx) = mpsc::channel(64);
+        let (tx, mut rx) = mpsc::channel(64);
         let mut session = Session::new(SessionId::new("cli:progress"));
         let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
         agent
             .run(&mut session, input, Some(&tx), None)
             .await
             .unwrap();
+        let mut comments = vec![];
+        while let Ok(event) = rx.try_recv() {
+            if let AgentEvent::Message(m) = event {
+                assert!(m.is_intermediate());
+                comments.push(m.content);
+            }
+        }
+        assert_eq!(comments, ["Checking the fix."]);
         assert!(
             !serde_json::to_string(&session)
                 .unwrap()
@@ -781,7 +844,12 @@ mod tests {
                 _: &[&dyn Tool],
                 _: Option<&mpsc::Sender<AgentEvent>>,
             ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
-                let text = |s: &str| Message::Assistant(AssistantMessage { content: s.into() });
+                let text = |s: &str| {
+                    Message::Assistant(AssistantMessage {
+                        phase: None,
+                        content: s.into(),
+                    })
+                };
                 if context.messages.len() == 1 {
                     let call = |id: &str, arguments| {
                         Message::ToolCall(ToolCall {
@@ -871,6 +939,7 @@ mod tests {
                 );
                 Ok((
                     vec![Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "ok".into(),
                     })],
                     None,
@@ -985,6 +1054,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: if first {
                         "answer completed"
                     } else {
@@ -1087,6 +1157,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "final".into(),
                 })],
                 Some(7),
@@ -1300,6 +1371,7 @@ mod tests {
                 self.summaries.fetch_add(1, SeqCst);
                 return Ok((
                     vec![Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "summary".into(),
                     })],
                     Some(42),
@@ -1314,6 +1386,7 @@ mod tests {
             );
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })],
                 Some(7),
@@ -1496,6 +1569,7 @@ mod tests {
                         })
                     }
                     _ => Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: self.0.into(),
                     }),
                 };
@@ -1613,6 +1687,7 @@ mod tests {
                 {
                     return Ok((
                         vec![Message::Assistant(AssistantMessage {
+                            phase: None,
                             content: self.name.clone(),
                         })],
                         None,
@@ -1841,6 +1916,7 @@ mod tests {
                     assert!(tools.is_empty() && progress.is_none());
                     return Ok((
                         vec![Message::Assistant(AssistantMessage {
+                            phase: None,
                             content: "Preserved user goal".into(),
                         })],
                         Some(2000),
@@ -1853,6 +1929,7 @@ mod tests {
                     .any(|m| matches!(m, Message::ToolResult(_)))
                 {
                     Message::Assistant(AssistantMessage {
+                        phase: None,
                         content: "done".into(),
                     })
                 } else {
@@ -1956,6 +2033,7 @@ mod tests {
                 .any(|message| matches!(message, Message::ToolResult(_)))
             {
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })
             } else {
@@ -2172,6 +2250,7 @@ mod tests {
                 })
             } else {
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })
             };
@@ -2318,6 +2397,7 @@ mod tests {
                 })
             } else {
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })
             };

@@ -524,6 +524,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: if title {
                         "План питания на неделю"
                     } else {
@@ -694,6 +695,7 @@ mod tests {
             files: vec![],
         }));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "PRIVATE OLD ANSWER".into(),
         }));
         store.save(&session).await.unwrap();

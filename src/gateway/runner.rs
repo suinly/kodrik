@@ -1461,7 +1461,19 @@ impl GatewayRunner {
                             description = message.content.split_whitespace().collect::<Vec<_>>().join(" ");
                             description = description.trim_end_matches(['.', '…']).trim_end().to_owned();
                             message_since_tool = !description.is_empty();
-                            completed_message = Some(message);
+                            if message.is_intermediate() {
+                                completed_message = None;
+                                if let Some(id) = preview_id.take()
+                                    && let Err(error) = interface.delete(conversation_id, &id).await
+                                {
+                                    warn!("Failed to remove intermediate preview: {error}");
+                                }
+                                preview.clear();
+                                preview_sent.clear();
+                                status_needed = true;
+                            } else {
+                                completed_message = Some(message);
+                            }
                             if !status_needed {
                                 continue;
                             }
@@ -1951,6 +1963,7 @@ mod tests {
                 .any(|message| matches!(message, Message::ToolResult(_)))
             {
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "final text".into(),
                 })
             } else {
@@ -2118,6 +2131,7 @@ mod tests {
             anyhow::ensure!(self.reply != "error", "decision unavailable");
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: reply.into(),
                 })],
                 None,
@@ -2613,6 +2627,7 @@ mod tests {
             Ok((
                 vec![crate::agent::message::Message::Assistant(
                     AssistantMessage {
+                        phase: None,
                         content: context.instructions.split('\n').next().unwrap().to_owned(),
                     },
                 )],
@@ -3245,6 +3260,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn intermediate_preview_is_not_a_completed_reply() {
+        for steer in [false, true] {
+            let (updates, mut received) = mpsc::unbounded_channel();
+            let interface = RecordingInterface { updates, sends: Arc::default(), incoming: None };
+            let (tx, rx) = mpsc::channel(8);
+            tx.send(AgentEvent::TextDelta("Checking".into())).await.unwrap();
+            tx.send(AgentEvent::Message(AssistantMessage {
+                phase: Some(agent_messages::MessagePhase::Commentary), content: "Checking files".into(),
+            })).await.unwrap();
+            if steer { tx.send(AgentEvent::InputConsumed).await.unwrap(); }
+            tx.send(AgentEvent::TextDelta("Answer".into())).await.unwrap();
+            drop(tx);
+            GatewayRunner::show_progress(&interface, "chat", rx).await;
+            let mut seen = Vec::new();
+            while let Ok(update) = received.try_recv() { seen.push(update); }
+            assert!(seen.iter().any(|s| s == "Answer"), "{seen:?}");
+            assert!(!seen.iter().any(|s| s == "Checking files"), "{seen:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn consumed_input_starts_fresh_preview_without_creating_status() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (updates, mut received) = mpsc::unbounded_channel();
@@ -3356,6 +3392,7 @@ mod tests {
         .unwrap();
         received.recv().await.unwrap();
         tx.send(AgentEvent::Message(AssistantMessage {
+            phase: None,
             content: "Проверяю проект".into(),
         }))
         .await
@@ -3434,6 +3471,7 @@ mod tests {
                     async move { GatewayRunner::show_progress(&interface, "chat", rx).await },
                 );
             tx.send(AgentEvent::Message(AssistantMessage {
+                phase: None,
                 content: "До инструмента".into(),
             }))
             .await
@@ -3463,6 +3501,7 @@ mod tests {
                 (" \n ", "` Working ` — "),
             ] {
                 tx.send(AgentEvent::Message(AssistantMessage {
+                    phase: None,
                     content: description.into(),
                 }))
                 .await
@@ -3693,6 +3732,7 @@ mod tests {
             Ok((
                 vec![crate::agent::message::Message::Assistant(
                     AssistantMessage {
+                        phase: None,
                         content: "final answer".into(),
                     },
                 )],
@@ -3960,6 +4000,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: inputs.join(" + "),
                 })],
                 None,
@@ -4396,6 +4437,7 @@ mod tests {
             Ok((
                 vec![crate::agent::message::Message::Assistant(
                     AssistantMessage {
+                        phase: None,
                         content: "Полный ответ".into(),
                     },
                 )],

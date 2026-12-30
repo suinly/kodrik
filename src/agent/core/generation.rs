@@ -208,6 +208,21 @@ impl ClassicRun<'_> {
         } else {
             registry.without(&["ask_user"])
         };
+        let interactive = progress.is_some()
+            && !self.source_wakeup
+            && session.child_policy.is_none()
+            && agent.limits.is_none()
+            && !agent.isolated();
+        let registry = if interactive
+            && registry.contains("update_plan")
+            && !registry.contains("report_progress")
+        {
+            registry.register(Arc::new(
+                crate::agent::tools::report_progress::ReportProgress,
+            ))
+        } else {
+            registry
+        };
         self.tool_history.update(session.messages());
         let select = |history: &crate::agent::tools::ToolHistory| -> anyhow::Result<_> {
             let mut selected = registry.for_history(history)?;
@@ -320,25 +335,26 @@ impl ClassicRun<'_> {
                 agent.llm.clone()
             };
             let instructions = self.instructions.get_or_insert_with(|| {
-                agent
-                    .context
-                    .run_instructions(session, self.source_wakeup, |name| registry.contains(name))
+                let mut text =
+                    agent
+                        .context
+                        .run_instructions(session, self.source_wakeup, |name| {
+                            registry.contains(name)
+                        });
+                // Older conversations retain a frozen base prompt.
+                let guidance = include_str!("../progress_guidance.md").trim();
+                if interactive
+                    && text.contains("## User-visible progress")
+                    && !text.contains(guidance)
+                {
+                    text.push_str("\n\n");
+                    text.push_str(guidance);
+                }
+                text
             });
             let mut context = agent
                 .context
                 .build_with(session, std::borrow::Cow::Borrowed(instructions));
-            if self.silent_rounds >= 3
-                && progress.is_some()
-                && !self.source_wakeup
-                && session.child_policy.is_none()
-                && agent.limits.is_none()
-                && !agent.isolated()
-            {
-                llm.append_developer_note(
-                    &mut context,
-                    "[Progress reminder] If substantial work remains, give the user one brief update in assistant text before the next tool calls: what you found and what you’re doing next. Skip for silent or structured-only tasks. If finished, just answer.".into(),
-                );
-            }
             if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
                 llm.append_developer_note(
                     &mut context,
@@ -600,7 +616,10 @@ impl ClassicRun<'_> {
             }
             for message in &messages {
                 // Final wakeup text is a delivery envelope, not a chat message.
-                if !self.source_wakeup || has_tool_calls {
+                if !self.source_wakeup
+                    || has_tool_calls
+                    || matches!(message, Message::Assistant(a) if a.is_intermediate())
+                {
                     session.push(message.clone());
                 }
             }
@@ -618,21 +637,33 @@ impl ClassicRun<'_> {
             messages
         };
         let has_tool_calls = messages.iter().any(|m| matches!(m, Message::ToolCall(_)));
-        // Count batches, not parallel calls or model retries.
-        if has_tool_calls {
-            self.silent_rounds += 1;
-        }
         for message in &messages {
-            if has_tool_calls
-                && let Message::Assistant(message) = message
+            if let Message::Assistant(message) = message
+                && (has_tool_calls || message.is_intermediate())
                 && !message.content.trim().is_empty()
                 && let Some(tx) = progress
             {
-                self.silent_rounds = 0;
                 let _ = tx.try_send(AgentEvent::Message(message.clone()));
             }
         }
 
+        if !has_tool_calls
+            && messages.iter().any(|m| matches!(m, Message::Assistant(_)))
+            && !messages
+                .iter()
+                .any(|m| matches!(m, Message::Assistant(a) if !a.is_intermediate()))
+        {
+            self.consecutive_updates += 1;
+            anyhow::ensure!(
+                self.consecutive_updates <= 8,
+                "Too many consecutive intermediate responses without tools or a final answer"
+            );
+            if let Some(cp) = checkpoint.as_deref_mut() {
+                cp.save(session, RunPhase::NeedModel, None).await?;
+            }
+            return Ok(Turn::Restart);
+        }
+        self.consecutive_updates = 0;
         let verdicts = if let Some(auditor) = &agent.command_auditor {
             let eligible: Vec<_> = messages.iter().filter(|message| {
                 matches!(message, Message::ToolCall(call) if registry.permits_call(&call.name))
@@ -656,7 +687,8 @@ impl ClassicRun<'_> {
         let mut calls = Vec::new();
         for message in messages {
             match message {
-                Message::Assistant(text) => answer = Some(text),
+                Message::Assistant(text) if !text.is_intermediate() => answer = Some(text),
+                Message::Assistant(_) => {}
                 Message::ToolCall(call) => calls.push(call),
                 Message::Reasoning { .. } => {}
                 Message::User(_) | Message::ToolResult(_) => {

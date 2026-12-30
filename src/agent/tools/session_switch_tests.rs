@@ -53,6 +53,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for HandoffModel {
             ]
         } else {
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "done".into(),
             })]
         };
@@ -136,6 +137,7 @@ async fn handoff_core_moves_after_whole_batch_and_future_input_uses_target_histo
     target.initialize_system_prompt("target-specific rules");
     target.push(Message::User(user("target question")));
     target.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "target answer".into(),
     }));
     store.save(&target).await.unwrap();

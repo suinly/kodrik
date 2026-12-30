@@ -164,6 +164,7 @@ mod tests {
                 images: vec![],
             }));
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "answer".into(),
             }));
         }
@@ -174,7 +175,10 @@ mod tests {
             (" ".into(), false),
             ("bad\0title".into(), false),
         ] {
-            let reply = Message::Assistant(AssistantMessage { content });
+            let reply = Message::Assistant(AssistantMessage {
+                phase: None,
+                content,
+            });
             let runner = AgentRunner::new(
                 Arc::new(Agent::new(
                     Arc::new(Reply(vec![reply])),

@@ -474,6 +474,7 @@ mod tests {
                     assert_eq!(result.content.output["status"], "sent");
                     assert_eq!(result.content.output["reply_in_current_chat"], false);
                     Message::Assistant(crate::agent::AssistantMessage {
+                        phase: None,
                         content: "Sent to your Telegram chat".into(),
                     })
                 } else {

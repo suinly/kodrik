@@ -239,6 +239,7 @@ mod tests {
             let message = if tools.is_empty() {
                 // Conversation-title generation has no tools.
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "Test title".into(),
                 })
             } else if let Some(Message::User(user)) = context.messages.last()
@@ -254,11 +255,13 @@ mod tests {
                     }
                 );
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "resumed".into(),
                 })
             } else if matches!(context.messages.last(), Some(Message::User(user)) if user.content == "older input")
             {
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "older reply".into(),
                 })
             } else if let Some(Message::ToolResult(result)) = context.messages.last() {
@@ -268,6 +271,7 @@ mod tests {
                     answered.notified().await;
                 }
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "independent work completed".into(),
                 })
             } else {

@@ -518,6 +518,7 @@ mod tests {
             for id in ["cli:read", "cli:unread"] {
                 let mut session = Session::new(SessionId::new(id));
                 session.push(Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "answer".into(),
                 }));
                 store.save(&session).await.unwrap();

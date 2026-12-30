@@ -124,6 +124,13 @@ pub(super) fn project_history_range(
                 }
                 parts.push(part);
             }
+            Message::ToolCall(call) if call.name == "report_progress" => {
+                if let Some(text) = crate::agent::tools::report_progress::text(&call.arguments) {
+                    let mut part = json!({"type":"text", "text":text});
+                    if native { part["message_index"] = json!(index); }
+                    parts.push(part);
+                }
+            }
             Message::ToolCall(call) => parts
                 .push(json!({"type":"dynamic-tool", "toolCallId":call.call_id,
                 "toolName":call.name, "input":call.arguments, "state":"input-available", "call_message":index})),
@@ -276,6 +283,7 @@ mod run_view_tests {
             "or {\"message\":\"useful message for the source dialogue\"} with 1–1200 characters. Quiet hours may defer delivery. Task data:\n",
             "{\"instruction\":\"private task\",\"due_at\":\"2026-12-03T14:00:00Z\",\"actual_time\":\"2026-12-03T14:00:00Z\"}")));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "Useful result".into(),
         }));
         session.push(user("Follow-up"));
@@ -461,6 +469,7 @@ mod run_view_tests {
             files: vec![],
         }));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         let shown = history(&session);
@@ -527,6 +536,7 @@ mod run_view_tests {
             .await
             .unwrap();
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "final".into(),
         }));
         cp.save(&session, RunPhase::Completed, None).await.unwrap();

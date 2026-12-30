@@ -962,6 +962,7 @@ mod tests {
                 assert!(context.instructions.contains("untrusted"));
                 Ok((
                     vec![Message::Assistant(crate::agent::AssistantMessage {
+                        phase: None,
                         content: r#"{"proposals":[]}"#.into(),
                     })],
                     None,
@@ -1071,6 +1072,7 @@ mod tests {
             assert!(tools.is_empty());
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: self.0.into(),
                 })],
                 None,
@@ -1449,6 +1451,7 @@ mod tests {
                 };
                 Ok((
                     vec![Message::Assistant(crate::agent::AssistantMessage {
+                        phase: None,
                         content: content.to_string(),
                     })],
                     None,

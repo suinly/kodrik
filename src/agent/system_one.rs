@@ -166,6 +166,7 @@ mod tests {
             self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: self.0.into(),
                 })],
                 None,
@@ -248,6 +249,7 @@ mod tests {
             tokio::time::sleep(self.delay).await;
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: self.content.into(),
                 })],
                 None,

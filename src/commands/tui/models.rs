@@ -289,6 +289,7 @@ mod draft_tests {
         ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: format!("reply from {}", self.0),
                 })],
                 None,

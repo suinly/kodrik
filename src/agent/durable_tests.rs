@@ -449,6 +449,7 @@ impl llm::LlmProvider<llm::Kodrik> for Model {
         } else {
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })],
                 None,
@@ -828,6 +829,7 @@ impl llm::LlmProvider<llm::Kodrik> for CompactionCheck {
         );
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "short summary".into(),
             })],
             None,

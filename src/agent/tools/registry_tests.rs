@@ -249,6 +249,7 @@ async fn mcp_discovery_recovery_loads_the_saved_selection_before_resuming_the_mo
             {
                 assert_eq!(result.content.output["name"], "mcp__rustrak__group0_tool00");
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "recovered".into(),
                 })
             } else {

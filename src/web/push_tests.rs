@@ -113,6 +113,7 @@ async fn push_outbox_queues_new_approvals_once_and_follows_audit_mode_changes() 
         if id == "webhook-risk" {
             // Enabling approval notifications must not enable ordinary webhook completion pushes.
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "done".into(),
             }));
             cp.save(&session, RunPhase::Completed, None).await.unwrap();
@@ -252,6 +253,7 @@ async fn push_outbox_commits_only_completed_personal_answers_and_survives_reopen
         let mut cp = Checkpoint::new(&store, session.id(), &session);
         cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         cp.save(&session, phase, None).await.unwrap();
@@ -357,6 +359,7 @@ async fn completion_push_follows_latest_durable_input_channel() {
             cp.save(&session, RunPhase::NeedModel, None).await.unwrap();
         }
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         cp.save(&session, RunPhase::Completed, None).await.unwrap();
@@ -383,6 +386,7 @@ async fn push_outbox_includes_explicit_web_messages_once_and_ignores_history_on_
         .unwrap();
     let mut session = Session::new(SessionId::new("target"));
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "old".into(),
     }));
     store.save(&session).await.unwrap();

@@ -40,6 +40,7 @@ impl AgentRunner {
     ) -> anyhow::Result<()> {
         session.push(crate::agent::message::Message::Assistant(
             AssistantMessage {
+                phase: None,
                 content: content.into(),
             },
         ));

@@ -76,6 +76,7 @@ async fn wakeups_view_is_owner_only_read_only_and_keeps_failed_history() {
     let id = created["wakeup"]["id"].as_str().unwrap();
     let mut session = Session::new(SessionId::new(format!("companion:wakeup:{id}")));
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Collected articles".into(),
     }));
     f.chat.sessions.save(&session).await.unwrap();
@@ -695,6 +696,7 @@ async fn messages_web_notification_is_visible_after_completed_run() {
     let f = Fixture::new().await;
     let mut session = Session::new(SessionId::new(uuid::Uuid::new_v4().to_string()));
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Original answer".into(),
     }));
     f.chat.sessions.save(&session).await.unwrap();

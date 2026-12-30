@@ -87,6 +87,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Model {
             event(&self.url, "summary").await;
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "summary".into(),
                 })],
                 Some(20),
@@ -100,6 +101,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         {
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: r#"{"message":"wakeup saved"}"#.into(),
                 })],
                 Some(10),
@@ -150,6 +152,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Model {
             .any(|m| matches!(m, Message::ToolResult(_)))
         {
             Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "done".into(),
             })
         } else {

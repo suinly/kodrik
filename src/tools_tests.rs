@@ -128,6 +128,8 @@ async fn owner_tools_only_advertise_session_switching_in_private_telegram() {
     }
     app.agent_runner.run_once("hello").await.unwrap();
     let mut cli_expected = expected.clone();
+    cli_expected.push("report_progress".to_owned());
+    cli_expected.sort();
     use std::io::IsTerminal;
     if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
         cli_expected.push("ask_user".to_owned());

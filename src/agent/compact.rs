@@ -235,6 +235,7 @@ impl Compactor {
             let mut input = Vec::new();
             if merging {
                 input.push(Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: format!("Source summaries to consolidate, keeping chronology and evidence references:\n{rendered}"),
                 }));
             } else {
@@ -290,6 +291,9 @@ impl Compactor {
             let [Message::Assistant(answer)] = response.as_slice() else {
                 return Err(InvalidSummary("Context compaction must return one text summary; history was preserved").into());
             };
+            if answer.is_intermediate() {
+                return Err(InvalidSummary("Context compaction returned intermediate text; history was preserved").into());
+            }
             if answer.content.trim().is_empty() {
                 return Err(InvalidSummary("Context compaction returned an empty summary; history was preserved").into());
             }
@@ -436,6 +440,7 @@ mod tests {
         instructions: Mutex<Vec<String>>,
         fail_at: Option<usize>,
         overflow_until: usize,
+        phase: Option<agent_messages::MessagePhase>,
         answer: Option<String>,
         delay: Duration,
     }
@@ -468,6 +473,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: self.phase,
                     content: self.answer.clone().unwrap_or_else(|| {
                         format!("Task, decisions and pending work, summary {}", seen.len())
                     }),
@@ -482,6 +488,7 @@ mod tests {
         for _ in 0..4 {
             session.push(user("old request ".repeat(500)));
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "old answer ".repeat(500),
             }));
         }
@@ -666,6 +673,7 @@ mod tests {
             self.release.notified().await;
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "saved summary".into(),
                 })],
                 Some(123),
@@ -1162,6 +1170,8 @@ mod tests {
     #[tokio::test]
     async fn compact_failure_or_invalid_summary_never_changes_session() {
         for llm in [
+            SummaryLlm { phase: Some(agent_messages::MessagePhase::Commentary), ..Default::default() },
+            SummaryLlm { phase: Some(agent_messages::MessagePhase::PartialAnswer), ..Default::default() },
             SummaryLlm {
                 fail_at: Some(2),
                 ..Default::default()

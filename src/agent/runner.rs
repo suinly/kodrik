@@ -223,6 +223,7 @@ impl AgentRunner {
                     }
                 };
                 match event {
+                    AgentEvent::Message(message) => eprintln!("{}", message.content),
                     AgentEvent::PlanUpdated(plan) => eprintln!("{}", plan.render()),
                     AgentEvent::Compaction(message) => {
                         if message != "Context compacted; continuing…" {
@@ -653,6 +654,7 @@ mod tests {
         ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: self.0.clone(),
                 })],
                 None,
@@ -1226,6 +1228,7 @@ mod tests {
 
     fn answer(content: &str) -> Vec<Message> {
         vec![Message::Assistant(AssistantMessage {
+            phase: None,
             content: content.into(),
         })]
     }
@@ -1501,6 +1504,7 @@ mod tests {
                 };
                 assert_eq!(result.content.images[0].data_url, self.image.data_url);
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "red image".into(),
                 })
             };

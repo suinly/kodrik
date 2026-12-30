@@ -83,6 +83,7 @@ fn remote_history_skips_the_wakeup_group_and_counts_only_visible_turns() {
     session.push(user("First".into()));
     for content in ["Earlier result", "Wakeup result"] {
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: content.into(),
         }));
         if content == "Earlier result" {

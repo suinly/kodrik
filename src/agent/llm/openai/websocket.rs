@@ -51,7 +51,7 @@ fn continuation(body: &Value, response: &ResponseOutput) -> Option<(String, usiz
                 let arguments: Value = serde_json::from_str(arguments).ok()?;
                 json!({"type":"function_call","call_id":call_id,"name":name,"arguments":arguments.to_string()})
             }
-            ResponseItem::Message { content, .. } => {
+            ResponseItem::Message { content, phase, .. } => {
                 let mut text = String::new();
                 for part in content {
                     let ResponseContent::OutputText { text: delta } = part else {
@@ -59,7 +59,7 @@ fn continuation(body: &Value, response: &ResponseOutput) -> Option<(String, usiz
                     };
                     text.push_str(delta);
                 }
-                json!({"type":"message","role":"assistant","content":text})
+                assistant_input(&text, *phase)
             }
             _ => return None,
         };

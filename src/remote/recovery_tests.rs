@@ -29,6 +29,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "server answer".into(),
             })],
             None,
@@ -54,6 +55,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for LocalModel {
         {
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "server answer".into(),
                 })],
                 None,
@@ -1007,6 +1009,7 @@ async fn late_evidence_reaches_next_context_without_rewriting_history() {
             assert!(!evidence.1.contains("late private result"));
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "reconciled".into(),
                 })],
                 None,

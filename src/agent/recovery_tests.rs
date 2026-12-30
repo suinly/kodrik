@@ -53,6 +53,7 @@ impl llm::LlmProvider<llm::Kodrik> for Model {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "recovered".into(),
             })],
             None,
@@ -337,6 +338,7 @@ impl llm::LlmProvider<llm::Kodrik> for CrashModel {
             }
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })],
                 None,

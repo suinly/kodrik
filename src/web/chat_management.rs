@@ -877,6 +877,7 @@ mod shared_store_tests {
             images: vec![],
         }));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "saved answer".into(),
         }));
         chat.sessions.save(&session).await.unwrap();

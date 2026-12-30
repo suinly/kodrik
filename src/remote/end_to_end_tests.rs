@@ -55,6 +55,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Model {
         let answer = |content: &str| {
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: content.into(),
                 })],
                 None,

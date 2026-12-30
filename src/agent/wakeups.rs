@@ -552,6 +552,7 @@ mod durable_tests {
             Ok((
                 vec![crate::agent::message::Message::Assistant(
                     AssistantMessage {
+                        phase: None,
                         content: r#"{"message":"ready"}"#.into(),
                     },
                 )],

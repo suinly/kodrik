@@ -687,6 +687,7 @@ impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for ProxyModel {
         {
             return Ok((
                 vec![Message::Assistant(crate::agent::AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })],
                 None,

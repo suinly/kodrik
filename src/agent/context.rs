@@ -461,6 +461,7 @@ mod tests {
         session.record_remote_reconciliation(vec![completed]);
         assert_eq!(session.remote_context_messages(), updated);
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "done".into(),
         }));
         session.set_compaction(2, "Earlier conversation".into());

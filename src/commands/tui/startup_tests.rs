@@ -23,6 +23,7 @@ impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for EchoModel {
             .unwrap();
         Ok((
             vec![Message::Assistant(crate::agent::AssistantMessage {
+                phase: None,
                 content: if context
                     .instructions
                     .starts_with("Generate a conversation title")
@@ -137,6 +138,7 @@ async fn terminal_recovery_fixture() {
     session.initialize_system_prompt("test");
     for index in 0..30 {
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: format!("history {index:02}"),
         }));
     }
@@ -149,6 +151,7 @@ async fn terminal_recovery_fixture() {
     }));
     if case == "edit-message" {
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "original answer".into(),
         }));
     }
@@ -747,6 +750,7 @@ async fn switching_message_versions_preserves_the_draft_and_groups_the_conversat
         images: vec![],
     }));
     source.push(Message::Assistant(crate::agent::AssistantMessage {
+        phase: None,
         content: "original answer".into(),
     }));
     store.save(&source).await.unwrap();

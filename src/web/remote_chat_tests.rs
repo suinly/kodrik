@@ -35,6 +35,7 @@ impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Echo {
         {
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "Saved remote conversation".into(),
                 })],
                 None,
@@ -51,6 +52,7 @@ impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Echo {
             .unwrap_or_default();
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: format!("echo {text}"),
             })],
             None,
@@ -72,6 +74,7 @@ impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for SelectedEcho 
     ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: self.0.clone(),
             })],
             None,
@@ -120,6 +123,7 @@ async fn selecting_untitled_remote_chat_publishes_saved_title() {
     let (_dir, chat, _, id) = fixture().await;
     let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "A previous reply".into(),
     }));
     chat.sessions.save(&session).await.unwrap();
@@ -257,6 +261,7 @@ async fn native_sessions_pages_validate_bounds_and_default_to_thirty() {
         let mut session = Session::new(SessionId::new(format!("page-{index:02}")));
         if index == 32 {
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "Привет из истории".into(),
             }));
         }
@@ -1329,6 +1334,7 @@ async fn native_full_result_is_chunked_without_system_snapshots() {
     let (dir, chat, state, id) = fixture().await;
     let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "я".repeat(80000),
     }));
     chat.sessions.save(&session).await.unwrap();
@@ -1503,6 +1509,7 @@ async fn native_history_bounds_preserve_tool_groups_and_durable_content() {
     let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
     for i in 0..220 {
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: format!("message {i}"),
         }));
         session.push(Message::User(UserMessage {
@@ -1958,6 +1965,7 @@ async fn incremental_events_keep_complete_history_and_transmit_only_changes() {
     let mut session = chat.sessions.load(&id).await.unwrap().unwrap();
     for i in 0..30 {
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: format!("step {i}: {}", "large progress 🌍".repeat(2000)),
         }));
     }
@@ -2023,6 +2031,7 @@ async fn incremental_events_keep_complete_history_and_transmit_only_changes() {
     assert_eq!(rows[1]["parts"].as_array().unwrap().len(), 30);
     assert!(!receiver.text().contains("truncated"));
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Newest answer".into(),
     }));
     chat.sessions.save(&session).await.unwrap();
@@ -2401,6 +2410,7 @@ async fn native_history_keeps_finished_marks_for_two_runs() {
             images: vec![],
         }));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: text.into(),
         }));
         checkpoint

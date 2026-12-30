@@ -295,6 +295,7 @@ mod tests {
         let store = SqliteSessionStore::open(root.path().into()).unwrap();
         let mut in_flight = store.load(&SessionId::new("chat")).await.unwrap().unwrap();
         in_flight.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "not committed".into(),
         }));
         in_flight.push(Message::ToolCall(ToolCall {

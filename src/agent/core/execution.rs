@@ -77,7 +77,9 @@ impl ClassicRun<'_> {
             serde_json::json!({"arguments_bytes": serde_json::to_vec(&call.arguments)?.len()}),
         )
         .await?;
-        if let Some(tx) = progress {
+        if name != "report_progress"
+            && let Some(tx) = progress
+        {
             let _ = tx.try_send(AgentEvent::ToolStarted {
                 call_id: call.call_id.clone(),
                 name: call.name.clone(),
@@ -342,6 +344,17 @@ impl ClassicRun<'_> {
         )
         .await?;
 
+        if !failed && name == "report_progress" {
+            if let Some(tx) = progress
+                && let Some(text) = crate::agent::tools::report_progress::text(&call.arguments)
+            {
+                let _ = tx.try_send(AgentEvent::Message(AssistantMessage {
+                    phase: Some(agent_messages::MessagePhase::Commentary),
+                    content: text.to_owned(),
+                }));
+            }
+            return Ok(());
+        }
         if !failed
             && call.name == "update_plan"
             && let Some(tx) = progress

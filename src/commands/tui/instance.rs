@@ -42,6 +42,7 @@ mod tests {
         ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
             Ok((
                 vec![Message::Assistant(crate::agent::AssistantMessage {
+                    phase: None,
                     content: "reply".into(),
                 })],
                 None,

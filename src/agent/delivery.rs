@@ -268,6 +268,7 @@ impl SqliteSessionStore {
             };
             session.push(super::message::Message::Assistant(
                 super::AssistantMessage {
+                    phase: None,
                     content: body.clone(),
                 },
             ));
@@ -603,6 +604,7 @@ mod session_cancellation_tests {
         for text in ["old reply", "new reply"] {
             let mut session = Session::new(SessionId::new(uuid::Uuid::new_v4().to_string()));
             session.push(Message::Assistant(AssistantMessage {
+                phase: None,
                 content: text.into(),
             }));
             store.save(&session).await.unwrap();

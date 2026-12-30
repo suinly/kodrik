@@ -160,6 +160,7 @@ mod tests {
             images: vec![],
         }));
         session.push(Message::Assistant(AssistantMessage {
+            phase: None,
             content: "Привет из истории".into(),
         }));
         let timestamp = serde_json::to_value(&session).unwrap()["last_message_at"]

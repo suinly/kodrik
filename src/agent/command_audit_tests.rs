@@ -56,6 +56,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for ModelBatch {
         {
             return Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })],
                 None,
@@ -102,6 +103,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for Auditor {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: if self.malformed {
                     "bad response".into()
                 } else {
@@ -496,6 +498,7 @@ async fn fast_description_is_persisted_without_granting_permission() {
             assert!(tools.is_empty());
             Ok((
                 vec![Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: self.0.clone(),
                 })],
                 None,
@@ -621,6 +624,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for SingleToolCall {
                 .any(|m| matches!(m, Message::ToolResult(_)))
             {
                 Message::Assistant(AssistantMessage {
+                    phase: None,
                     content: "done".into(),
                 })
             } else {
@@ -675,6 +679,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for SafeToolReviewer {
         assert_eq!(input["state"]["tools"][0]["parameters"]["type"], "object");
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: r#"{"choices":[{"id":"create","choice":"safe"}]}"#.into(),
             })],
             None,
@@ -2363,6 +2368,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for ReadOnlyAgentModel {
             .any(|m| matches!(m, Message::ToolResult(_)))
         {
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: "done".into(),
             })]
         } else {
@@ -2409,6 +2415,7 @@ impl LlmProvider<crate::agent::llm::Kodrik> for ReadOnlyAuditor {
         );
         Ok((
             vec![Message::Assistant(AssistantMessage {
+                phase: None,
                 content: if self.0 {
                     "malformed".into()
                 } else {

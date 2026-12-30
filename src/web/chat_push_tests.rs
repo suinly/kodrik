@@ -256,6 +256,7 @@ async fn seed(chat: &Chat, token: &str, endpoint: &str, event: &str, now: i64) {
         .unwrap();
     let mut session = Session::new(SessionId::new("personal"));
     session.push(Message::Assistant(AssistantMessage {
+        phase: None,
         content: "Secret answer".into(),
     }));
     chat.sessions.save(&session).await.unwrap();

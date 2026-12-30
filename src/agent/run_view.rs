@@ -823,6 +823,7 @@ mod tests {
         assert_eq!(running.run.as_ref().unwrap().run.id, cp.record.id);
         assert_eq!(running.run.unwrap().live.current.unwrap().text, "progress");
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         cp.save(&session, RunPhase::Completed, None).await.unwrap();
@@ -966,6 +967,7 @@ mod tests {
             }
             Ok((
                 vec![Message::Assistant(crate::agent::AssistantMessage {
+                    phase: None,
                     content: "final".into(),
                 })],
                 None,
@@ -1109,6 +1111,7 @@ mod tests {
             "queued"
         );
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "answer".into(),
         }));
         cp.save(&session, RunPhase::Completed, None).await.unwrap();
@@ -1187,6 +1190,7 @@ mod tests {
         use crate::agent::session::SessionStore;
         let (_dir, store, mut session, mut cp) = seeded().await;
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "first answer".into(),
         }));
         cp.save(&session, RunPhase::Completed, None).await.unwrap();
@@ -1220,6 +1224,7 @@ mod tests {
             PartialStatus::Committed
         );
         session.push(Message::Assistant(crate::agent::AssistantMessage {
+            phase: None,
             content: "confirmed".into(),
         }));
         cp.save(&session, RunPhase::Completed, None).await.unwrap();
