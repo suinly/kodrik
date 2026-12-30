@@ -83,13 +83,15 @@ enum WorkState {
     Earlier(usize),
     Working,
     Finished(Timestamp),
-    Worked(Timestamp),
     Stopped(Timestamp),
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct ToolRow {
     pub leading_gap: bool,
+    pub hidden: bool,
+    pub trailing_work: bool,
+    pub after_comment: bool,
     pub work: Option<(String, Option<(bool, WorkKey)>)>,
     pub working: bool,
     pub stopped: bool,
@@ -396,13 +398,11 @@ impl App {
         tool_rows: &mut HashMap<usize, ToolRow>,
         range: std::ops::Range<usize>,
         start: Timestamp,
-    ) -> (usize, bool) {
+    ) -> usize {
         let mut first = range.start;
-        let mut steered = false;
         for index in range {
             if self.transcript.messages[index].role == AppMessageRole::User {
                 if first < index {
-                    steered = true;
                     self.fold_work_range(
                         messages,
                         tool_rows,
@@ -414,7 +414,7 @@ impl App {
                 first = index + 1;
             }
         }
-        (first, steered)
+        first
     }
 
     pub(super) fn fold_work(
@@ -425,7 +425,7 @@ impl App {
         let end = self.transcript.messages.len();
         for work in &self.view.completed_work {
             if work.last < messages.len() && work.last < end {
-                let (first, steered) = self.fold_earlier_work(
+                let first = self.fold_earlier_work(
                     messages,
                     tool_rows,
                     work.first..work.last + 1,
@@ -433,8 +433,6 @@ impl App {
                 );
                 let state = if work.stopped {
                     WorkState::Stopped(work.finish)
-                } else if steered {
-                    WorkState::Worked(work.finish)
                 } else {
                     WorkState::Finished(work.finish)
                 };
@@ -448,7 +446,7 @@ impl App {
         }) else {
             return false;
         };
-        let (first, _) = self.fold_earlier_work(messages, tool_rows, self.work_start()..end, start);
+        let first = self.fold_earlier_work(messages, tool_rows, self.work_start()..end, start);
         if messages
             .get(end)
             .is_some_and(|row| row.role == AppMessageRole::PendingUser)
@@ -489,9 +487,7 @@ impl App {
         let key = (start, earlier);
         let working = matches!(state, WorkState::Working);
         let finish = match state {
-            WorkState::Finished(time) | WorkState::Worked(time) | WorkState::Stopped(time) => {
-                Some(time)
-            }
+            WorkState::Finished(time) | WorkState::Stopped(time) => Some(time),
             _ => None,
         };
         let seconds = (finish.unwrap_or_else(chrono::Utc::now) - start).num_seconds();
@@ -503,25 +499,14 @@ impl App {
                 call_count(calls, lang)
             ),
             WorkState::Working => format!("{} · {duration}", lang.pick("Working", "Работаю")),
-            WorkState::Finished(_) => {
-                format!("{} · {duration}", lang.pick("Finished", "Завершено"))
-            }
             WorkState::Stopped(_) => {
                 format!("{} · {duration}", lang.pick("Stopped", "Остановлено"))
             }
-            WorkState::Worked(time) => {
-                let duration = duration
-                    .replace(" sec", "s")
-                    .replace(" min", "m")
-                    .replace(" hr", "h");
-                format!(
-                    "{} {duration} • {}",
-                    lang.pick("Worked for", "Работал"),
-                    time.with_timezone(&chrono::Local).format("%H:%M")
-                )
+            WorkState::Finished(_) => {
+                format!("{} · {duration}", lang.pick("Finished", "Завершено"))
             }
         };
-        if earlier.is_none() && !matches!(state, WorkState::Worked(_)) {
+        if earlier.is_none() {
             if calls > 0 {
                 label.push_str(" · ");
                 label.push_str(&call_count(calls, lang));
@@ -560,13 +545,30 @@ impl App {
         }
         let opened = self.tools_expanded || self.view.open_work.contains(&key);
         let mut first_activity = None;
+        let completed = matches!(state, WorkState::Finished(_));
+        let mut last_reply = None;
+        let mut has_activity = false;
         for (index, row) in range.clone().zip(source) {
+            if row.role == AppMessageRole::Kodrik
+                && Some(index) != self.transcript.streaming_message
+            {
+                last_reply = Some(index);
+                if working {
+                    first_activity = None;
+                } else if completed && index + 1 < range.end {
+                    has_activity = true;
+                    if !opened {
+                        tool_rows.entry(index).or_default().hidden = true;
+                    }
+                }
+            }
             if !matches!(
                 row.role,
                 AppMessageRole::Tool(_) | AppMessageRole::Reasoning
             ) {
                 continue;
             }
+            has_activity = true;
             first_activity.get_or_insert(index);
             if opened {
                 tool_rows
@@ -584,20 +586,38 @@ impl App {
         if earlier.is_some() && first_activity.is_none() {
             return;
         }
-        let index = first_activity.unwrap_or_else(|| {
-            if working
-                && range.is_empty()
-                && messages
-                    .get(range.end)
-                    .is_some_and(|row| row.role == AppMessageRole::PendingUser)
-            {
-                return range.end + 1;
-            }
-            source
-                .iter()
-                .position(|row| row.role == AppMessageRole::Kodrik)
-                .map_or(range.end, |offset| range.start + offset)
-        });
+        let trailing = working
+            && first_activity.is_none()
+            && self.transcript.streaming_message.is_none()
+            && last_reply.is_some();
+        let index = if completed {
+            range.start
+        } else if trailing {
+            last_reply.unwrap_or(range.end)
+        } else {
+            first_activity.unwrap_or_else(|| {
+                if working
+                    && range.is_empty()
+                    && messages
+                        .get(range.end)
+                        .is_some_and(|row| row.role == AppMessageRole::PendingUser)
+                {
+                    return range.end + 1;
+                }
+                if working
+                    && let Some(stream) = self
+                        .transcript
+                        .streaming_message
+                        .filter(|i| range.contains(i))
+                {
+                    return stream;
+                }
+                source
+                    .iter()
+                    .position(|row| row.role == AppMessageRole::Kodrik)
+                    .map_or(range.end, |offset| range.start + offset)
+            })
+        };
         if index == messages.len() {
             messages.push(AppMessage {
                 role: AppMessageRole::Reasoning,
@@ -605,12 +625,10 @@ impl App {
             });
         }
         let row = tool_rows.entry(index).or_default();
+        row.trailing_work = trailing;
         row.stopped = matches!(state, WorkState::Stopped(_));
         row.working = working;
-        row.work = Some((
-            label,
-            (working || first_activity.is_some()).then_some((opened, key)),
-        ));
+        row.work = Some((label, (working || has_activity).then_some((opened, key))));
     }
 
     pub fn remove_full_tool(&mut self, index: usize) {
@@ -676,8 +694,19 @@ impl App {
                 start += 1;
                 continue;
             };
+            let nested = self
+                .view
+                .completed_work
+                .iter()
+                .any(|work| !work.stopped && (work.first..work.last).contains(&start));
             let end = (start + 1..messages.len())
-                .find(|&index| name(index) != Some(tool))
+                .find(|&index| {
+                    if nested {
+                        name(index).is_none()
+                    } else {
+                        name(index) != Some(tool)
+                    }
+                })
                 .unwrap_or(messages.len());
             let calls = &mut messages[start..end];
             let opened = self.view.tool_groups.contains_key(&start);
@@ -689,7 +718,22 @@ impl App {
                 .iter()
                 .filter(|m| m.role == AppMessageRole::Tool(ToolState::Running))
                 .count();
-            let mut label = format!("{tool}  ×{}", calls.len());
+            let mut label = if nested && (start + 1..end).any(|i| name(i) != Some(tool)) {
+                let last = &self.transcript.messages[end - 1].content;
+                let name = super::tool_call_name(last);
+                let mut label = format!("{} · {name}", call_count(calls.len(), lang));
+                if let Some(arg) = last
+                    .lines()
+                    .nth(1)
+                    .and_then(|line| line.strip_prefix(super::tool_argument_icon(name)))
+                {
+                    label.push_str(": ");
+                    label.push_str(&super::short(arg, 100));
+                }
+                label
+            } else {
+                format!("{tool}  ×{}", calls.len())
+            };
             if failed > 0 {
                 label.push_str(&format!(" — {failed} {}", lang.pick("failed", "с ошибкой")));
             }
@@ -713,7 +757,8 @@ impl App {
                 if !opened {
                     message.content.clear();
                 } else if !details {
-                    message.content = call_summary(&message.content, tool);
+                    message.content =
+                        call_summary(&message.content, super::tool_call_name(&message.content));
                 }
                 rows.insert(
                     index,

@@ -611,9 +611,15 @@ fn prepare_messages(app: &mut App) -> (Vec<AppMessage>, usize, bool) {
     }));
     let live_work = app.fold_work(&mut messages, &mut tool_rows);
     for (&index, tool) in &mut tool_rows {
-        tool.leading_gap = (tool.work.is_some() || tool.summary.is_some())
+        tool.after_comment = tool.nested
+            && tool.work.is_none()
             && index > 0
-            && uses_user_background(messages[index - 1].role);
+            && messages[index - 1].role == AppMessageRole::Kodrik;
+        tool.leading_gap = tool.trailing_work
+            || (tool.work.is_some() || tool.summary.is_some() && !tool.after_comment)
+                && index > 0
+                && (uses_user_background(messages[index - 1].role)
+                    || messages[index - 1].role == AppMessageRole::Kodrik);
     }
     app.view.tool_rows = tool_rows;
 

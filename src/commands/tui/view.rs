@@ -235,7 +235,11 @@ fn tool_rows(
 }
 
 fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block {
-    let mut rows = Vec::new();
+    let mut rows = if tool.trailing_work {
+        message_block(message, width).rows
+    } else {
+        Vec::new()
+    };
     if tool.leading_gap {
         rows.push(Row::blank(width, Color::Reset));
     }
@@ -279,6 +283,14 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
             },
             true,
         ));
+        if !tool.working
+            && !tool.stopped
+            && let Some(row) = rows.last_mut()
+        {
+            for span in &mut row.display.spans {
+                span.style = Style::default().fg(theme::muted());
+            }
+        }
         if tool.working
             && let Some(row) = rows.last_mut()
         {
@@ -292,10 +304,18 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
                 content: summary.clone(),
             },
             width,
-            3 + 2 * u16::from(tool.nested),
+            3 + 3 * u16::from(tool.nested),
             if *opened { "▾" } else { "▸" },
             true,
         ));
+        if tool.nested
+            && *state != super::app::ToolState::Failed
+            && let Some(row) = rows.last_mut()
+        {
+            for span in &mut row.display.spans {
+                span.style = Style::default().fg(theme::accent()).bold();
+            }
+        }
     }
     if matches!(
         message.role,
@@ -308,7 +328,7 @@ fn grouped_tool_block(message: &AppMessage, width: u16, tool: &ToolRow) -> Block
             if tool.details { "▾" } else { "▸" },
             !tool.details,
         ));
-    } else {
+    } else if !tool.hidden && !tool.trailing_work {
         rows.extend(message_block(message, width).rows);
     }
     Block {
@@ -887,6 +907,9 @@ impl View {
         if let Some(tool) = &entry.tool {
             header += usize::from(tool.leading_gap);
             if let Some((_, disclosure)) = tool.work {
+                if tool.trailing_work {
+                    header = document.ends[block] - 1;
+                }
                 if point.row == header {
                     return disclosure.map(|(_, finish)| (index, Disclosure::Work(finish)));
                 }
@@ -1464,7 +1487,7 @@ mod tests {
             .push_tool_message("search_files — middle call".into());
         app.push_user_message("last correction".into());
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        for title in ["Working", "Worked for 15s"] {
+        for title in ["Working", "Finished · 15 sec"] {
             if title != "Working" {
                 app.push_kodrik_message("final answer".into());
                 app.task_finished_at = Some(start + chrono::TimeDelta::seconds(15));
@@ -1487,7 +1510,10 @@ mod tests {
             assert!(first < middle && middle < last);
             assert!(last < find(&terminal, title).1);
             if title != "Working" {
-                assert!(find(&terminal, title).1 < find(&terminal, "final answer").1);
+                assert_eq!(
+                    find(&terminal, "final answer").1,
+                    find(&terminal, title).1 + 2
+                );
             }
             let x = find(&terminal, "Ran 1 call").0;
             mouse(
@@ -1653,13 +1679,120 @@ mod tests {
         assert!(
             lines(&terminal)
                 .iter()
-                .any(|row| row.contains("Finished") && row.contains("2 calls"))
+                .any(|row| row.contains("Finished · 8 sec · 2 calls"))
         );
-        assert!(find(&terminal, "×2").1 < find(&terminal, "final answer").1);
+        assert!(find(&terminal, "exec_command  ×2").1 < find(&terminal, "final answer").1);
     }
 
     #[test]
-    fn completed_work_collapses_under_finished_before_the_answer() {
+    fn commentary_and_final_answer_leave_a_blank_line_before_status() {
+        use super::super::app::Status;
+        let start = chrono::Utc::now();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            task_started_at: Some(start),
+            status: Status::Working,
+            ..Default::default()
+        };
+        app.push_user_message("question".into());
+        app.transcript
+            .push_tool_message("search_files — done".into());
+        app.transcript
+            .push_tool_message("exec_command — done\n$ git status".into());
+        app.push_kodrik_message("checking".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert_eq!(
+            find(&terminal, "Working").1,
+            find(&terminal, "checking").1 + 2
+        );
+        app.transcript.push_tool_message("read_file — done".into());
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert_eq!(
+            find(&terminal, "Working").1,
+            find(&terminal, "checking").1 + 2
+        );
+        let (x, y) = find(&terminal, "Working");
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(find(&terminal, "search_files").1 < find(&terminal, "checking").1);
+        assert!(find(&terminal, "Working").1 < find(&terminal, "read_file").1);
+        app.transcript.append_delta("answer");
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(find(&terminal, "checking").1 < find(&terminal, "Working").1);
+        assert!(find(&terminal, "read_file").1 < find(&terminal, "answer").1);
+        app.transcript.finish_stream("answer\nlast line".into());
+        app.status = Status::Done;
+        app.task_finished_at = Some(start + chrono::TimeDelta::seconds(1));
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        let y = find(&terminal, "Finished").1;
+        assert!(find(&terminal, "checking").1 < find(&terminal, "read_file").1);
+        assert!(find(&terminal, "read_file").1 < find(&terminal, "answer").1);
+        let group = find(&terminal, "2 calls · exec_command: git status");
+        assert!(y < group.1 && group.1 < find(&terminal, "checking").1);
+        assert_eq!(
+            terminal.backend().buffer()[(group.0, group.1)].fg,
+            theme::accent()
+        );
+        assert_eq!(terminal.backend().buffer()[(3, y)].fg, theme::muted());
+        assert_eq!(find(&terminal, "read_file  ×1").0, group.0);
+        assert_eq!(
+            find(&terminal, "read_file").1,
+            find(&terminal, "checking").1 + 1
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Down(MouseButton::Left),
+            group.0,
+            group.1,
+        );
+        mouse(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Left),
+            group.0,
+            group.1,
+        );
+        terminal.draw(|frame| render(&mut app, frame)).unwrap();
+        assert!(find(&terminal, "$ git status").1 < find(&terminal, "checking").1);
+        let y = find(&terminal, "Finished").1;
+        assert!((0..80).all(|x| terminal.backend().buffer()[(x, y - 1)].symbol() == " "));
+    }
+
+    #[test]
+    fn finished_folds_commentary_even_without_tool_calls() {
+        use super::super::app::Status;
+        let start = chrono::Utc::now();
+        let mut app = App {
+            language: crate::i18n::Language::En,
+            task_started_at: Some(start),
+            task_finished_at: Some(start + chrono::TimeDelta::seconds(1)),
+            status: Status::Done,
+            ..Default::default()
+        };
+        app.push_user_message("question".into());
+        app.push_kodrik_message("checking".into());
+        app.push_kodrik_message("verified".into());
+        app.push_kodrik_message("answer".into());
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for opened in [false, true, false] {
+            terminal.draw(|frame| render(&mut app, frame)).unwrap();
+            let (x, y) = find(&terminal, "Finished");
+            let answer = find(&terminal, "answer").1;
+            assert!(y < answer);
+            if opened {
+                assert!(find(&terminal, "checking").1 < find(&terminal, "verified").1);
+                assert!(find(&terminal, "verified").1 < answer);
+            } else {
+                assert_eq!(answer, y + 2);
+            }
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        }
+    }
+
+    #[test]
+    fn completed_work_collapses_above_the_answer() {
         use chrono::TimeZone;
         let start = chrono::Local
             .with_ymd_and_hms(2026, 12, 25, 14, 0, 0)
@@ -1688,6 +1821,7 @@ mod tests {
             Color::Reset
         );
 
+        app.push_kodrik_message("checked inputs".into());
         app.push_kodrik_message("final answer".into());
         app.task_finished_at = Some(start + chrono::TimeDelta::seconds(73));
         app.status = super::super::app::Status::Done;
@@ -1703,16 +1837,16 @@ mod tests {
         };
         assert!(!text(&terminal).contains("read_file"));
         assert!(!text(&terminal).contains("Reasoning"));
+        assert!(!text(&terminal).contains("checked inputs"));
         assert!(text(&terminal).contains("final answer"));
         let (x, y) = find(&terminal, "Finished");
-        assert_eq!(y, find(&terminal, "question").1 + 3);
+        assert_eq!(find(&terminal, "final answer").1, y + 2);
         assert_eq!(terminal.backend().buffer()[(0, y - 1)].bg, Color::Reset);
-        assert!(y < find(&terminal, "final answer").1);
         assert!(!text(&terminal).contains("Activity"));
         assert_eq!(text(&terminal).matches("Finished").count(), 1);
         assert!(!text(&terminal).contains("Done"));
         assert!(!text(&terminal).contains("1:13"));
-        assert_eq!(find(&terminal, "1 min 13 sec").1, y);
+        assert_eq!(find(&terminal, "Finished · 1 min 13 sec · 1 call").1, y);
         assert_eq!(find(&terminal, "December 25, 2026 at 14:01").1, y);
         let before = terminal.backend().buffer()[(x, y)].bg;
         mouse(&mut app, MouseEventKind::Moved, x, y);
@@ -1721,11 +1855,13 @@ mod tests {
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
-        assert!(find(&terminal, "Finished").1 < find(&terminal, "Reasoning").1);
+        assert!(find(&terminal, "Reasoning").1 < find(&terminal, "final answer").1);
         assert!(find(&terminal, "Reasoning").1 < find(&terminal, "read_file").1);
+        assert!(find(&terminal, "read_file").1 < find(&terminal, "checked inputs").1);
+        assert!(find(&terminal, "checked inputs").1 < find(&terminal, "final answer").1);
         assert!(find(&terminal, "Reasoning").0 > x);
         assert!(find(&terminal, "read_file").0 > x);
-        assert!(find(&terminal, "read_file").1 < find(&terminal, "final answer").1);
+        assert!(find(&terminal, "Finished").1 < find(&terminal, "Reasoning").1);
         app.start_pending_input("next question");
         app.push_user_message("next question".into());
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
@@ -1739,7 +1875,7 @@ mod tests {
         app.language = crate::i18n::Language::Ru;
         terminal.draw(|frame| render(&mut app, frame)).unwrap();
         assert_eq!(
-            find(&terminal, "Завершено · 1 мин 13 с").1,
+            find(&terminal, "Завершено · 1 мин 13 с · 1 вызов").1,
             find(&terminal, "25 декабря 2026 в 14:01").1,
         );
     }
