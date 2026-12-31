@@ -44,6 +44,8 @@ mod agent_profiles;
 mod approvals;
 #[path = "chat_forms.rs"]
 mod forms;
+#[path = "chat_horizon.rs"]
+mod horizon;
 #[path = "chat_management.rs"]
 mod management;
 #[path = "chat_models.rs"]
@@ -605,6 +607,10 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
         .route("/api/chat/models", get(models::list))
         .merge(
             Router::new()
+                .route(
+                    "/api/chat/horizon",
+                    get(horizon::status).post(horizon::enroll),
+                )
                 .route("/api/chat/agent-profiles", get(agent_profiles::list))
                 .route(
                     "/api/chat/agent-profiles/{id}",

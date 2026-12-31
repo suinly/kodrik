@@ -4865,3 +4865,58 @@ async fn chat_exact_stop_is_session_bound_and_cannot_cancel_successor() {
         previous = run;
     }
 }
+
+#[tokio::test]
+async fn horizon_enrollment_is_explicit_and_idempotent() {
+    use reqwest::Method;
+    let f = Fixture::new().await;
+    let path = "horizon";
+    let url = format!("{}api/chat/{path}", f.base);
+    assert_eq!(f.client.get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(
+        f.client
+            .post(&url)
+            .header("Cookie", &f.cookie)
+            .header("Origin", "https://other.invalid")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let read = || async {
+        f.request(Method::GET, path)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(read().await, json!({"timeline_id":null}));
+    let enroll = || async {
+        f.request(Method::POST, path)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (a, b) = tokio::join!(enroll(), enroll());
+    uuid::Uuid::parse_str(a["timeline_id"].as_str().unwrap()).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(read().await, a);
+    let other = Fixture::new().await;
+    assert_eq!(
+        other
+            .request(Method::GET, path)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap(),
+        json!({"timeline_id":null})
+    );
+}

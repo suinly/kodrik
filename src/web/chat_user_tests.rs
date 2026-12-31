@@ -909,6 +909,18 @@ async fn user_login_scopes_chat_storage_and_reads_telegram_history() {
                 .get(format!("{base}api/chat/{path}"))
                 .header("Cookie", cookie)
         };
+        assert_eq!(request("horizon").send().await.unwrap().status(), 403);
+        assert_eq!(
+            client
+                .post(format!("{base}api/chat/horizon"))
+                .header("Cookie", cookie)
+                .header("Origin", base.trim_end_matches('/'))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
         let response = request("sessions").send().await.unwrap();
         assert_eq!(response.status(), 200);
         let list: Value = response.json().await.unwrap();
