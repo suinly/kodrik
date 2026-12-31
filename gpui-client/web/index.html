@@ -33,7 +33,13 @@ article{padding-bottom:80px}p,.me{white-space:pre-wrap;overflow-wrap:anywhere}p{
 .unified #home{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 form{margin-bottom:max(16px,env(safe-area-inset-bottom))}
 [data-horizon] form{position:relative}
-[data-horizon] form>canvas{position:absolute;inset:-76px auto auto 7px;width:43px;height:50px}
+[data-horizon] form>:is(canvas,.blob-hit){position:absolute;inset:-76px auto auto 7px;width:43px;height:50px}
+form>.blob-hit{pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+ form>.blob-hit{pointer-events:auto;touch-action:pan-y pinch-zoom;user-select:none}
+ [data-horizon] form>canvas{transition:scale .16s,translate .12s linear;transform-origin:50% 80%}
+ [data-horizon] form>canvas[data-reaction=press]{scale:1.15 .76;transition-duration:.08s}
+}
 [data-horizon] form.keyboard-open{margin-bottom:6px}
 main:focus-visible{outline-offset:-3px}
 #activity,.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -96,6 +102,8 @@ main:focus-visible{outline-offset:-3px}
 .thought i{animation:ponder 1.35s ease-in-out infinite}.thought i:nth-child(2){animation-delay:-1.19s}.thought i:last-child{animation-delay:-1.03s}
 @keyframes ponder{0%,100%{opacity:.42;transform:translateY(1px)}50%{opacity:1;transform:translateY(-3px)}}
 :is(body,form)>canvas.thinking{animation-name:breathe,sway;animation-duration:3s,1.9s}
+[data-horizon] form>canvas.sleeping{animation-name:breathe,dream;animation-duration:3s,15s;animation-direction:alternate,normal;scale:1.04 .94;transition:scale .7s ease,rotate .45s ease}
+@keyframes dream{0%,74%,100%{rotate:0deg}84%{rotate:5deg}92%{rotate:-1deg}}
 @keyframes sway{from{rotate:0deg}to{rotate:-5deg}}
 .unified [data-thinking],.unified [data-streaming]>.markdown{animation:appear .24s ease-out}
 @keyframes appear{from{opacity:0;translate:0 3px}to{opacity:1;translate:0 0}}

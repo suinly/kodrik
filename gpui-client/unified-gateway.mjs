@@ -14,6 +14,15 @@ try {
   const page=await browser.newPage({viewport:{width:375,height:760}})
   page.setDefaultTimeout(12000)
   const errors=[]
+  const checkFaces=hosted && process.argv.includes('--faces')
+  if(checkFaces)await page.addInitScript(()=>{
+    const timer=window.setTimeout
+    window.setTimeout=(fn,ms,...args)=>{
+      if(ms===120000)window.sleepNow=fn
+      if(fn.name==='lookAround' && ms>=30000 && ms<=100000)window.lookNow=fn
+      return timer(fn,ms,...args)
+    }
+  })
   page.on('pageerror',e=>errors.push(e.message))
   let posts=0
   if(hosted){
@@ -127,6 +136,138 @@ try {
     const feed=el.parentElement.getBoundingClientRect()
     return feed.right-el.getBoundingClientRect().right>=feed.width*.13
   }),'assistant needs a right gutter')
+  if(checkFaces){
+    console.log(browser.browserType().name(),browser.version())
+    const strip=await page.evaluate(async()=>{
+      const avatar=document.querySelector('form>canvas')
+      const sheet=document.createElement('canvas')
+      sheet.width=10*86;sheet.height=100
+      const ctx=sheet.getContext('2d')
+      let i=0
+      const snap=async ms=>{
+        await new Promise(resolve=>setTimeout(resolve,ms))
+        if(avatar.hidden || avatar.offsetLeft!==7 || avatar.offsetTop!==-76)throw Error('avatar moved')
+        ctx.drawImage(avatar,86*i++,0,86,100)
+      }
+      const phase=detail=>window.dispatchEvent(new CustomEvent('horizon-state',{detail}))
+      phase('idle');await snap(1050)
+      phase('done');await snap(90);phase('idle');await snap(450)
+      if(document.querySelector('#activity').textContent!=='Ответ готов')throw Error('short smile')
+      phase('error');await snap(95);await snap(570)
+      phase('idle');await snap(680)
+      const gaze=window.measureGaze=async()=>{
+        await new Promise(resolve=>setTimeout(resolve,450))
+        const pixels=avatar.getContext('2d').getImageData(0,0,avatar.width,avatar.height).data
+        let sum=0,count=0
+        for(let i=0;i<pixels.length;i+=4)if(pixels[i+3]>220 && pixels[i]<90){sum+=i/4%avatar.width+.5;count++}
+        return (sum/count/avatar.width-.5)*43
+      }
+      if(!window.sleepNow || !window.lookNow)throw Error('missing two-minute sleep or idle glance')
+      window.lookNow()
+      const first=await gaze(),second=await gaze(),center=await gaze()
+      if(!(first*second<-4 && Math.abs(center)<1))throw Error(`idle gaze: ${first},${second},${center}`)
+      window.sleepNow();await snap(200);await snap(1850)
+      const sleeping=()=>avatar.getAnimations().some(a=>a.animationName==='dream')
+      if(!sleeping() || !avatar.getAnimations().some(a=>a.animationName==='breathe' && a.playbackRate<1))throw Error('missing sleep motion')
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Shift'}))
+      await snap(55);await snap(500)
+      if(sleeping())throw Error('still dreaming after wake')
+      return sheet.toDataURL()
+    })
+    const {writeFileSync}=await import('node:fs')
+    writeFileSync('target/face-strip.png',Buffer.from(strip.split(',')[1],'base64'))
+    const originalSize=page.viewportSize()
+    await page.setViewportSize({width:2560,height:1080})
+    await page.waitForTimeout(200)
+    for(const px of [1,2558])for(const py of [1,1078]){
+      await page.mouse.move(px,py)
+      const gaze=await page.evaluate(()=>window.measureGaze())
+      assert.ok(px<1280?gaze<-1:gaze>1,`gaze at ${px},${py}: ${gaze}`)
+    }
+    await page.setViewportSize(originalSize)
+    const blob=page.locator('form>canvas')
+    const reaction=state=>page.waitForFunction(state=>document.querySelector('form>canvas').dataset.reaction===state,state,{timeout:2600})
+    await page.locator('#msg').focus()
+    const box=await blob.boundingBox(), x=box.x+box.width/2,y=box.y+box.height/2
+    const scale=()=>blob.evaluate(el=>parseFloat(getComputedStyle(el).scale)||1)
+    await page.mouse.move(x+25,y)
+    await page.waitForTimeout(250)
+    assert.equal(await scale(),1,'no enlargement before contact')
+    await page.mouse.move(x+19,y)
+    await page.waitForTimeout(250)
+    assert.equal(await scale(),1)
+    assert.equal(await blob.evaluate(el=>getComputedStyle(el).translate),'none')
+    for(let i=0;i<32;i++){
+      await page.mouse.move(x+i%2,y+24)
+      await page.waitForTimeout(30)
+    }
+    assert.equal(await blob.getAttribute('data-reaction'),'grin')
+    await page.mouse.move(x+180,y)
+    await page.mouse.move(x,y)
+    await reaction('cross')
+    const eyeSpan=()=>blob.evaluate(el=>{
+      const pixels=el.getContext('2d').getImageData(0,0,el.width,el.height).data
+      const xs=[]
+      for(let i=0;i<pixels.length;i+=4)if(pixels[i+3]>220 && pixels[i]<90)xs.push(i/4%el.width)
+      return (Math.max(...xs)-Math.min(...xs)+1)*43/el.width
+    })
+    await page.waitForTimeout(500)
+    const crossed=await eyeSpan()
+    await reaction('shake')
+    assert.ok(await blob.evaluate(el=>el.getAnimations().some(a=>a.effect.getKeyframes().some(k=>k.rotate))))
+    await reaction('idle')
+    const normal=await eyeSpan()
+    console.log('Eye span',crossed,normal)
+    assert.ok(crossed>0 && crossed<normal-5 && normal>=16)
+    await page.mouse.move(x+1,y)
+    await page.waitForTimeout(300)
+    assert.equal(await blob.getAttribute('data-reaction'),'idle')
+    await page.mouse.down()
+    await reaction('press')
+    await page.mouse.up()
+    await reaction('happy')
+    await blob.evaluate(el=>el.getAnimations().find(a=>a.effect.getTiming().duration===460).finished)
+    assert.equal(await scale(),1)
+    await reaction('grin')
+    await page.mouse.click(x,y)
+    for(const state of ['happy','surprise','squint']){
+      await page.mouse.click(x,y)
+      await reaction(state)
+    }
+    await page.mouse.move(x+90,y)
+    await reaction('idle')
+    for(const delta of [-12,12,-12,12])await page.mouse.move(x+delta,y-7,{steps:4})
+    await reaction('pet')
+    for(const delta of [12,26,12,-26]){
+      await page.mouse.move(x+delta,y-7,{steps:3})
+      await page.waitForTimeout(145)
+      assert.deepEqual(await blob.evaluate(el=>{
+        const style=getComputedStyle(el)
+        return [style.translate,style.scale]
+      }),['none','none'],'petting must not lift or enlarge the avatar')
+    }
+    await page.mouse.move(x+90,y)
+    await reaction('idle')
+    assert.ok(await page.locator('#msg').evaluate(el=>el===document.activeElement))
+    if(!process.argv.includes('--webkit')){
+      const touch=await page.context().newCDPSession(page)
+      await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
+      const finger=(type,delta)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:delta==null?[]:[{x:x+delta,y:y-6}]})
+      await finger('touchStart',0)
+      await finger('touchEnd')
+      await reaction('happy')
+      await finger('touchStart',-12)
+      for(const delta of [12,-12,12,-12])await finger('touchMove',delta)
+      await finger('touchEnd')
+      await reaction('pet')
+      await finger('touchStart',0)
+      await finger('touchCancel')
+      await reaction('idle')
+      await touch.detach()
+      console.log('Blob touch tap, pet and cancel OK')
+    }
+    console.log('Blob hover, press, burst, recovery, pet and focus OK')
+  }
   if(hosted) await checkAvatar()
   if(hosted){
     const main=page.locator('main')

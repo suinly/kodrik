@@ -24,6 +24,7 @@ window.ready=host=>queueMicrotask(()=>{
  for(const mirror of document.querySelectorAll('body > textarea'))mirror.inert=true;
  surface.inert=true;
  if(hosted)form.append(surface);
+ if(host.hit){host.hit.hidden=true;form.append(host.hit)}
  // Avoid Safari's focus zoom without resetting a manually enlarged page.
  if(hosted && /iPhone/.test(navigator.userAgent)){
   const viewport=$('meta[name=viewport]');
@@ -61,7 +62,8 @@ window.ready=host=>queueMicrotask(()=>{
  let gazeFrame=0, targetX=0, targetY=0, lastTick=0, followingMouse=false;
  const active=()=>visible && !document.hidden && !reduce.matches;
  function draw(){
-  if(visible && !document.hidden)host.place(left,top,dx,dy,open,true,active() && phase==='done');
+  if(visible && !document.hidden)host.place(left,top,dx,dy,open,true,active() && phase==='done',
+    !active()?'static':asleep?'sleep':phase);
  }
  function aim(x,y){
   if(!active() || asleep)return;
@@ -70,7 +72,7 @@ window.ready=host=>queueMicrotask(()=>{
  }
  function glide(now){
   gazeFrame=0;
-  if(!active() || asleep)return;
+  if(!active())return;
   const step=1-Math.exp(-Math.max(0,now-lastTick)/75);
   lastTick=now;
   dx+=(targetX-dx)*step;dy+=(targetY-dy)*step;
@@ -83,21 +85,46 @@ window.ready=host=>queueMicrotask(()=>{
   open=1-open;draw();
   blinkTimer=setTimeout(blink,open?2200+Math.random()*3700:130);
  }
+ let glanceTimer,looking=false;
+ function stopGlance(){
+  clearTimeout(glanceTimer);
+  if(looking){looking=false;aim(0,0)}
+ }
+ function lookAround(){
+  if(!active() || asleep || phase!=='idle')return;
+  const side=Math.random()<.5?-1:1;
+  followingMouse=false;looking=true;
+  aim(side*3.5,-.5);
+  glanceTimer=setTimeout(()=>{
+   aim(-side*3.5,0);
+   glanceTimer=setTimeout(stopGlance,550);
+  },550);
+ }
  function wake(){
-  clearTimeout(sleepTimer);
+  clearTimeout(sleepTimer);stopGlance();
   if(!active())return;
-  if(asleep){asleep=false;motion();return}
+  if(asleep){asleep=false;motion();position();return}
+  if(hosted && phase==='idle')glanceTimer=setTimeout(lookAround,30000+Math.random()*70000);
   if(phase!=='working')sleepTimer=setTimeout(()=>{
    asleep=true;motion();
-  },45000);
+  },hosted?120000:45000);
  }
  function motion(){
-  clearTimeout(blinkTimer);clearTimeout(sleepTimer);
+  clearTimeout(blinkTimer);clearTimeout(sleepTimer);stopGlance();
   cancelAnimationFrame(gazeFrame);gazeFrame=0;followingMouse=false;
   const animate=active() && !asleep;
-  surface.classList.toggle('awake',animate);
-  dx=dy=0;open=active() && asleep?0:1;
+  surface.classList.toggle('awake',hosted?active():animate);
+  if(hosted){
+   surface.classList.toggle('sleeping',active() && asleep);
+   if(!visible)host.pause?.();
+   for(const a of surface.getAnimations())if(a.animationName==='breathe')a.updatePlaybackRate(asleep ? .8 : 1);
+  }
+  if(!hosted || !active())dx=dy=0;
+  open=active() && asleep?0:1;
   draw();
+  if(hosted && active() && asleep){
+   targetX=0;targetY=1;lastTick=performance.now();gazeFrame=requestAnimationFrame(glide);
+  }
   if(animate){blinkTimer=setTimeout(blink,1400);wake()}
  }
  function setPhase(next){
@@ -116,7 +143,10 @@ window.ready=host=>queueMicrotask(()=>{
   }
   position();
  }
- window.addEventListener('horizon-state',e=>setPhase(e.detail));
+ window.addEventListener('horizon-state',e=>{
+  // An idle poll must not shorten the completion expression.
+  if(phase!=='done' || e.detail!=='idle')setPhase(e.detail);
+ });
  reduce.onchange=()=>{asleep=false;motion();position()};
  document.addEventListener('visibilitychange',()=>{
   if(document.hidden){visible=false;surface.style.clipPath='circle(0)';motion()}
@@ -154,12 +184,16 @@ window.ready=host=>queueMicrotask(()=>{
  msg.addEventListener('blur',position);
  for(const event of ['pointermove','pointerdown'])document.addEventListener(event,e=>{
   wake();
-  if(!active() || phase==='working')return;
-  const x=e.clientX-left-21,y=e.clientY-top-25;
-  const d=Math.max(100,Math.hypot(x,y));
+  if(!active())return;
+  const x=e.clientX-left-21.5,y=e.clientY-top-25;
+  const distance=Math.hypot(x,y);
+  const near=hosted && e.pointerType==='mouse'?Math.max(0,Math.min(1,(150-distance)/130)):0;
+  if(phase==='working')return;
+  const d=Math.max(100-78*near,distance);
   followingMouse=true;
-  if(d>900)aim(0,0);else aim(4*x/d,3*y/d);
+  aim(4*x/d,3*y/d);
  });
+ host.hit?.addEventListener('pointerleave',e=>{if(e.pointerType!=='mouse'){followingMouse=false;position()}});
  document.documentElement.addEventListener('pointerleave',()=>{followingMouse=false;position()});
  function read(last,bounds){
   if(!last?.matches('.assistant:not([data-thinking])'))return aim(0,-3);
@@ -196,6 +230,7 @@ window.ready=host=>queueMicrotask(()=>{
    visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=(unified?form.getBoundingClientRect().top:bounds.bottom);
    if(hosted){
     surface.hidden=!visible;
+    if(host.hit)host.hit.hidden=!visible;
     if(visible){
      const middle=top+surface.offsetHeight/2-bounds.top;
      feed.style.setProperty('--fade-start',middle+'px');
@@ -219,7 +254,7 @@ window.ready=host=>queueMicrotask(()=>{
    if(active() && !asleep){
     if(unified && pending)ponder();
     else if(phase==='working')read(last,bounds);
-    else if(!followingMouse){if(typing())watchCaret();else aim(0,0)}
+    else if(!followingMouse && !looking){if(typing())watchCaret();else aim(0,0)}
    }
    draw();
   });
