@@ -141,7 +141,7 @@ fn horizon_control_recovers_same_active_run_after_restart() {
         attempted(run.clone(), 2).await;
         assert_eq!(
             active(&f).await,
-            json!([{"thread_id":thread,"run_id":run,"title":"Task: recovery"}])
+            json!([{"session_id":session,"thread_id":thread,"run_id":run,"title":"Task: recovery"}])
         );
         assert_eq!(stop(&f, &thread, &run).await, 202);
         f.idle(&session).await;

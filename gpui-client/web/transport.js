@@ -39,7 +39,7 @@ function project(view) {
   return rows
 }
 
-async function watch(path, parent, apply) {
+export async function watch(path, parent, apply) {
   // The gateway sends a keepalive every 10 seconds, even on idle sessions.
   const idle = new AbortController()
   const signal = AbortSignal.any([parent, idle.signal])

@@ -826,6 +826,7 @@ async fn horizon_asset(Path(file): Path<String>) -> Response {
     let source = match file.as_str() {
         "start.js" => include_str!("../../gpui-client/web/start.js"),
         "horizon.js" => include_str!("../../gpui-client/web/horizon.js"),
+        "marked.js" => include_str!("../../gpui-client/web/marked.js"),
         "portable.js" => include_str!("../../gpui-client/web/portable.js"),
         "transport.js" => include_str!("../../gpui-client/web/transport.js"),
         _ => return StatusCode::NOT_FOUND.into_response(),

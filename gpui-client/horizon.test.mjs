@@ -104,7 +104,8 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
   assert.doesNotMatch(await page.locator('article').innerText(),/Secret/)
   await click(/Открыть ветку/)
   assert.equal(await msg.inputValue(),'thread draft')
-  for(const name of [/Ответить: Secret/,/Поиск/]) {
+  {
+    const name=/Поиск/
     const action=page.getByRole('button',{name}).first()
     const style=()=>action.evaluate(el=>{
       const {backgroundColor,color}=getComputedStyle(el)
@@ -117,7 +118,15 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
     assert.equal(after.backgroundColor,before.backgroundColor)
     assert.notEqual(after.color,before.color)
   }
-  await click(/Ответить: Secret/)
+  const progressRow=page.locator('article [role=group]').filter({hasText:'Secret progress'})
+  await progressRow.hover()
+  assert.equal(await progressRow.getByRole('button',{name:/Ответить/}).count(),0)
+  const {x,y}=await progressRow.boundingBox()
+  await page.mouse.move(x+6,y+14)
+  await page.mouse.down()
+  await page.mouse.move(x+80,y+14,{steps:5})
+  await page.mouse.up()
+  assert.ok(await page.locator("form").getByText("Secret progress").isVisible())
   await msg.press('Enter')
   await click('Повторить отправку')
   await page.locator('article').getByText(/Received/).waitFor()
@@ -158,6 +167,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const tasks=['Board','Weather'].map(title=>({thread_id:id(),run_id:id(),title}))
   const events=Array.from({length:220},(_,i)=>({id:id(),seq:i+1,kind:'assistant',body:`History ${i}`}))
   const branch={id:id(),seq:221,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
+  events[210].body='## Header\n\n- **Bold** `code`\n\n[Good](https://example.com) [Bad](javascript:alert) <img src=x>'
   events.push(branch)
   const writes=[], stops=[], reads=[], errors=[]
   let runs=tasks, unread=3, questions=[], echo=false
@@ -222,6 +232,10 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const initialRead=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
   await click('Открыть единый диалог')
   await initialRead
+  assert.equal(await page.locator('article h2').count(),1)
+  assert.equal(await page.locator('article li strong').count(),1)
+  assert.equal(await page.locator('article a[href^="https://example.com"]').count(),1)
+  assert.equal(await page.locator('article img,article a[href^="javascript:"]').count(),0)
   assert.deepEqual(reads,[{event_id:branch.id}])
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   assert.ok(await rows.count()<=100)
@@ -276,6 +290,11 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await page.getByText(/Нет связи/).waitFor({state:'hidden'})
   assert.equal(await msg.inputValue(),'not lost')
   await page.locator('main').evaluate(n=>n.scrollTop=0)
+  await page.waitForFunction(()=>{
+    const canvas=document.querySelector('body>canvas')
+    const main=document.querySelector('main')
+    return main.scrollHeight>main.clientHeight && main.scrollTop===0 && canvas.style.clipPath.startsWith('inset') && parseFloat(canvas.style.getPropertyValue('--origin').split(' ')[1])<main.getBoundingClientRect().bottom
+  },null,{timeout:1500})
   const event={...branch,id:id(),seq:222,kind:'outcome',body:'Finished one.txt'}
   events.push(event)
   unread=1
@@ -384,13 +403,23 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
   assert.equal(await page.getByRole('switch').count(),0)
   await page.keyboard.press('Escape')
   assert.equal(await page.getByText('Копия из Telegram',{exact:true}).count(),0)
-  assert.equal(await page.getByRole('button',{name:/Ответить только в веб-чате: Private answer/}).innerText(),'Ответить')
-  await click(/Ответить только в веб-чате: Private answer/)
+  const bubble=page.locator('article [role=group]').filter({hasText:'Private answer'})
+  const {x,y,width}=await bubble.boundingBox()
+  async function swipe(left,dx,dy){
+    for(const [type,clientX,clientY] of [['pointerdown',left,y+10],['pointerup',left+dx,y+10+dy]])
+      await bubble.dispatchEvent(type,{pointerType:'touch',pointerId:7,clientX,clientY,isPrimary:true})
+  }
+  await swipe(x+width/2,80,0)
+  await swipe(x+4,-80,0)
+  await swipe(x+4,65,90)
+  assert.equal(await page.locator("form").getByText(/Только в веб-чате, не в Telegram/).count(),0)
+  await swipe(x+4,80,0)
+  assert.ok(await page.locator("form").getByText(/Только в веб-чате, не в Telegram/).isVisible())
   const msg=page.locator('#msg')
   await msg.fill('My reply')
   await click('Открыть ветку: Work')
   await click(/Назад/)
-  await page.getByText(/Только в веб-чате, не в Telegram: Private answer/).waitFor()
+  await page.locator("form").getByText(/Только в веб-чате, не в Telegram/).waitFor()
   const sent=page.waitForResponse(r=>r.url().endsWith(base+'/messages'))
   await msg.press('Enter')
   await sent

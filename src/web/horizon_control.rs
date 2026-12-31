@@ -5,12 +5,12 @@ use uuid::Uuid;
 
 // A web session can also receive non-Horizon input. Only expose runs backed by
 // a Horizon admission, and use precisely the same predicate for the write.
-const ACTIVE: &str = "SELECT t.id AS thread_id,r.id AS run_id,t.title,h.timeline_id
+const ACTIVE: &str = "SELECT t.id AS thread_id,r.id AS run_id,t.title,h.timeline_id,h.session_id
     FROM horizon_timeline l JOIN horizon_routes h ON h.timeline_id=l.id
-    JOIN horizon_threads t ON t.timeline_id=h.timeline_id AND t.id=h.target
+    LEFT JOIN horizon_threads t ON t.timeline_id=h.timeline_id AND t.id=h.target
     JOIN active_sessions a ON a.session_id=h.session_id AND a.conversation_id=h.session_id
     JOIN runs r ON r.conversation_id=h.session_id AND r.session_id=h.session_id
-    WHERE l.singleton=1 AND l.enrolled_at>=0 AND r.terminal=0
+    WHERE (h.target='' OR t.id IS NOT NULL) AND l.singleton=1 AND l.enrolled_at>=0 AND r.terminal=0
     AND NOT EXISTS(SELECT 1 FROM run_controls WHERE run_id=r.id)
     AND EXISTS(SELECT 1 FROM submissions b JOIN horizon_requests m ON m.request_id=b.request_id
         WHERE b.run_id=r.id AND b.conversation_id=h.session_id AND m.session_id=h.session_id)";
@@ -21,7 +21,7 @@ pub(super) fn active_runs(db: &Connection, space: &str) -> anyhow::Result<Value>
     }
     let mut stmt = db.prepare(&format!("{ACTIVE} AND h.timeline_id=?1 ORDER BY t.id"))?;
     let rows = stmt.query_map([space], |row| {
-        Ok(json!({"thread_id":row.get::<_,String>(0)?,"run_id":row.get::<_,String>(1)?,"title":row.get::<_,String>(2)?}))
+        Ok(json!({"session_id":row.get::<_,String>(4)?,"thread_id":row.get::<_,Option<String>>(0)?,"run_id":row.get::<_,String>(1)?,"title":row.get::<_,Option<String>>(2)?}))
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }

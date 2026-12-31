@@ -74,7 +74,7 @@ class Preview(BaseHTTPRequestHandler):
             body = b''
         else:
             file = path[1:] or 'index.html'
-            types = {'transport.js':'text/javascript', 'live.js':'text/javascript', 'index.html':'text/html; charset=utf-8', 'app.js':'text/javascript', 'start.js':'text/javascript', 'app_bg.wasm':'application/wasm', 'IBMPlexSans-Regular.ttf':'font/ttf'}
+            types = {'marked.js':'text/javascript', 'transport.js':'text/javascript', 'live.js':'text/javascript', 'index.html':'text/html; charset=utf-8', 'app.js':'text/javascript', 'start.js':'text/javascript', 'app_bg.wasm':'application/wasm', 'IBMPlexSans-Regular.ttf':'font/ttf'}
             if file not in types or not (SITE / file).is_file():
                 return self.send_error(404)
             self.send_response(200)

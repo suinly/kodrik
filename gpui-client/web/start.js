@@ -38,7 +38,12 @@ window.ready=host=>queueMicrotask(()=>{
  },true);
  const reduce=matchMedia('(prefers-reduced-motion: reduce)');
  const activity=$('#activity');
- let waitingForUserRow=false;
+ let waitingForUserRow=false, thinkingTimer;
+ function ponder(){
+  if(!active() || !rows.classList.contains('pending'))return;
+  aim(1.7+Math.sin(performance.now()/690)*1.5,-2.2+Math.cos(performance.now()/450)*.8);
+  thinkingTimer=setTimeout(ponder,100);
+ }
  const states={working:'Кодрик отвечает…',idle:'',question:'Кодрик ждёт ответа',error:'Ошибка ответа',done:'Ответ готов'};
  let phase='idle', frame, blinkTimer, sleepTimer, finishTimer;
  let left=0, top=0, visible=false, dx=0, dy=0, open=1, asleep=false;
@@ -87,7 +92,7 @@ window.ready=host=>queueMicrotask(()=>{
  function setPhase(next){
   if(!Object.hasOwn(states,next))return;
   if(next!=='working')waitingForUserRow=false;
-  const pending=next==='working' && (waitingForUserRow || !rows.lastElementChild?.matches('.assistant'));
+  const pending=next==='working' && (waitingForUserRow || !rows.lastElementChild?.matches('.assistant:not([data-thinking])'));
   if(unified && rows.classList.contains('pending')!==pending){
    const follow=atBottom();rows.classList.toggle('pending',pending);
    if(follow)feed.scrollTop=feed.scrollHeight;
@@ -146,8 +151,12 @@ window.ready=host=>queueMicrotask(()=>{
  });
  document.documentElement.addEventListener('pointerleave',()=>{followingMouse=false;position()});
  function read(last,bounds){
-  if(!last?.matches('.assistant'))return aim(0,-3);
-  const node=last.firstChild;
+  if(!last?.matches('.assistant:not([data-thinking])'))return aim(0,-3);
+  let node=last.firstChild;
+  if(node?.classList?.contains('markdown')){
+   const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+   let next;while((next=walker.nextNode()))if(next.data.trim())node=next;
+  }
   if(!node)return aim(0,-3);
   if(node.nodeType!==Node.TEXT_NODE)return aim(0,0);
   const word=/\S+$/.exec(node.data.trimEnd());
@@ -164,22 +173,28 @@ window.ready=host=>queueMicrotask(()=>{
   cancelAnimationFrame(frame);
   frame=requestAnimationFrame(()=>{
    const last=rows.lastElementChild;
-   const pending=phase==='working' && (waitingForUserRow || !last?.matches('.assistant'));
-   const anchor=pending?rows:unified?rows.querySelector('.speaker .actions'):last;
+   const pending=phase==='working' && (waitingForUserRow || !last?.matches('.assistant:not([data-thinking])'));
+   const anchor=unified?rows.querySelector('.speaker'):pending?rows:last;
    const bounds=feed.getBoundingClientRect();
    const rect=anchor?.getBoundingClientRect();
    const wasVisible=visible;
    if(rect){
-    left=rect.left;
-    top=pending?rect.bottom-(unified?73:69):unified?rect.top:rect.bottom+11;
+    left=unified?form.getBoundingClientRect().left+8:rect.left;
+    top=unified?form.getBoundingClientRect().top-75:pending?rect.bottom-69:rect.bottom+11;
    }
-   visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=bounds.bottom;
+   visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=(unified?form.getBoundingClientRect().top:bounds.bottom);
    surface.style.setProperty('--origin',`${left+21}px ${top+25}px`);
    surface.style.clipPath=visible?`inset(${top+5}px ${innerWidth-left-43}px ${innerHeight-top-46}px ${left}px round 23px 20px 18px 19px / 25px 23px 17px 16px)`:'circle(0)';
+   if(unified){
+    const thinking=pending && visible;
+    surface.classList.toggle('thinking',thinking);
+    clearTimeout(thinkingTimer);
+   }
    if(visible!==wasVisible)motion();
    if(!visible)return;
    if(active() && !asleep){
-    if(phase==='working')read(anchor,bounds);
+    if(unified && pending)ponder();
+    else if(phase==='working')read(last,bounds);
     else if(!followingMouse){if(typing())watchCaret();else aim(0,0)}
    }
    draw();
@@ -318,7 +333,7 @@ window.ready=host=>queueMicrotask(()=>{
  msg.onkeydown=e=>{
   if(e.key!=='Enter' || e.shiftKey || matchMedia('(pointer:coarse)').matches || navigator.userAgentData?.mobile)return;
   e.preventDefault();
-  if(!e.repeat && !$('#send').disabled)form.requestSubmit();
+  if(!e.repeat && $('#send').type==='submit' && !$('#send').disabled)form.requestSubmit();
  };
  if(unified){
   more.disabled=true;

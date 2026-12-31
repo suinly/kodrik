@@ -1,8 +1,61 @@
+import {lexer} from './marked.js'
+
+// Only build known DOM elements. Raw HTML and remote images stay inert.
+const tags = new Map(Object.entries({paragraph:'p',strong:'strong',em:'em',del:'del',
+  blockquote:'blockquote',list_item:'li',codespan:'code',br:'br',hr:'hr'}))
+function markdown(root, source) {
+  root.className = 'markdown'
+  function render(tokens, parent) {
+    for(const t of tokens) {
+      if(t.type==='space') continue
+      if(t.type==='table') {
+        const table = element('table')
+        for(const cells of [t.header,...t.rows]) {
+          const row = table.insertRow()
+          for(const cell of cells) {
+            const td = element(cell.header?'th':'td')
+            render(cell.tokens,td)
+            row.append(td)
+          }
+        }
+        parent.append(table)
+        continue
+      }
+      if(t.type==='code') {
+        const pre = element('pre')
+        pre.append(element('code',t.text))
+        parent.append(pre)
+        continue
+      }
+      let tag = tags.get(t.type)
+      if(t.type==='heading') tag = 'h'+t.depth
+      if(t.type==='list') tag = t.ordered?'ol':'ul'
+      if(t.type==='link' && /^https?:\/\//i.test(t.href) && URL.canParse(t.href)) tag = 'a'
+      const node = tag ? element(tag) : parent
+      if(tag==='a') {
+        node.href = t.href
+        node.target = '_blank'
+        node.rel = 'noopener noreferrer'
+      }
+      if(tag==='ol') node.start = t.start
+      if(t.items || t.tokens) render(t.items || t.tokens,node)
+      else if(t.text) node.append(t.text)
+      if(tag) parent.append(node)
+    }
+  }
+  const body = document.createDocumentFragment()
+  try {
+    render(lexer(source,{gfm:true,breaks:true}),body)
+    root.replaceChildren(body)
+  } catch { root.textContent = source }
+}
+
 const hosted=document.documentElement.hasAttribute('data-horizon')
 const {Journal}=await import(hosted?'./portable.js':'./app.js')
-import {request, uuid} from './transport.js'
+import {request, uuid, watch} from './transport.js'
 
-const base = hosted ? '../api/chat/horizon' : '/api/chat/horizon'
+const chatRoot = hosted ? '../api/chat' : '/api/chat'
+const base = chatRoot+'/horizon'
 const branches = new Set(['accepted','needs_user','material_change','outcome'])
 function element(tag, text = '') {
   const node = document.createElement(tag)
@@ -136,12 +189,111 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   function signal(done=false) {
     const next = closed || offline || activity.querySelector('[data-failed]') || deliveries.querySelector('[data-failed]') ? 'error'
       : questions.childElementCount ? 'question'
-      : activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
+      : stream || activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
     if(next===state) return
     state = next
     window.dispatchEvent(new CustomEvent('horizon-state',{detail:next}))
     clearTimeout(doneTimer)
     if(next==='done') doneTimer = setTimeout(()=>signal(),1200)
+  }
+  // Only preview the current route. The journal owns the final answer.
+  // Keep the scroll position pinned; ease only the visible rows into their new positions.
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+  function trackReply(follow) {
+    if(!follow || !stream || reducedMotion.matches) return
+    const anchor = stream.node.previousElementSibling
+    if(!anchor) return
+    const before = anchor.getBoundingClientRect().top
+    return ()=>{
+      if(!anchor.isConnected) return
+      const shift = before-anchor.getBoundingClientRect().top
+      if(Math.abs(shift)<1) return
+      const top = feed.getBoundingClientRect().top
+      for(let row=rows.lastElementChild;row;row=row.previousElementSibling) {
+        if(row.getBoundingClientRect().bottom+shift<top) break
+        row.animate([{translate:`0 ${shift}px`},{translate:'0 0'}],{duration:190,easing:'ease-out'})
+      }
+    }
+  }
+  let stream
+  function observe(run) {
+    if(stream && run && stream.session===run.session_id && !stream.controller.signal.aborted) {
+      if(stream.pending) {
+        stream.pending = false
+        stream.id = run.run_id
+        if(stream.latest?.run_id===stream.id) stream.apply(stream.latest)
+        stream.latest = null
+        return
+      }
+      if(stream.id===run.run_id) return
+    }
+    if(stream) {
+      stream.controller.abort()
+      stream.node.remove()
+      stream = null
+      current.nodes.get(current.speaker)?.classList.add('speaker')
+    }
+    if(!run) return
+    const {session_id:session,run_id:id} = run
+    const controller = new AbortController(), node = element('div')
+    stream = {session,id,controller,node,pending:!id,apply}
+    node.className = 'assistant speaker'
+    node.dataset.thinking = ''
+    const text = element('div'), actions = element('div')
+    actions.className = 'actions'
+    text.className = 'thought'
+    text.setAttribute('aria-hidden','true')
+    for(let i=0;i<3;i++) text.append(element('i'))
+    node.append(text,actions)
+    const follow = atBottom()
+    rows.querySelector('.speaker')?.classList.remove('speaker')
+    rows.append(node)
+    position()
+    if(follow) feed.scrollTop = feed.scrollHeight
+    let revision = -1
+    const path = (hosted?'../':'/')+`api/chat/sessions/${session}/events`
+    function finish() {
+      if(controller.signal.aborted) return
+      controller.abort()
+      // A fresh feed decides whether to reconnect or replace the preview.
+      stream.id = null
+      setTimeout(()=>{if(stream?.controller===controller && !closed) poll()},400)
+    }
+    watch(path,controller.signal,apply).catch(finish)
+    function apply(snapshot) {
+      if(controller.signal.aborted) return
+      if(snapshot.type!=='snapshot' || snapshot.session_id!==session) return finish()
+      // Admission can precede run allocation. Never render an unconfirmed run.
+      if(stream.pending) {
+        const previous = stream.latest
+        stream.latest = snapshot
+        if(snapshot.busy && snapshot.run_id && (!previous?.busy || previous.run_id!==snapshot.run_id)) poll()
+        return
+      }
+      if(snapshot.run_id!==stream.id || !snapshot.busy || snapshot.cancel_requested) return finish()
+      if(!Number.isSafeInteger(snapshot.revision) || snapshot.revision<=revision) return
+      revision = snapshot.revision
+      const body = snapshot.live?.current?.text
+      if(typeof body!=='string' || !body || body===stream.body) return
+      const follow = atBottom()
+      const settle = trackReply(follow)
+      if(!stream.body) {
+        delete node.dataset.thinking
+        node.dataset.streaming = ''
+        text.removeAttribute('aria-hidden')
+      }
+      stream.body = body
+      markdown(text,body)
+      if(!node.isConnected) {
+        rows.querySelector('.speaker')?.classList.remove('speaker')
+        rows.append(node)
+      }
+      signal()
+      window.dispatchEvent(new CustomEvent('horizon-state',{detail:state}))
+      if(follow) feed.scrollTop = feed.scrollHeight
+      settle?.()
+      position()
+    }
   }
   function showRuns(snapshot) {
     const active = (snapshot??[]).filter(r=>uuid.test(r.thread_id) && uuid.test(r.run_id) && (!current.id || current.id===r.thread_id))
@@ -153,17 +305,22 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       const stop = button('Остановить: '+title,async()=>{
         if(closed || stop.disabled || !stop.isConnected) return
         delete stop.dataset.failed
+        stopping.add(run_id)
+        syncSend()
         stop.disabled = true
         signal()
         stop.textContent = 'Останавливается: '+title
         try {
           await api(`/threads/${thread_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true})
-          poll()
+          await poll()
         } catch {
           stop.dataset.failed = 'true'
           stop.disabled = false
           signal()
           stop.textContent = 'Не удалось остановить. Повторить: '+title
+        } finally {
+          stopping.delete(run_id)
+          syncSend()
         }
       })
       activity.append(stop)
@@ -171,6 +328,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(focused) msg.focus({preventScroll:true})
   }
   function updateUnread(n) {
+    unread.style.position = n && current===main && atBottom() ? 'absolute' : ''
     unread.hidden = !n
     unread.textContent = 'Непрочитано: '+n
   }
@@ -201,7 +359,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   const picker = document.querySelector('#file'), send = form.querySelector('#send')
   const attach = button('＋',()=>picker.click())
   attach.setAttribute('aria-label','Прикрепить файлы')
-  form.prepend(attach)
+  quote.className='quote'
+  form.prepend(quote,attach)
   picker.multiple = true
   picker.onchange = ()=>{addFiles(picker.files);picker.value=''}
   function addFiles(files) {
@@ -217,9 +376,40 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   document.addEventListener('drop',e=>{
     if(e.dataTransfer.files.length) {e.preventDefault();addFiles(e.dataTransfer.files)}
   })
+  const arrow = send.querySelector('path'), original = arrow.getAttribute('d')
+  const stopping = new Set()
+  function stopTarget() {
+    if(msg.value.trim() || current.files.length || closed) return
+    return current.runs?.find(r=>r.thread_id===current.id && uuid.test(r.run_id) && (current.id || uuid.test(r.session_id)))
+  }
+  send.addEventListener('click',async e=>{
+    if(send.type!=='button') return
+    e.preventDefault()
+    const run = stopTarget()
+    if(!run || send.disabled) return
+    if(run.thread_id) return activity.children[runs.findIndex(r=>r.run_id===run.run_id)]?.click()
+    const {session_id,run_id} = run
+    stopping.add(run_id)
+    syncSend()
+    try {
+      await api(`/sessions/${session_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true,root:chatRoot})
+    } catch(error) {
+      if(!closed && error.status!==409) announcement.textContent = 'Не удалось остановить ответ. Попробуйте снова.'
+    } finally {
+      if(!closed) await poll()
+      stopping.delete(run_id)
+      syncSend()
+    }
+  })
   function syncSend() {
     attach.disabled = msg.disabled
-    send.disabled = msg.disabled || (!msg.value.trim() && !current.files.length)
+    const run = stopTarget()
+    send.type = run?'button':'submit'
+    send.title = run?'Остановить ответ':'Отправить'
+    send.setAttribute('aria-label',send.title)
+    arrow.setAttribute('d',run?'M6 6H18V18H6Z':original)
+    arrow.style.fill = run?'currentColor':'none'
+    send.disabled = msg.disabled || (run?stopping.has(run.run_id):!msg.value.trim() && !current.files.length)
   }
   const layout = fit
   fit = ()=>{layout();syncSend()}
@@ -317,6 +507,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(closed) return
     closed = true
     clearTimeout(timer)
+    observe(null)
     lifetime.abort()
     signal()
     choice.close()
@@ -344,9 +535,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   window.addEventListener('pagehide',close)
   window.addEventListener('pageshow',e=>{if(e.persisted) location.reload()})
-  async function api(path='', options={}, {expected,discard}={}) {
+  async function api(path='', options={}, {expected,discard,root=base}={}) {
     try {
-      const response = await request(base+path,{...options,signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(15000)])})
+      const response = await request(root+path,{...options,signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(15000)])})
       if(expected && response.status!==expected) throw Error()
       const value = discard ? null : await response.json()
       if(closed) throw Error()
@@ -448,7 +639,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     v.runs = snapshot.active_runs??[]
     if(current!==v || closed) return
     const follow = atBottom() && !v.target
+    const settle = trackReply(follow)
     showQuestions(snapshot.questions??[])
+    const active = v.runs.find(r=>r.thread_id===v.id && uuid.test(r.session_id) && uuid.test(r.run_id))
+    if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until ||
+       fresh.some(e=>e.kind==='assistant' && (e.thread_id??null)===v.id)) observe(active)
     showRuns(v.runs)
     if(Number.isInteger(snapshot.unread)) updateUnread(snapshot.unread)
 
@@ -467,6 +662,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     else if(follow) feed.scrollTop = feed.scrollHeight
     offline = false
     signal(alert?.kind==='assistant' || alert?.kind==='outcome')
+    settle?.()
     requestAnimationFrame(markRead)
   }
   async function poll() {
@@ -506,12 +702,63 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     quote.replaceChildren()
     const event = current.replyEvent
     if(!event) return
-    const prefix = event.source==='telegram'?'Только в веб-чате, не в Telegram: ':'В ответ: '
-    quote.append(element('span',prefix+event.body),button('Убрать цитату',()=>setReply(null)))
+    const author=event.kind==='user'?'Вы':'Кодрик'
+    const title=event.source==='telegram'?author+' · Только в веб-чате, не в Telegram':'В ответ · '+author
+    const preview=element('div')
+    preview.append(element('strong',title),element('span',event.body))
+    const cancel=button('×',()=>setReply(null))
+    cancel.setAttribute('aria-label','Убрать цитату')
+    quote.append(preview,cancel)
+  }
+  const clock=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'})
+  function enableReply(node,event,user){
+    const direction=user?-1:1
+    let start
+    function reset(){
+      start=null
+      node.style.removeProperty('translate')
+      node.classList.remove('dragging')
+    }
+    node.tabIndex=0
+    node.setAttribute('aria-keyshortcuts','Enter')
+    node.setAttribute('aria-description','Enter — ответить на сообщение')
+    node.onkeydown=ev=>{
+      if(ev.target===node && ev.key==='Enter'){ev.preventDefault();setReply(event)}
+    }
+    node.onpointerdown=ev=>{
+      if(!ev.isPrimary || ev.button!==0 || ev.target.closest('button,a,pre,input,table'))return
+      const box=node.getBoundingClientRect()
+      const edge=user?box.right-ev.clientX:ev.clientX-box.left
+      if(edge>Math.min(32,box.width*.45))return
+      start=ev
+      if(ev.pointerType==='mouse')ev.preventDefault()
+      if(node.hasPointerCapture(ev.pointerId)===false && ev.isTrusted)node.setPointerCapture(ev.pointerId)
+    }
+    node.onpointermove=ev=>{
+      if(start?.pointerId!==ev.pointerId)return
+      const dx=direction*(ev.clientX-start.clientX),dy=Math.abs(ev.clientY-start.clientY)
+      if(dy>12 && dy>dx || dx< -8)return reset()
+      if(dx>4 && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+        node.classList.add('dragging')
+        node.style.translate=`${direction*Math.min(48,dx*.7)}px 0`
+      }
+    }
+    node.onpointercancel=node.onlostpointercapture=reset
+    node.onpointerup=ev=>{
+      if(start?.pointerId!==ev.pointerId)return
+      const dx=direction*(ev.clientX-start.clientX),dy=Math.abs(ev.clientY-start.clientY)
+      reset()
+      if(dx>=56 && dx>2*dy)setReply(event)
+    }
   }
   function row(e) {
     const user = e.kind==='user'
     const node = element('div',e.body)
+    if(e.kind==='assistant' || e.kind==='outcome') {
+      const body = element('div')
+      markdown(body,e.body)
+      node.replaceChildren(body)
+    }
     node.className = user?'me':'assistant'
     node.tabIndex = -1
     node.setAttribute('role','group')
@@ -527,12 +774,15 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     const copied = e.source==='telegram'
     if(copied) node.title = 'Из Telegram'
-    const label = copied?'Ответить только в веб-чате':'Ответить'
-    const reply = button('Ответить',()=>setReply(e))
-    if(copied) reply.title = 'Из Telegram · '+label
-    reply.setAttribute('aria-label',label+': '+e.body.slice(0,70))
-    actions.append(reply)
-    node.append(actions)
+    enableReply(node,e,user)
+    if(actions.childElementCount)node.append(actions)
+    if(Number.isFinite(e.created_at)){
+      const date=new Date(e.created_at)
+      const time=element('time',clock.format(date))
+      time.dateTime=date.toISOString()
+      time.title=date.toLocaleString('ru-RU')
+      node.append(time)
+    }
     return node
   }
   const older = button('Загрузить более ранние сообщения',()=>{
@@ -560,13 +810,15 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const visible = new Set(events.map(e=>e.id))
     for(const [id,node] of v.nodes) if(!visible.has(id)) {node.remove();v.nodes.delete(id)}
     const speaker = events.findLast(e=>e.kind!=='user')
+    v.speaker = speaker?.id
     if(restore || !v.nodes.size) rows.replaceChildren()
     events.forEach((e,i)=>{
       if(!v.nodes.has(e.id)) v.nodes.set(e.id,row(e))
       const node = v.nodes.get(e.id)
-      node.classList.toggle('speaker',speaker===e)
+      node.classList.toggle('speaker',speaker===e && !stream)
       if(rows.children[i]!==node) rows.insertBefore(node,rows.children[i]||null)
     })
+    if(stream && rows.lastElementChild!==stream.node) rows.append(stream.node)
     project(all.map(e=>({user:e.kind==='user',text:e.body})),!!v.id)
     more.disabled = false
     menu.querySelector('#save').disabled = !events.length
@@ -590,6 +842,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       current.anchor = rows.contains(document.activeElement)?document.activeElement:null
     }
     questions.replaceChildren()
+    observe(null)
     current = v
     showRuns(v.runs)
     v.target = target
@@ -632,6 +885,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       const ack = await api('/messages',options)
       if(ack.request_id!==payload.request_id || !uuid.test(ack.session_id) || (payload.thread && ack.thread_id!==payload.thread)) throw Error()
       node.remove()
+      if(!stream && (ack.thread_id??null)===current.id && 'run_id' in ack) {
+        observe({session_id:ack.session_id,run_id:null})
+        stream.until = performance.now()+2000
+        signal()
+      }
       poll()
     } catch(error) {
       if(closed) return

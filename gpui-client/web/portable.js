@@ -34,7 +34,11 @@ export function start(){
       canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px'
     }
     ctx.setTransform(scale,0,0,scale,left*scale,top*scale)
-    ctx.fillStyle=gradient;ctx.fillRect(-2,0,48,50)
+    ctx.clearRect(-2,0,48,50)
+    ctx.fillStyle=gradient
+    ctx.beginPath()
+    ctx.roundRect(0,5,43,41,[{x:23,y:25},{x:20,y:23},{x:18,y:17},{x:19,y:16}])
+    ctx.fill()
     for(const x of [12,28]){
       ctx.fillStyle='#f5bde6aa';ctx.beginPath();ctx.ellipse(x<20?8:33,31,3.5,1.8,0,0,2*Math.PI);ctx.fill()
       ctx.fillStyle=ctx.strokeStyle='#1e2030';ctx.beginPath()
