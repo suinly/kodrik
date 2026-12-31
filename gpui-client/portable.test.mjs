@@ -17,11 +17,13 @@ test('Blob blends expressions from the current pose, including interrupted sleep
   assert.equal(typeof BlobFace,'function')
   const face=new BlobFace()
   face.step('done',1,80)
+  assert.equal(face.smile,0,'completion alone must not trigger a smile')
+  face.step('happy',1,80)
   assert.ok(face.smile>0 && face.smile<1)
   const partial=face.smile
-  face.step('error',1,16)
+  face.step('worried',1,16)
   assert.ok(face.smile>0 && face.smile<partial && face.worry>0)
-  for(let i=0;i<60;i++)face.step('error',1,16)
+  for(let i=0;i<60;i++)face.step('worried',1,16)
   assert.equal(face.smile,0)
   face.step('sleep',0,100)
   assert.ok(face.open>0 && face.open<1)
@@ -61,4 +63,12 @@ test('reduced motion clears both cue pose and momentum',()=>{
     assert.equal(face.step('working',1,16),false)
     assert.deepEqual(face,new BlobFace())
   }
+})
+
+test('technical errors return the face to neutral instead of signalling worry',()=>{
+  const face=new BlobFace()
+  face.step('worried',1,800)
+  assert.equal(face.worry,1)
+  face.step('error',1,800)
+  assert.equal(face.worry,0)
 })

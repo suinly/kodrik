@@ -25,6 +25,8 @@ pub(crate) enum PartialStatus {
 pub(crate) struct Partial {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emotion: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emotions: Vec<(usize, String)>,
     pub attempt: u64,
     pub text: String,
     pub status: PartialStatus,
@@ -275,18 +277,21 @@ impl SqliteSessionStore {
         text: String,
         status: PartialStatus,
     ) -> anyhow::Result<()> {
-        self.save_preview(id, attempt, text, status, String::new(), None)
-            .await
+        self.save_preview(
+            id,
+            Partial {
+                attempt,
+                text,
+                status,
+                preview: String::new(),
+                emotion: None,
+                emotions: Vec::new(),
+            },
+        )
+        .await
     }
-    async fn save_preview(
-        &self,
-        id: &str,
-        attempt: u64,
-        text: String,
-        status: PartialStatus,
-        preview: String,
-        emotion: Option<String>,
-    ) -> anyhow::Result<()> {
+    pub(crate) async fn save_preview(&self, id: &str, current: Partial) -> anyhow::Result<()> {
+        let attempt = current.attempt;
         let id = id.to_owned();
         self.with_connection(move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -314,13 +319,7 @@ impl SqliteSessionStore {
                 old.status = PartialStatus::Interrupted;
                 live.interrupted = Some(old);
             }
-            live.current = Some(Partial {
-                emotion,
-                preview,
-                attempt,
-                text,
-                status,
-            });
+            live.current = Some(current);
             tx.execute(
                 "UPDATE runs SET live=?2 WHERE id=?1",
                 params![id, serde_json::to_vec(&live)?],
@@ -544,13 +543,18 @@ where
                 if let Some(ch)=&channel && text.len()!=before {
                     ch.send_replace(Some((run.id.clone(), Partial {
                         attempt: run.model_attempts, text:text.clone(), status:PartialStatus::Active,
-                        preview:String::new(), emotion:parser.as_ref().and_then(|p|p.emotion.clone()),
+                        preview:String::new(), emotions:parser.as_ref().map(|p|p.changes.clone()).unwrap_or_default(),
+                        emotion:parser.as_ref().and_then(|p|p.emotion.clone()),
                     })));
                 }
             },
             _=tick.tick()=>if changed || !pending.is_empty() {
                 changed=false;
-                store.save_preview(&run.id,run.model_attempts,text.clone(),PartialStatus::Active,preview.clone(),parser.as_ref().and_then(|p|p.emotion.clone())).await?;
+                store.save_preview(&run.id, Partial {
+                    attempt: run.model_attempts, text:text.clone(), status:PartialStatus::Active,
+                    preview:preview.clone(), emotions:parser.as_ref().map(|p|p.changes.clone()).unwrap_or_default(),
+                        emotion:parser.as_ref().and_then(|p|p.emotion.clone()),
+                }).await?;
                 if pending.is_empty(){continue;}
                 if let Some(tx)=progress {let _=tx.try_send(super::AgentEvent::TextDelta(std::mem::take(&mut pending)));}else{pending.clear();}
             },
@@ -559,16 +563,22 @@ where
     while let Ok(event) = events.try_recv() {
         collect_event(event, &mut parser, &mut text, &mut pending, progress);
     }
+    let mut emotions = Vec::new();
     let emotion = parser.as_ref().and_then(|p| p.emotion.clone());
-    if let Some(parser) = parser {
+    if let Some(mut parser) = parser {
+        emotions = std::mem::take(&mut parser.changes);
         let tail = parser.finish();
         text.push_str(&tail);
         pending.push_str(&tail);
         if let Ok((messages, _)) = &mut result {
             for message in messages {
                 if let Message::Assistant(a) = message {
-                    let mut cues = emotion::Cues::default();
-                    a.content = cues.push(&a.content) + &cues.finish();
+                    if a.is_intermediate() {
+                        let mut cues = emotion::Cues::default();
+                        a.content = cues.push(&a.content) + &cues.finish();
+                    } else {
+                        (a.content, emotions) = emotion::Cues::clean(&a.content);
+                    }
                 }
             }
         }
@@ -583,15 +593,18 @@ where
     store
         .save_preview(
             &run.id,
-            run.model_attempts,
-            text,
-            if result.is_ok() {
-                PartialStatus::Ready
-            } else {
-                PartialStatus::Interrupted
+            Partial {
+                attempt: run.model_attempts,
+                text,
+                status: if result.is_ok() {
+                    PartialStatus::Ready
+                } else {
+                    PartialStatus::Interrupted
+                },
+                preview: String::new(),
+                emotion,
+                emotions,
             },
-            String::new(),
-            emotion,
         )
         .await?;
     if let Some(ch) = channel {
@@ -1196,6 +1209,40 @@ mod tests {
         assert_eq!(
             serde_json::to_value(view.session.messages()).unwrap(),
             serde_json::to_value(session.messages()).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_emotions_use_clean_final_markdown_utf16_offsets() {
+        let (_dir, store, mut session, mut cp) = seeded().await;
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let (messages, ()) = collect_generation(&store, &cp.record, None, rx, true, async move {
+            tx.send(crate::agent::AgentEvent::TextDelta("[emotion:happy]preview".into())).await.unwrap();
+            Ok((vec![Message::Assistant(crate::agent::AssistantMessage {
+                phase: None,
+                content: "🚀 [emotion:happy]**да**[emotion:worried]界[emotion:neutral]![emotion:happy]".into(),
+            })], ()))
+        }).await.unwrap();
+        for message in messages {
+            let Message::Assistant(a) = &message else {
+                panic!()
+            };
+            assert_eq!(a.content, "🚀 **да**界!");
+            session.push(message);
+        }
+        cp.save(&session, RunPhase::Completed, None).await.unwrap();
+        let current = store
+            .run_view(&cp.record.id)
+            .await
+            .unwrap()
+            .live
+            .current
+            .unwrap();
+        assert_eq!(current.status, PartialStatus::Committed);
+        assert_eq!(current.emotion.as_deref(), Some("happy"));
+        assert_eq!(
+            serde_json::to_value(current).unwrap()["emotions"],
+            serde_json::json!([[3, "happy"], [9, "worried"], [10, "neutral"]])
         );
     }
 

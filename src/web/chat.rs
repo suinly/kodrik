@@ -1082,7 +1082,7 @@ async fn stop_exact(
             && partial.attempt == run.model_attempts
         {
             chat.sessions
-                .save_live(&run_id, partial.attempt, partial.text, partial.status)
+                .save_preview(&run_id, partial)
                 .await
                 .map_err(internal)?;
         }

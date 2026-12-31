@@ -3,10 +3,29 @@ import {lexer} from './marked.js'
 // Only build known DOM elements. Raw HTML and remote images stay inert.
 const tags = new Map(Object.entries({paragraph:'p',strong:'strong',em:'em',del:'del',
   blockquote:'blockquote',list_item:'li',codespan:'code',br:'br',hr:'hr'}))
-function markdown(root, source) {
+function markdown(root, source, cues) {
+  // Walk the original Markdown in token order, skipping delimiters and link URLs.
+  let cursor=0, index=0, mood='neutral'
+  function appendText(node,text,start) {
+    if(start<0 || !cues?.length) return node.append(text)
+    const end=start+text.length
+    while(start<end) {
+      while(index<cues.length && cues[index][0]<=start) mood=cues[index++][1]
+      const stop=Math.min(end,cues[index]?.[0]??end)
+      const part=source.slice(start,stop)
+      if(['happy','worried','surprised'].includes(mood)) {
+        const span=element('span',part)
+        span.dataset.emotion=mood
+        node.append(span)
+      } else node.append(part)
+      start=stop
+    }
+  }
   root.className = 'markdown'
   function render(tokens, parent) {
     for(const t of tokens) {
+      const start=cues?.length && t.raw ? source.indexOf(t.raw,cursor) : -1
+      if(start>=0) cursor=start
       if(t.type==='space') continue
       if(t.type==='table') {
         const table = element('table')
@@ -18,12 +37,14 @@ function markdown(root, source) {
             row.append(td)
           }
         }
+        if(start>=0) cursor=start+t.raw.length
         parent.append(table)
         continue
       }
       if(t.type==='code') {
         const pre = element('pre')
         pre.append(element('code',t.text))
+        if(start>=0) cursor=start+t.raw.length
         parent.append(pre)
         continue
       }
@@ -39,7 +60,8 @@ function markdown(root, source) {
       }
       if(tag==='ol') node.start = t.start
       if(t.items || t.tokens) render(t.items || t.tokens,node)
-      else if(t.text) node.append(t.text)
+      else if(t.text) appendText(node,t.text,start<0 || !t.raw.includes(t.text) ? -1 : start+t.raw.indexOf(t.text))
+      if(start>=0) cursor=start+t.raw.length
       if(tag) parent.append(node)
     }
   }
@@ -197,12 +219,13 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const next = closed || offline || activity.querySelector('[data-failed]') || deliveries.querySelector('[data-failed]') ? 'error'
       : questions.childElementCount ? 'question'
       : stream || activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
-    if(next!=='working' || stopping.has(stream?.id)) cue('neutral')
+    if(next==='idle' && state==='done' && doneTimer) return
+    if((next!=='working' && next!=='done') || stopping.has(stream?.id) || (state==='done' && next==='working')) cue('neutral')
     if(next===state) return
     state = next
     window.dispatchEvent(new CustomEvent('horizon-state',{detail:next}))
     clearTimeout(doneTimer)
-    if(next==='done') doneTimer = setTimeout(()=>signal(),1200)
+    if(next==='done') doneTimer = setTimeout(()=>{doneTimer=null;signal()},2000)
   }
   // Only preview the current route. The journal owns the final answer.
   // Keep the scroll position pinned; ease only the visible rows into their new positions.
@@ -242,9 +265,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       current.nodes.get(current.speaker)?.classList.add('speaker')
     }
     if(!run) return
+    cue('neutral')
     const {session_id:session,run_id:id} = run
     const controller = new AbortController(), node = element('div')
-    controller.signal.addEventListener('abort',()=>cue('neutral'),{once:true})
     stream = {session,id,controller,node,pending:!id,apply}
     node.className = 'assistant speaker'
     node.dataset.thinking = ''
@@ -265,7 +288,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(controller.signal.aborted) return
       controller.abort()
       // A fresh feed decides whether to reconnect or replace the preview.
-      stream.id = null
       setTimeout(()=>{if(stream?.controller===controller && !closed) poll()},400)
     }
     watch(path,controller.signal,apply,{'X-Horizon-Stream':'1'}).catch(finish)
@@ -325,7 +347,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       const stop = button('Остановить: '+title,async()=>{
         if(closed || stop.disabled || !stop.isConnected) return
         delete stop.dataset.failed
-        stopping.add(run_id)
+        if(stream?.id===run_id && stream.body) stream.hold=performance.now()+3000
+    stopping.add(run_id)
         syncSend()
         stop.disabled = true
         signal()
@@ -409,12 +432,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(!run || send.disabled) return
     if(run.thread_id) return activity.children[runs.findIndex(r=>r.run_id===run.run_id)]?.click()
     const {session_id,run_id} = run
+    if(stream?.id===run_id && stream.body) stream.hold=performance.now()+3000
     stopping.add(run_id)
     signal()
     syncSend()
     try {
       await api(`/sessions/${session_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true,root:chatRoot})
     } catch(error) {
+      if(stream?.id===run_id) stream.hold=false
       if(!closed && error.status!==409) announcement.textContent = 'Не удалось остановить ответ. Попробуйте снова.'
     } finally {
       if(!closed) await poll()
@@ -664,8 +689,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const settle = trackReply(follow)
     showQuestions(snapshot.questions??[])
     const active = v.runs.find(r=>r.thread_id===v.id && uuid.test(r.session_id) && uuid.test(r.run_id))
-    if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until ||
-       fresh.some(e=>e.kind==='assistant' && (e.thread_id??null)===v.id)) observe(active)
+    const answered = (reset ? pending : fresh).some(e=>e.kind==='assistant' && (e.thread_id??null)===v.id)
+    // Stop can retire the run before the saved answer reaches the feed.
+    if(stream?.hold && !answered && (!active || active.run_id===stream.id)) {
+      stream.controller.abort()
+    } else if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until || answered) observe(active)
     showRuns(v.runs)
     if(Number.isInteger(snapshot.unread)) updateUnread(snapshot.unread)
 
@@ -684,7 +712,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     else if(follow) feed.scrollTop = feed.scrollHeight
     offline = false
     signal(!alert?.stopped && (alert?.kind==='assistant' || alert?.kind==='outcome'))
-    if(state==='done') cue(alert?.emotion)
+    if(state==='done' && alert) cue(alert.emotion)
     settle?.()
     requestAnimationFrame(markRead)
   }
@@ -711,7 +739,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       connection.replaceChildren('Нет связи. Не удалось обновить ленту.',button('Повторить',poll))
       fit()
     }
-    timer = setTimeout(poll,2500)
+    timer = setTimeout(poll,stream?.hold>performance.now() && !offline ? 400 : 2500)
   }
   window.addEventListener('online',()=>{if(!closed && timeline) poll()})
   function setReply(event) {
@@ -761,10 +789,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(ev.target===node && ev.key==='Enter'){ev.preventDefault();setReply(event)}
     }
     node.onpointerdown=ev=>{
-      if(!ev.isPrimary || ev.button!==0 || ev.target.closest('button,a,pre,input,table'))return
+      if(ev.pointerType!=='touch' || !ev.isPrimary || ev.button!==0 || ev.target.closest('button,a,pre,input,table'))return
       reset()
       start=ev
-      if(ev.pointerType==='mouse')ev.preventDefault()
       if(node.hasPointerCapture(ev.pointerId)===false && ev.isTrusted)node.setPointerCapture(ev.pointerId)
     }
     node.onpointermove=ev=>{
@@ -807,7 +834,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const node = element('div',e.body)
     if(e.kind==='assistant' || e.kind==='outcome') {
       const body = element('div')
-      markdown(body,e.body)
+      markdown(body,e.body,e.emotions)
       node.replaceChildren(body)
       if(e.stopped) {
         const label = element('small','Остановлено')
@@ -905,6 +932,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       current.anchor = rows.contains(document.activeElement)?document.activeElement:null
     }
     questions.replaceChildren()
+    cue('neutral')
     observe(null)
     current = v
     showRuns(v.runs)

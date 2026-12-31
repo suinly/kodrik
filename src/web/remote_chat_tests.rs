@@ -2071,6 +2071,7 @@ async fn incremental_events_keep_complete_history_and_transmit_only_changes() {
     let live = Live {
         current: Some(Partial {
             emotion: None,
+            emotions: Vec::new(),
             preview: String::new(),
             attempt: 1,
             text: "x".repeat(32 * 1024),

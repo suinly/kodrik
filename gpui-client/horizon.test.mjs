@@ -138,6 +138,9 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
   await page.mouse.down()
   await page.mouse.move(x+80,y+14,{steps:5})
   await page.mouse.up()
+  assert.match(await page.evaluate(()=>getSelection().toString()),/Secret/)
+  assert.ok(!await cancelReply.isVisible())
+  await progressRow.press('Enter')
   assert.ok(await page.locator("form").getByText("Secret progress").isVisible())
   await msg.press('Enter')
   await click('Повторить отправку')
@@ -180,8 +183,10 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const events=Array.from({length:220},(_,i)=>({id:id(),seq:i+1,kind:'assistant',body:`History ${i}`}))
   const branch={id:id(),seq:221,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
   events[210].body='## Header\n\n- **Bold** `code`\n\n[Good](https://example.com) [Bad](javascript:alert) <img src=x>'
+  events[210].emotions=[[3,'worried'],[events[210].body.indexOf('Bold'),'happy'],[events[210].body.indexOf('`'),'neutral']]
   events.push(branch)
   const writes=[], stops=[], reads=[], errors=[]
+  const live={session_id:id(),run_id:id(),thread_id:null}
   let runs=tasks, unread=3, questions=[], echo=false
   const base='/api/chat/horizon'
   const server=createServer(async(req,res)=>{
@@ -196,6 +201,10 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
       const page=source.slice(start,start+100)
       return json({events:echo&&!page.length?[source.at(-1)]:page,has_more:start+100<source.length,
         cursor:page.at(-1)?.id??q.get('after'),active_runs:runs,questions,unread})
+    }
+    if(pathname===`/api/chat/sessions/${live.session_id}/events`) {
+      res.writeHead(200,{'Content-Type':'text/event-stream'})
+      return res.write(`data: ${JSON.stringify({...live,type:'snapshot',busy:true,revision:1,live:{current:{text:'Partial reply'}}})}\n\n`)
     }
     if(req.method==='POST' && pathname.endsWith('/stop')) {
       stops.push(pathname)
@@ -245,6 +254,9 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await click('Открыть единый диалог')
   await initialRead
   assert.equal(await page.locator('article h2').count(),1)
+  assert.equal(await page.locator('article h2 [data-emotion=worried]').count(),1)
+  assert.equal(await page.locator('article strong [data-emotion=happy]').count(),1)
+  assert.equal(await page.locator('article code [data-emotion]').count(),0)
   assert.equal(await page.locator('article li strong').count(),1)
   assert.equal(await page.locator('article a[href^="https://example.com"]').count(),1)
   assert.equal(await page.locator('article img,article a[href^="javascript:"]').count(),0)
@@ -329,6 +341,18 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await poll()
   await page.locator('article').getByText(/^Already visible/).waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
+  questions=[]
+  runs=[live]
+  await msg.fill('')
+  await poll()
+  await page.locator('[data-streaming]').waitFor()
+  await click('Остановить ответ')
+  await page.getByRole('button',{name:'Остановить ответ'}).waitFor({state:'hidden'})
+  assert.ok(await page.locator('article').getByText('Partial reply').isVisible(),'keep preview until history catches up')
+  events.push({id:id(),seq:224,kind:'assistant',body:'Partial reply',stopped:true})
+  await poll()
+  await page.locator('.stopped').waitFor()
+  assert.equal(await page.locator('article').getByText('Partial reply').count(),1)
   const states=await page.evaluate(()=>window.states)
   for(const name of ['working','error','idle','question','done']) assert.ok(states.includes(name),states.join(','))
   assert.deepEqual(errors,[])

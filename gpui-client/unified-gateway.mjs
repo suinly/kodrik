@@ -400,9 +400,10 @@ try {
         await page.mouse.move(x,y)
         await page.mouse.down()
         await page.mouse.move(x+dx,y,{steps:5})
-        assert.ok(await icon(),`reply icon beside ${selector}`)
-        if(process.env.SWIPE_CAPTURE)await page.screenshot({path:`target/hold${selector}.png`})
+        assert.ok(!await icon(),'mouse drag must not start a reply')
         await page.mouse.up()
+        assert.equal(await page.locator('form .quote').innerText(),'')
+        await feed.locator(selector).press('Enter')
       }
       assert.ok((await page.locator('form').innerText()).includes(expected),`reply from center of ${selector}`)
       if(selector==='.me'){
@@ -510,12 +511,21 @@ try {
       await interrupted.waitFor({timeout:3500})
       assert.ok((await interrupted.innerText()).startsWith(shown))
       assert.equal(await interrupted.locator('.stopped').innerText(),'Остановлено')
+      if(checkFaces){
+        const phrase=interrupted.locator('[data-emotion=surprised]')
+        assert.equal(await phrase.count(),1,'stopped reply keeps its first cue')
+        assert.match(await phrase.innerText(),/^Synthetic/)
+        await phrase.hover()
+      }
       await quote.waitFor({timeout:3000})
       assert.equal(await quote.locator('strong').innerText(),'Кодрик')
       assert.match(await quote.locator('span').innerText(),/Synthetic local response/)
       assert.equal(await quote.count(),1)
     }
     if(checkFaces){
+      const replay=feed.locator('.assistant .markdown').filter({hasText:'Synthetic local response for Horizon streaming and reconnect testing.'}).first()
+      assert.equal((await replay.locator('[data-emotion=surprised]').innerText()).trim(), 'Synthetic local response')
+      assert.equal((await replay.locator('[data-emotion=happy]').innerText()).trim(), 'for Horizon streaming and')
       await msg.fill('Instant worried reply')
       await msg.press('Enter')
       await feed.getByText('Коротко.',{exact:true}).first().waitFor({timeout:4500})

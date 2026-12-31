@@ -53,8 +53,8 @@ export class BlobFace {
     blend('cross',mood==='cross'?4.7:0,mood==='cross'?65:30)
     blend('blush',Number(mood==='happy' || mood==='pet'),42)
     blend('open',still?1:lids,mood==='sleep'?135:lids?28:12)
-    blend('smile',Number(['done','happy','grin'].includes(mood)),30)
-    blend('worry',Number(mood==='error' || mood==='worried'),50)
+    blend('smile',Number(['happy','grin'].includes(mood)),30)
+    blend('worry',Number(mood==='worried'),50)
     return moving
   }
 }

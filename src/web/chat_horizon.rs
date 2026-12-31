@@ -184,13 +184,15 @@ fn page(
         && db.table_exists(None, "runs")?
     {
         (
-            "s.status IS 'Cancelled', CASE WHEN s.status='Done' THEN json_extract(run.live,'$.current.emotion') END",
+            "s.status IS 'Cancelled', CASE WHEN s.status='Done' THEN json_extract(run.live,'$.current.emotion') END,
+             CASE WHEN s.status='Done' OR (s.status='Cancelled' AND e.body=json_extract(run.live,'$.current.text'))
+                  THEN json_extract(run.live,'$.current.emotions') END",
             "LEFT JOIN horizon_requests result ON result.outcome_id=e.id
              LEFT JOIN submissions s ON s.request_id=result.request_id AND s.conversation_id=result.session_id
              LEFT JOIN runs run ON run.id=s.run_id AND run.conversation_id=s.conversation_id",
         )
     } else {
-        ("0,NULL", "")
+        ("0,NULL,NULL", "")
     };
     let sql = format!("SELECT e.id,e.seq,e.thread_id,t.title,e.kind,e.body,e.created_at,({IMPORTED}),
         parent.id,parent.kind,substr(parent.body,1,180),{outcome_fields}
@@ -214,6 +216,11 @@ fn page(
         if row.get::<_,bool>(11)? {event["stopped"]=json!(true);}
         if let Some(emotion) = row.get::<_,Option<String>>(12)? {
             event["emotion"] = json!(emotion);
+        }
+        if let Some(raw) = row.get::<_,Option<String>>(13)?
+            && let Ok(changes @ Value::Array(_)) = serde_json::from_str(&raw)
+        {
+            event["emotions"] = changes;
         }
         Ok(event)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;

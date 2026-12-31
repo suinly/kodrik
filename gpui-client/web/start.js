@@ -61,10 +61,23 @@ window.ready=host=>queueMicrotask(()=>{
  let left=0, top=0, visible=false, dx=0, dy=0, open=1, asleep=false;
  let gazeFrame=0, targetX=0, targetY=0, lastTick=0, followingMouse=false;
  const active=()=>visible && !document.hidden && !reduce.matches;
+ let hoveredPhrase=null;
+ function hoverPhrase(event){
+  if(event.pointerType!=='mouse')return;
+  const target=event.type==='pointerout'?event.relatedTarget:event.target;
+  const phrase=target?.closest?.('[data-emotion]')??null;
+  if(phrase===hoveredPhrase)return;
+  hoveredPhrase=phrase;
+  draw();
+ }
+ rows.addEventListener('pointerover',hoverPhrase);
+ rows.addEventListener('pointerout',hoverPhrase);
  function draw(){
   if(!visible || document.hidden)return;
-  const mood=unified && phase==='done'?emotion:phase==='working' && emotion!=='neutral'?emotion:phase;
-  host.place(left,top,dx,dy,open,true,active() && (mood==='done' || mood==='happy'),
+  const replay=hoveredPhrase?.isConnected && (phase==='idle' || phase==='done');
+  const mood=replay?hoveredPhrase.dataset.emotion:
+    unified && phase==='done'?emotion:phase==='working' && emotion!=='neutral'?emotion:phase;
+  host.place(left,top,dx,dy,open,true,active() && mood==='happy',
     !active()?'static':asleep?'sleep':mood);
  }
  function aim(x,y){
@@ -75,7 +88,8 @@ window.ready=host=>queueMicrotask(()=>{
  function glide(now){
   gazeFrame=0;
   if(!active())return;
-  const step=1-Math.exp(-Math.max(0,now-lastTick)/75);
+  const elapsed=Math.max(0,now-lastTick);
+  const step=1-Math.exp(-elapsed/75);
   lastTick=now;
   dx+=(targetX-dx)*step;dy+=(targetY-dy)*step;
   if(Math.hypot(targetX-dx,targetY-dy)<0.025){dx=targetX;dy=targetY}
@@ -131,7 +145,8 @@ window.ready=host=>queueMicrotask(()=>{
  }
  function setPhase(next){
   if(!Object.hasOwn(states,next))return;
-  if(next!=='working'){waitingForUserRow=false;emotion='neutral'}
+  if(next!=='working')waitingForUserRow=false;
+  if(next!=='working' && next!=='done')emotion='neutral';
   const pending=next==='working' && (waitingForUserRow || !rows.lastElementChild?.matches('.assistant:not([data-thinking])'));
   if(unified && rows.classList.contains('pending')!==pending){
    const follow=atBottom();rows.classList.toggle('pending',pending);
@@ -140,7 +155,7 @@ window.ready=host=>queueMicrotask(()=>{
   if(phase!==next){
    clearTimeout(finishTimer);phase=next;followingMouse=false;
    activity.textContent=states[next];
-   if(next==='done')finishTimer=setTimeout(()=>setPhase('idle'),850);
+   if(next==='done')finishTimer=setTimeout(()=>setPhase('idle'),unified?2000:850);
    wake();
   }
   position();
@@ -201,25 +216,6 @@ window.ready=host=>queueMicrotask(()=>{
  });
  host.hit?.addEventListener('pointerleave',e=>{if(e.pointerType!=='mouse'){followingMouse=false;position()}});
  document.documentElement.addEventListener('pointerleave',()=>{followingMouse=false;position()});
- function read(last,bounds){
-  if(!last?.matches('.assistant:not([data-thinking])'))return aim(0,-3);
-  let node=last.firstChild;
-  if(node?.classList?.contains('markdown')){
-   const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
-   let next;while((next=walker.nextNode()))if(next.data.trim())node=next;
-  }
-  if(!node)return aim(0,-3);
-  if(node.nodeType!==Node.TEXT_NODE)return aim(0,0);
-  const word=/\S+$/.exec(node.data.trimEnd());
-  if(!word)return aim(0,0);
-  const range=document.createRange();
-  range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);
-  const box=Array.from(range.getClientRects()).findLast(r=>r.bottom>bounds.top && r.top<bounds.bottom);
-  if(!box)return aim(0,0);
-  const x=(box.left+box.width/2-left-21)/last.clientWidth;
-  const y=box.top+box.height/2-top-25;
-  aim(Math.max(-1,Math.min(4,6*x-0.8)),Math.max(-3,Math.min(0,y/17))+Math.max(0,x));
- }
  function position(){
   cancelAnimationFrame(frame);
   frame=requestAnimationFrame(()=>{
@@ -259,7 +255,7 @@ window.ready=host=>queueMicrotask(()=>{
    if(!visible)return;
    if(active() && !asleep){
     if(unified && pending)ponder();
-    else if(phase==='working')read(last,bounds);
+    else if(phase==='working')aim(2.8,-2.1);
     else if(!followingMouse && !looking){if(typing())watchCaret();else aim(0,0)}
    }
    draw();
