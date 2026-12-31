@@ -30,9 +30,8 @@ async fn start(f: &Fixture) -> (String, String) {
     (task["thread_id"].as_str().unwrap().into(), session.into())
 }
 
-async fn active(f: &Fixture) -> Value {
-    let page = f
-        .request(Method::GET, "horizon/feed")
+async fn feed(f: &Fixture) -> Value {
+    f.request(Method::GET, "horizon/feed")
         .send()
         .await
         .unwrap()
@@ -40,8 +39,11 @@ async fn active(f: &Fixture) -> Value {
         .unwrap()
         .json::<Value>()
         .await
-        .unwrap();
-    page["active_runs"].clone()
+        .unwrap()
+}
+
+async fn active(f: &Fixture) -> Value {
+    feed(f).await["active_runs"].clone()
 }
 
 async fn wait_run(f: &Fixture, thread: &str) -> String {
@@ -151,4 +153,85 @@ fn horizon_control_recovers_same_active_run_after_restart() {
         ));
         assert_eq!(active(&f).await, json!([]));
     });
+}
+
+#[tokio::test]
+async fn horizon_stale_telegram_reply_after_web_answer_cannot_resume_another_thread() {
+    use crate::agent::tools::ask_user::Answer;
+
+    let root = tempfile::tempdir().unwrap();
+    let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
+    let (a, first) = start(&f).await;
+    let (b, second) = start(&f).await;
+    f.request(Method::PUT, "horizon/telegram")
+        .json(&json!({"enabled":true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    for (thread, session, message) in [(&a, &first, 101), (&b, &second, 102)] {
+        post(
+            &f,
+            "horizon/messages",
+            json!({"thread":thread,"request_id":Uuid::new_v4(),"text":"post an async question"}),
+        )
+        .await;
+        f.idle(session).await;
+        assert!(
+            f.owner
+                .publish_horizon(|_| async { Ok(message) })
+                .await
+                .unwrap()
+        );
+    }
+    let before = feed(&f).await;
+    let questions = before["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2);
+    let id = |thread: &str| {
+        questions.iter().find(|q| q["thread_id"] == thread).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap()
+    };
+    let (old, live) = (id(&a), id(&b));
+    post(
+        &f,
+        &format!("horizon/questions/{old}"),
+        json!({"kind":"choice","index":1}),
+    )
+    .await;
+    f.idle(&first).await;
+
+    let reply = |message, expected| {
+        f.owner.answer_horizon(
+            "telegram:main:42:42",
+            message,
+            expected,
+            Answer::Choice { index: 1 },
+        )
+    };
+    // Neither a plain reply nor a button may fall back to the remaining question.
+    assert!(!reply(101, None).await.unwrap());
+    assert!(!reply(101, Some(old)).await.unwrap());
+    assert!(!reply(101, Some(live)).await.unwrap());
+    assert!(reply(102, Some(live)).await.unwrap());
+    f.idle(&second).await;
+
+    let after = feed(&f).await;
+    assert_eq!(after["questions"], json!([]));
+    for thread in [a, b] {
+        assert_eq!(
+            after["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["thread_id"] == thread && e["body"] == "Answer received: South")
+                .count(),
+            1,
+            "{after}"
+        );
+    }
 }
