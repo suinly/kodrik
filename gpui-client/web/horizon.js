@@ -255,7 +255,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   function signal(done=false) {
     const next = closed || offline || activity.querySelector('[data-failed]') || deliveries.querySelector('[data-failed]') ? 'error'
-      : questions.childElementCount ? 'question'
+      : questions.childElementCount || approvals.childElementCount ? 'question'
       : stream || activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
     if(next==='idle' && state==='done' && doneTimer) return
     if((next!=='working' && next!=='done') || stopping.has(stream?.id) || (state==='done' && next==='working')) cue('neutral')
@@ -410,6 +410,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   function updateUnread(n) {
     unread.style.position = n && current===main && atBottom() ? 'absolute' : ''
+    document.title = (n ? `(${n}) ` : '')+'Горизонт · Кодрик'
+    if(!n) {
+      notices.replaceChildren()
+      readError.replaceChildren()
+    }
     unread.hidden = !n
     unread.textContent = 'Непрочитано: '+n
   }
@@ -524,6 +529,22 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     })
     fit()
   }
+  const approvals = hint()
+  function showApprovals(snapshot) {
+    const pending = snapshot.filter(r=>r.approval_required && uuid.test(r.session_id))
+    const key = JSON.stringify(pending)
+    if(approvals.dataset.key===key) return
+    approvals.dataset.key = key
+    approvals.replaceChildren()
+    for(const run of pending) {
+      const link = element('a','Требуется подтверждение: '+(run.title||'Кодрик'))
+      link.href = legacy.href+'/'+run.session_id
+      link.target = '_blank'
+      link.rel = 'noopener'
+      link.style.color = 'var(--link)'
+      approvals.append(link)
+    }
+  }
   const questions = hint(), cards = new Map(), resolved = new Set()
   questions.style.maxHeight = '30dvh'
   function removeCard(card) {
@@ -597,7 +618,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     signal()
     choice.close()
     choice.replaceChildren()
-    unread.hidden = true
+    updateUnread(0)
     older.hidden = true
     for(const v of views.values()) v.files = []
     dialog.close()
@@ -606,7 +627,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     query.value = ''
     results.replaceChildren()
     cards.clear()
-    for (const node of [questions,rows,connection,deliveries,quote,latest,activity,attachments,notices,announcement,readError]) node.replaceChildren()
+    for (const node of [approvals,questions,rows,connection,deliveries,quote,latest,activity,attachments,notices,announcement,readError]) node.replaceChildren()
     msg.value = ''
     search.hidden = msg.disabled = home.disabled = true
     home.textContent = 'Кодрик'
@@ -732,10 +753,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(stream?.hold && !answered && (!active || active.run_id===stream.id)) {
       stream.controller.abort()
     } else if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until || answered) observe(active)
+    showApprovals(v.runs)
     showRuns(v.runs)
     if(Number.isInteger(snapshot.unread)) updateUnread(snapshot.unread)
 
-    const alert = fresh.findLast(e=>['assistant','needs_user','material_change','outcome'].includes(e.kind))
+    const alert = fresh.findLast(e=>e.source!=='telegram' && ['assistant','needs_user','material_change','outcome'].includes(e.kind))
     if(alert && alert.seq>alertedThrough && snapshot.unread!==0) {
       if(follow) {
         notices.replaceChildren()

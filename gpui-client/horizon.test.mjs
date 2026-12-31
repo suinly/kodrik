@@ -356,7 +356,21 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await poll()
   await page.getByText('Новое: Finished one.txt').waitFor()
   assert.equal(reads.length,1)
-  await click('Скрыть уведомление')
+  unread=0 // The other device read through the outcome.
+  await poll()
+  await page.getByText(/^Новое:/).waitFor({state:'hidden',timeout:1200})
+  assert.equal(await page.title(),'Горизонт · Кодрик')
+  events.push({...event,id:id(),seq:223,source:'telegram',kind:'assistant',thread_id:null,body:'Already delivered'})
+  unread=1
+  await poll()
+  await page.getByText('Непрочитано: 1').waitFor()
+  assert.equal(await page.getByText(/^Новое:/).count(),0)
+  const approval={...tasks[0],session_id:id(),approval_required:true}
+  runs=[approval]
+  await poll()
+  const review=page.getByRole('link',{name:'Требуется подтверждение: Board'})
+  assert.equal(await review.evaluate(a=>a.pathname),'/app/chat/'+approval.session_id)
+  runs=[]
   echo=true
   questions=[{id:id(),prompt:'Next?',options:[]}]
   await poll()
@@ -365,9 +379,9 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const read=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
   await click('Непрочитано: 1')
   await read
-  assert.deepEqual(reads.at(-1),{event_id:event.id})
+  assert.deepEqual(reads.at(-1),{event_id:events.at(-1).id})
   echo=false
-  events.push({id:id(),seq:223,kind:'assistant',body:'Already visible'})
+  events.push({id:id(),seq:224,kind:'assistant',body:'Already visible'})
   unread=1
   await poll()
   await page.locator('article').getByText(/^Already visible/).waitFor()
@@ -380,7 +394,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await click('Остановить ответ')
   await page.getByRole('button',{name:'Остановить ответ'}).waitFor({state:'hidden'})
   assert.ok(await page.locator('article').getByText('Partial reply').isVisible(),'keep preview until history catches up')
-  events.push({id:id(),seq:224,kind:'assistant',body:'Partial reply',stopped:true})
+  events.push({id:id(),seq:225,kind:'assistant',body:'Partial reply',stopped:true})
   await poll()
   await page.locator('.stopped').waitFor()
   assert.equal(await page.locator('article').getByText('Partial reply').count(),1)

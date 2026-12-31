@@ -1103,7 +1103,7 @@ fn pending_record(db: &Connection, session_id: &str, id: &str) -> anyhow::Result
     Ok(record)
 }
 
-fn pending(db: &Connection, session_id: &str) -> anyhow::Result<Vec<CommandApproval>> {
+pub(crate) fn pending(db: &Connection, session_id: &str) -> anyhow::Result<Vec<CommandApproval>> {
     let mode = audit_mode(db, session_id)?;
     if mode == CommandAuditMode::Trusted {
         return Ok(Vec::new());

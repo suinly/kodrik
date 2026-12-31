@@ -23,7 +23,19 @@ pub(super) fn active_runs(db: &Connection, space: &str) -> anyhow::Result<Value>
     let rows = stmt.query_map([space], |row| {
         Ok(json!({"session_id":row.get::<_,String>(4)?,"thread_id":row.get::<_,Option<String>>(0)?,"run_id":row.get::<_,String>(1)?,"title":row.get::<_,Option<String>>(2)?}))
     })?;
-    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+    let mut runs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !runs.is_empty() && db.table_exists(None, "command_audits")? {
+        for run in &mut runs {
+            let session = run["session_id"].as_str().unwrap();
+            if crate::agent::command_audit::pending(db, session)?
+                .iter()
+                .any(|approval| run["run_id"] == approval.run_id)
+            {
+                run["approval_required"] = json!(true);
+            }
+        }
+    }
+    Ok(Value::Array(runs))
 }
 
 pub(super) async fn stop(
