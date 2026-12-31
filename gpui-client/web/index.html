@@ -40,7 +40,13 @@ form>.blob-hit{pointer-events:none}
  [data-horizon] form>canvas{transition:scale .16s,translate .12s linear;transform-origin:50% 80%}
  [data-horizon] form>canvas[data-reaction=press]{scale:1.15 .76;transition-duration:.08s}
 }
-[data-horizon] form.keyboard-open{margin-bottom:6px}
+[data-horizon] form.keyboard-open{margin-bottom:2px}
+.unified form>button{align-self:flex-end}
+.unified .new-message{align-self:center;margin:3px 0;padding:0 16px;min-height:36px;border:1px solid var(--edge);background:var(--bar);color:var(--text);font-weight:500;box-shadow:0 2px 8px #0001}
+.unified .previews:not(:empty){flex-wrap:nowrap;justify-content:flex-start;overflow:auto;gap:8px;padding-block:4px;scrollbar-width:none;max-height:88px}
+.previews button{flex:none}.previews .thumbnail{position:relative;padding:0;border-radius:15px}
+.thumbnail img{border-radius:inherit;object-fit:cover}
+.thumbnail::after{content:'×';position:absolute;top:3px;right:3px;background:#111b;color:white;border:1px solid #fff6;border-radius:50%;width:21px;font:18px/21px system-ui}
 main:focus-visible{outline-offset:-3px}
 #activity,.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(pointer:coarse){button{min-height:44px;min-width:44px}}
@@ -61,6 +67,11 @@ main:focus-visible{outline-offset:-3px}
 .hint span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .unified dialog{background:var(--bar);color:var(--text);border:1px solid var(--edge);border-radius:20px;width:min(600px,96%);max-height:calc(var(--usable,100dvh) * .75);padding:14px}
 .unified dialog::backdrop{background:#0007}.unified input[type=search]{background:var(--bg);color:inherit;font:inherit;width:100%;padding:12px;border:1px solid var(--edge);border-radius:14px}
+.unified dialog textarea{display:block;width:100%;margin-block:12px;padding:8px;font-size:16px;background:var(--bg);border:1px solid var(--edge);border-radius:12px}
+.unified dialog textarea:focus{border-color:var(--link)}
+.sent-photos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;width:min(64vw,320px);margin:0 0 4px;overflow:hidden;border-radius:14px}
+.sent-photos img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
+.sent-photos img:only-child{grid-column:span 2;aspect-ratio:auto;max-height:40dvh;object-fit:contain}
 .unified dialog button{width:100%;text-align:left;overflow-wrap:anywhere;border-radius:12px}
 .unified dialog [role=status]{font-size:14px;padding:8px;color:var(--soft)}
 .unified :focus-visible:not(#msg){outline-offset:-2px}

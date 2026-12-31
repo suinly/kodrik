@@ -184,6 +184,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const branch={id:id(),seq:221,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
   const photo=`/api/chat/sessions/${id()}/attachments/3/tool_images/0`
+  Object.assign(events[211],{kind:'user',body:'Sunset\n📷 Изображение',images:['..'+photo,'https://example.org'+photo],caption:'Sunset'})
   events[209].body=`![Board](..${photo}) ![External](https://example.org${photo}) ![Other](/api/profile)`
   events[208].body='```js\nif (a < b)\n  log(a)\n```\n\n```\nsecond\n```'
   events[210].body='## Header\n\n- **Bold** `code`\n\n[Good](https://example.com) [Bad](javascript:alert) <img src=x>'
@@ -272,7 +273,8 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await page.waitForFunction(()=>window.copied==='second')
   await copy.first().press('Enter')
   await page.waitForFunction(()=>window.copied==='if (a < b)\n  log(a)')
-  assert.equal(await page.locator('article img').count(),1)
+  assert.equal(await page.locator('article .me img').count(),1)
+  assert.doesNotMatch(await page.locator('article .me').first().innerText(),/📷/)
   await page.getByAltText('Board').scrollIntoViewIfNeeded()
   await page.waitForFunction(()=>document.querySelector('article img')?.naturalWidth===1)
   const shift=await page.getByText('History 213',{exact:true}).evaluate(async row=>{
@@ -302,6 +304,12 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const files=['one.txt','two.txt','remove.txt'].map(name=>({name,mimeType:'text/plain',buffer:Buffer.from(name+'!')}))
   await page.locator('#file').setInputFiles({name:'board.png',mimeType:'image/png',buffer:png})
   await page.waitForFunction(()=>document.querySelector('button img')?.naturalWidth===1)
+  const thumb=page.getByRole('button',{name:'Убрать: board.png'})
+  assert.equal(await thumb.innerText(),'')
+  assert.ok((await thumb.locator('img').boundingBox()).width>=56)
+  await page.locator('#msg').fill('one\ntwo\nthree')
+  assert.ok(await page.evaluate(()=>['#send','[aria-label="Прикрепить файлы"]'].every(sel=>document.querySelector('form').getBoundingClientRect().bottom-document.querySelector(sel).getBoundingClientRect().bottom<8)))
+  await page.locator('#msg').fill('')
   await click('Убрать: board.png')
   assert.equal(await page.locator('button img').count(),0)
   await page.locator('#file').setInputFiles(files)
@@ -354,16 +362,17 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   events.push(event)
   unread=1
   await poll()
-  await page.getByText('Новое: Finished one.txt').waitFor()
+  await page.getByText('Новое сообщение ↓').waitFor()
+  assert.equal(await page.getByText(/^(Новое:|Непрочитано:|К новым сообщениям)/).count(),0)
   assert.equal(reads.length,1)
   unread=0 // The other device read through the outcome.
   await poll()
-  await page.getByText(/^Новое:/).waitFor({state:'hidden',timeout:1200})
+  await page.getByText('Новое сообщение ↓').waitFor({state:'hidden',timeout:1200})
   assert.equal(await page.title(),'Горизонт · Кодрик')
   events.push({...event,id:id(),seq:223,source:'telegram',kind:'assistant',thread_id:null,body:'Already delivered'})
   unread=1
   await poll()
-  await page.getByText('Непрочитано: 1').waitFor()
+  await page.getByText('Новое сообщение ↓').waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   const approval={...tasks[0],session_id:id(),approval_required:true}
   runs=[approval]
@@ -377,7 +386,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await page.getByText('Next?').waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   const read=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
-  await click('Непрочитано: 1')
+  await click('Новое сообщение ↓')
   await read
   assert.deepEqual(reads.at(-1),{event_id:events.at(-1).id})
   echo=false

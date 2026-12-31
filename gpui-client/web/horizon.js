@@ -192,6 +192,25 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   menu.style.maxWidth = 'calc(100vw - 36px)'
   menu.style.maxHeight = 'calc(100dvh - 80px)'
   menu.append(settings)
+  const first = element('textarea')
+  first.placeholder = 'Первое сообщение в ветке'
+  first.setAttribute('aria-label',first.placeholder)
+  first.rows = 3
+  const create = button('Создать и отправить',()=>{
+    const text = first.value.trim()
+    if(!text || closed) return
+    choice.close()
+    first.value = ''
+    enqueue({request_id:crypto.randomUUID(),new_thread:true,text},[])
+  })
+  first.oninput = ()=>{create.disabled = !first.value.trim()}
+  const newThread = button('Новая ветка',()=>{
+    menu.hidePopover()
+    choice.replaceChildren(element('strong','Новая ветка'),first,create,button('Отмена',()=>choice.close()))
+    first.oninput()
+    choice.showModal()
+    first.focus()
+  })
   function telegramSetting(enabled,field,path,label,description) {
     if(typeof enabled!=='boolean') return
     const toggle = button(label,change), state = element('span')
@@ -236,15 +255,21 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     form.before(node)
     return node
   }
-  const latest = hint(), connection = hint(), deliveries = hint(), quote = hint()
-  const activity = hint(), attachments = hint(), notices = hint(), readError = hint()
+  const connection = hint(), deliveries = hint(), quote = hint()
+  const activity = hint(), attachments = hint(), readError = hint()
   const announcement = hint()
   announcement.classList.add('sr-only')
   rows.setAttribute('aria-live','off') // Announce new events only, not history or search jumps.
-  const unread = button('',()=>current.id?navigate(main):jump.click())
+  attachments.classList.add('previews')
+  const unread = button('Новое сообщение ↓',()=>{
+    if(current.id) navigate(main)
+    feed.scrollTop=feed.scrollHeight
+    feed.focus({preventScroll:true})
+    markRead()
+  })
   unread.hidden = true
-  latest.before(unread)
-  unread.style.cssText = 'align-self:center;color:var(--link)'
+  unread.className='new-message'
+  form.before(unread)
   let runs = [], state, offline = false, reading = false, lastRead, doneTimer, alertedThrough = 0
   let emotion = 'neutral'
   function cue(value) {
@@ -386,7 +411,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         if(closed || stop.disabled || !stop.isConnected) return
         delete stop.dataset.failed
         if(stream?.id===run_id && stream.body) stream.hold=performance.now()+3000
-    stopping.add(run_id)
+        stopping.add(run_id)
         syncSend()
         stop.disabled = true
         signal()
@@ -395,6 +420,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
           await api(`/threads/${thread_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true})
           await poll()
         } catch {
+          if(stream?.id===run_id) stream.hold=false
           stop.dataset.failed = 'true'
           stop.disabled = false
           signal()
@@ -409,14 +435,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(focused) msg.focus({preventScroll:true})
   }
   function updateUnread(n) {
-    unread.style.position = n && current===main && atBottom() ? 'absolute' : ''
     document.title = (n ? `(${n}) ` : '')+'Горизонт · Кодрик'
-    if(!n) {
-      notices.replaceChildren()
-      readError.replaceChildren()
-    }
+    if(!n) readError.replaceChildren()
     unread.hidden = !n
-    unread.textContent = 'Непрочитано: '+n
   }
   async function markRead() {
     if(closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || choice.open || confirmDisable.open || unread.hidden) return
@@ -507,6 +528,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   window.addEventListener('resize',syncSend)
   window.visualViewport?.addEventListener('resize',syncSend)
   syncSend()
+  const sentPhotos = new Map()
+  const isPhoto = file=>/^image\/(jpeg|png|gif|webp)$/.test(file.type)
   function preview() {
     attachments.replaceChildren()
     current.files.forEach((file,i)=>{
@@ -515,11 +538,13 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         preview()
         attach.focus()
       })
-      if(/^image\/(jpeg|png|gif|webp)$/.test(file.type)) {
+      if(isPhoto(file)) {
         const image = element('img')
         image.alt = ''
-        image.width = image.height = 40
-        image.style.objectFit = 'contain'
+        remove.className = 'thumbnail'
+        remove.setAttribute('aria-label',remove.textContent)
+        remove.textContent = ''
+        image.width = image.height = 64
         const url = URL.createObjectURL(file)
         image.onload = image.onerror = ()=>URL.revokeObjectURL(url)
         image.src = url
@@ -607,8 +632,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     for(const card of [...questions.children]) if(!visible.has(card)) removeCard(card)
   }
-  const jump = button('К новым сообщениям',()=>{ feed.scrollTop=feed.scrollHeight; latest.replaceChildren(); feed.focus() })
-  feed.addEventListener('scroll',()=>{if(atBottom()) { latest.replaceChildren(); notices.replaceChildren() }})
+
   function close() {
     if(closed) return
     closed = true
@@ -618,16 +642,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     signal()
     choice.close()
     choice.replaceChildren()
+    sentPhotos.clear()
     updateUnread(0)
     older.hidden = true
     for(const v of views.values()) v.files = []
     dialog.close()
     confirmDisable.close()
     menu.hidePopover()
+    first.value = ''
     query.value = ''
     results.replaceChildren()
     cards.clear()
-    for (const node of [approvals,questions,rows,connection,deliveries,quote,latest,activity,attachments,notices,announcement,readError]) node.replaceChildren()
+    for (const node of [approvals,questions,rows,connection,deliveries,quote,activity,attachments,announcement,readError]) node.replaceChildren()
     msg.value = ''
     search.hidden = msg.disabled = home.disabled = true
     home.textContent = 'Кодрик'
@@ -673,6 +699,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         telegramSetting(telegram_messages,'telegram_messages','/telegram/messages','Копировать сообщения из Telegram',
           'В веб-чат будут копироваться только новые личные сообщения владельца в Telegram и ответы Кодрика. Старые копии останутся после отключения. Ответы из веб-чата не отправляются в Telegram.')
       }
+      settings.prepend(newThread)
       settings.append(disable)
       status.hidden = true
       search.hidden = false
@@ -750,7 +777,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const active = v.runs.find(r=>r.thread_id===v.id && uuid.test(r.session_id) && uuid.test(r.run_id))
     const answered = (reset ? pending : fresh).some(e=>e.kind==='assistant' && (e.thread_id??null)===v.id)
     // Stop can retire the run before the saved answer reaches the feed.
-    if(stream?.hold && !answered && (!active || active.run_id===stream.id)) {
+    if(stream?.hold>performance.now() && !answered && (!active || active.run_id===stream.id)) {
       stream.controller.abort()
     } else if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until || answered) observe(active)
     showApprovals(v.runs)
@@ -759,13 +786,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
 
     const alert = fresh.findLast(e=>e.source!=='telegram' && ['assistant','needs_user','material_change','outcome'].includes(e.kind))
     if(alert && alert.seq>alertedThrough && snapshot.unread!==0) {
-      if(follow) {
-        notices.replaceChildren()
-        announcement.textContent = alert.body
-      } else notices.replaceChildren(button('Новое: '+alert.body.slice(0,90),()=>{
-        notices.replaceChildren()
-        navigate(v,alert.id)
-      }),button('Скрыть уведомление',()=>notices.replaceChildren()))
+      announcement.textContent = follow ? alert.body : 'Новое сообщение'
     }
     alertedThrough = Math.max(alertedThrough,v.high)
     if(pending.length || reset) render(v,false,follow)
@@ -892,6 +913,25 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   function row(e) {
     const user = e.kind==='user'
     const node = element('div',e.body)
+    if(user) {
+      const urls = Array.isArray(e.images) ? e.images.map(attachmentImage).filter(Boolean) : []
+      const local = !urls.length && sentPhotos.get(e.id)
+      if(local) for(const file of local) urls.push(URL.createObjectURL(file))
+      sentPhotos.delete(e.id)
+      if(urls.length) {
+        const gallery = element('div')
+        gallery.className = 'sent-photos'
+        for(const url of urls) {
+          const photo = element('img')
+          photo.alt = 'Изображение'
+          if(local) photo.onload = photo.onerror = ()=>URL.revokeObjectURL(url)
+          photo.src = url
+          gallery.append(photo)
+        }
+        const suffix = '\n📷 Изображение'.repeat(urls.length)
+        node.replaceChildren(gallery,e.body.endsWith(suffix)?e.body.slice(0,-suffix.length):e.body)
+      }
+    }
     if(e.kind==='assistant' || e.kind==='outcome') {
       const body = element('div')
       markdown(body,e.body,e.emotions)
@@ -981,7 +1021,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       feed.scrollTop = v.offset ?? feed.scrollHeight
       if(v.anchor?.isConnected) v.anchor.focus({preventScroll:true})
     } else if(follow) feed.scrollTop = feed.scrollHeight
-    else latest.replaceChildren(jump)
     position()
   }
   function navigate(v,target) {
@@ -1006,7 +1045,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     msg.disabled = !v.loaded
     preview()
     showQuote()
-    latest.replaceChildren()
     connection.textContent = v.loaded?'':'Загрузка…'
     fit()
     if(v.id) home.focus({preventScroll:true})
@@ -1022,6 +1060,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     else if(current.id) navigate(main)
   }
   async function deliver(payload,files,node) {
+    const origin = current
     delete node.dataset.failed
     node.replaceChildren('Отправка…')
     signal()
@@ -1037,7 +1076,23 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       }
       const ack = await api('/messages',options)
       if(ack.request_id!==payload.request_id || !uuid.test(ack.session_id) || (payload.thread && ack.thread_id!==payload.thread)) throw Error()
+      if(payload.new_thread && !uuid.test(ack.thread_id)) throw Error()
+      // The first feed page can precede persistence of the session's images.
+      const photos = files.filter(isPhoto)
+      if(!closed && photos.length && uuid.test(ack.message_id)) {
+        const v = views.get(ack.thread_id??null)
+        if(v) {
+          sentPhotos.set(ack.message_id,photos)
+          setTimeout(()=>sentPhotos.delete(ack.message_id),60000)
+          if(v.nodes.delete(ack.message_id) && v===current) render(v,true)
+        }
+      }
       node.remove()
+      if(payload.new_thread && current===origin && !closed) {
+        if(!views.has(ack.thread_id)) views.set(ack.thread_id,view(ack.thread_id,Array.from(payload.text).slice(0,72).join('')))
+        navigate(views.get(ack.thread_id))
+        return
+      }
       if(!stream && (ack.thread_id??null)===current.id && 'run_id' in ack) {
         observe({session_id:ack.session_id,run_id:null})
         stream.until = performance.now()+2000
@@ -1062,6 +1117,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     current.files = []
     preview()
     setReply(null)
+    enqueue(payload,files)
+  }
+  function enqueue(payload,files) {
     const node = element('div')
     node.className = 'hint'
     deliveries.append(node)

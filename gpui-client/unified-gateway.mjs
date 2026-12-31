@@ -41,7 +41,7 @@ async function checkReadSync(page,msg,errors) {
   await peer.keyboard.press('Escape')
   await peer.locator('#msg').focus()
   assert.equal(await peer.locator('#msg').inputValue(),'Desktop draft')
-  assert.equal(await peer.getByText(/^Непрочитано:/).isVisible(),false)
+  assert.equal(await peer.getByText('Новое сообщение ↓').isVisible(),false)
   assert.equal(await peer.locator('article .assistant').count(),1)
   assert.deepEqual(reads,['phone'])
   await peer.close()
@@ -114,10 +114,35 @@ async function run(){
       await checkReadSync(page,msg,errors)
       return assert.deepEqual(errors,[])
     }
+    if(process.argv.includes('--branch')){
+      await page.getByRole('button',{name:'Действия с перепиской'}).click()
+      await page.getByRole('button',{name:'Новая ветка',exact:true}).click({timeout:1500})
+      await page.getByPlaceholder('Первое сообщение в ветке').fill('Привет из ветки')
+      await page.getByRole('button',{name:'Создать и отправить'}).click()
+      await page.getByRole('button',{name:/Назад к диалогу: Привет из ветки/}).waitFor({timeout:2000})
+      await page.locator('article .me').filter({hasText:'Привет из ветки'}).waitFor()
+      await page.locator('article .assistant').filter({hasText:'Synthetic local response'}).first().waitFor()
+      await page.getByRole('button',{name:/Назад к диалогу/}).click()
+      await page.getByRole('button',{name:/Открыть ветку: Привет из ветки/}).first().waitFor()
+      assert.equal(posts,1)
+      console.log('New branch: opened on acknowledgement, reply and return OK')
+      return assert.deepEqual(errors,[])
+    }
     const buffer=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
     await page.locator('#file').setInputFiles({name:'board.png',mimeType:'image/png',buffer})
     const remove=page.getByRole('button',{name:'Убрать: board.png'})
     await remove.locator('img').evaluate(img=>img.decode())
+    if(process.argv.includes('--photo')){
+      await msg.fill('Synthetic Horizon greeting')
+      await page.locator('#send').click()
+      const image=page.locator('article .me img')
+      await image.evaluate(img=>img.decode(),null,{timeout:8000})
+      await page.locator('article .assistant:not([data-streaming])').first().waitFor()
+      await page.reload()
+      await image.evaluate(img=>img.decode(),null,{timeout:8000})
+      console.log('Photo sent and reloaded')
+      return assert.deepEqual(errors,[])
+    }
     await remove.click()
     assert.equal(await remove.count(),0)
   }
@@ -409,7 +434,7 @@ async function run(){
     for(const gap of bounds.slice(3))assert.ok(Math.abs(gap-50)<3,`avatar gap: ${gap}`)
     assert.equal(bounds[0],200)
     assert.equal(bounds[1],70,'header stays in the visible viewport')
-    assert.ok(Math.abs(bounds[2]-474)<1,'composer stays above keyboard')
+    assert.ok(Math.abs(bounds[2]-478)<1,'composer stays above keyboard')
   }
   if(hosted && engine===chromium) {
     const steps=await page.evaluate(()=>window.steps)

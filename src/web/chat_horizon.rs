@@ -130,6 +130,69 @@ pub(super) struct FeedQuery {
 const IMPORTED: &str = "e.thread_id IS NULL AND e.kind IN ('user','assistant') AND NOT EXISTS(
     SELECT 1 FROM horizon_requests q WHERE q.message_id=e.id OR q.outcome_id=e.id)";
 
+// The journal stores placeholders, not attachment offsets. Resolve old and new
+// events alike, and verify the actual user images before exposing a history URL:
+// a run offset alone can go stale after a history rewrite.
+fn image_previews(db: &Connection, space: &str, events: &mut [Value]) -> anyhow::Result<()> {
+    if !db.table_exists(None, "sessions")?
+        || !db.table_exists(None, "submissions")?
+        || !db.table_exists(None, "runs")?
+    {
+        return Ok(());
+    }
+    let mut lookup = db.prepare(
+        "SELECT q.session_id, json_extract(r.payload,'$.history_start'),
+                json_array_length(s.payload,'$.request.message.images')
+         FROM horizon_requests q
+         JOIN horizon_routes h ON h.session_id=q.session_id AND h.timeline_id=?1 AND h.target=?2
+         JOIN active_sessions a ON a.session_id=q.session_id AND a.conversation_id=q.session_id
+         JOIN submissions s ON s.request_id=q.request_id AND s.conversation_id=q.session_id
+                           AND s.session_id=q.session_id
+         JOIN runs r ON r.id=s.run_id AND r.conversation_id=q.session_id AND r.session_id=q.session_id
+         JOIN sessions history ON history.id=q.session_id
+         WHERE q.message_id=?3 AND json_array_length(s.payload,'$.request.message.images')>0
+           AND json_type(r.payload,'$.history_start')='integer'
+           AND json_extract(history.payload,'$.messages[' || json_extract(r.payload,'$.history_start') || '].User.images')
+               = json_extract(s.payload,'$.request.message.images')",
+    )?;
+    for event in events {
+        if event["kind"] != "user"
+            || !event["body"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("\n📷 Изображение"))
+        {
+            continue;
+        }
+        let target = event["thread_id"].as_str().unwrap_or_default();
+        let Some((session, message, count)) = lookup
+            .query_row(
+                rusqlite::params![space, target, event["id"].as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        let session = Uuid::parse_str(&session)?;
+        event["images"] = Value::Array(
+            (0..count)
+                .map(|i| {
+                    json!(format!(
+                        "../api/chat/sessions/{session}/attachments/{message}/images/{i}"
+                    ))
+                })
+                .collect(),
+        );
+    }
+    Ok(())
+}
+
 fn page(
     db: &Connection,
     query: FeedQuery,
@@ -195,7 +258,8 @@ fn page(
         ("0,NULL,NULL", "")
     };
     let sql = format!("SELECT e.id,e.seq,e.thread_id,t.title,e.kind,e.body,e.created_at,({IMPORTED}),
-        parent.id,parent.kind,substr(parent.body,1,180),{outcome_fields}
+        parent.id,parent.kind,substr(parent.body,1,180),{outcome_fields},
+        CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.text') END
         FROM horizon_events e LEFT JOIN horizon_threads t ON t.timeline_id=e.timeline_id AND t.id=e.thread_id
         LEFT JOIN horizon_requests req ON e.kind='user' AND req.message_id=e.id
         LEFT JOIN horizon_events parent ON parent.id=CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.reply_to') END
@@ -222,10 +286,15 @@ fn page(
         {
             event["emotions"] = changes;
         }
+        if let Some(text) = row.get::<_,Option<String>>(14)? {
+            event["caption"] = json!(text);
+            event["images"] = json!([]);
+        }
         Ok(event)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let more = events.len() > limit;
     events.truncate(limit);
+    image_previews(db, &space, &mut events)?;
     let cursor = events
         .last()
         .map(|event| event["id"].clone())
@@ -337,6 +406,8 @@ pub(super) struct Message {
     reply_to: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     independent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_thread: Option<bool>,
 }
 
 fn resolve(
@@ -344,6 +415,10 @@ fn resolve(
     space: &str,
     m: &Message,
 ) -> anyhow::Result<Result<String, StatusCode>> {
+    let create = m.new_thread == Some(true);
+    if create && (m.thread.is_some() || m.reply_to.is_some() || m.independent == Some(true)) {
+        return Ok(Err(StatusCode::CONFLICT));
+    }
     if m.independent == Some(true) {
         if m.thread.is_some() || m.reply_to.is_some() {
             return Ok(Err(StatusCode::CONFLICT));
@@ -373,31 +448,35 @@ fn resolve(
     }
     let text = m.text.trim().to_lowercase();
     // Conservative initial routing: ambiguous continuations require an explicit reply.
-    if matches!(
-        text.trim_end_matches(['.', '!', '?']),
-        "продолжай" | "дальше" | "продолжи" | "continue" | "resume" | "да" | "yes"
-    ) && db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM horizon_threads WHERE timeline_id=?1)",
-        [space],
-        |r| r.get::<_, bool>(0),
-    )? {
+    if !create
+        && matches!(
+            text.trim_end_matches(['.', '!', '?']),
+            "продолжай" | "дальше" | "продолжи" | "continue" | "resume" | "да" | "yes"
+        )
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM horizon_threads WHERE timeline_id=?1)",
+            [space],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         return Ok(Err(StatusCode::CONFLICT));
     }
-    if [
-        "подключи ",
-        "настрой ",
-        "реализуй ",
-        "разработай ",
-        "исследуй ",
-        "задача:",
-        "connect ",
-        "implement ",
-        "configure ",
-        "research ",
-        "task:",
-    ]
-    .iter()
-    .any(|prefix| text.starts_with(prefix))
+    if create
+        || [
+            "подключи ",
+            "настрой ",
+            "реализуй ",
+            "разработай ",
+            "исследуй ",
+            "задача:",
+            "connect ",
+            "implement ",
+            "configure ",
+            "research ",
+            "task:",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
     {
         let id = Uuid::new_v4().to_string();
         db.execute(
@@ -766,4 +845,72 @@ pub(super) async fn read(
  let count=unread(&tx,&space)?;tx.commit()?;Ok(Some(count))
  }).await.map_err(internal)?.ok_or_else(||StatusCode::NOT_FOUND.into_response())?;
     Ok(Json(json!({"unread":count})))
+}
+
+#[tokio::test]
+async fn horizon_sent_photo_history() {
+    use reqwest::Method;
+    let f = crate::web::chat_tests::Fixture::configured(None, "127.0.0.1:0").await;
+    f.request(Method::POST, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let photo = crate::agent::image::tests::sample(image::ImageFormat::Png);
+    for caption in ["", "Task: compare 📷 Изображение"] {
+        let payload = json!({"text":caption,"request_id":Uuid::new_v4()});
+        let mut body =
+            format!("--h\r\nContent-Disposition: form-data; name=\"payload\"\r\n\r\n{payload}\r\n")
+                .into_bytes();
+        for _ in 0..2 {
+            body.extend_from_slice(b"--h\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\nContent-Type: image/png\r\n\r\n");
+            body.extend_from_slice(&photo);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"--h--\r\n");
+        let ack: Value = f
+            .request(Method::POST, "horizon/messages")
+            .header("content-type", "multipart/form-data; boundary=h")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let session = ack["session_id"].as_str().unwrap();
+        f.idle(session).await;
+        let path = match ack["thread_id"].as_str() {
+            Some(thread) => format!("horizon/feed?thread={thread}"),
+            None => "horizon/feed".into(),
+        };
+        let page: Value = f
+            .request(Method::GET, &path)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let event = &page["events"][0];
+        assert_eq!(event["id"], ack["message_id"]);
+        assert_eq!(event["caption"], caption);
+        assert_eq!(event["images"].as_array().unwrap().len(), 2, "{event}");
+        for i in 0..2 {
+            let url = event["images"][i]
+                .as_str()
+                .unwrap()
+                .strip_prefix("../api/chat/")
+                .unwrap();
+            assert!(url.starts_with(&format!("sessions/{session}/attachments/")));
+            assert!(url.ends_with(&format!("/images/{i}")));
+            let response = f.request(Method::GET, url).send().await.unwrap();
+            assert_eq!(response.bytes().await.unwrap(), photo);
+        }
+    }
 }
