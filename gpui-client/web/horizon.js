@@ -929,7 +929,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   home.onclick = ()=>navigate(main)
   document.onkeydown = e=>{
     if(e.isComposing || confirmDisable.open || choice.open || dialog.open || document.querySelector(':popover-open')) return
-    if(e.key==='Escape' && current.id) navigate(main)
+    if(e.key!=='Escape' || e.repeat || e.defaultPrevented) return
+    if(current.replyEvent) setReply(null)
+    else if(current.id) navigate(main)
   }
   async function deliver(payload,files,node) {
     delete node.dataset.failed
