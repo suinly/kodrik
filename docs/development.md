@@ -180,3 +180,33 @@ production flag can activate them. `storage_recovery_tests.rs` checks real backu
 restore and migration. These suites require disposable child processes; the
 process/service fixtures also require local HTTP listeners. A sandbox denial is
 not a passing test and must be rerun with appropriate execution permissions.
+
+## Horizon browser experiment (stage 0, hybrid)
+
+The standalone `gpui-client` uses synthetic messages only. Rust stores the feeds.
+GPUI draws Blob; the Ink-only browser host owns the bottom-aligned feed, scroll,
+selection and controls. DOM coordinates anchor Blob below the last reply.
+It does not replace Web Chat. Reload to restart the simulated ESP32 task.
+
+```sh
+cd gpui-client
+rustup target add --toolchain 1.100.1 wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/tools
+cargo test --locked
+./build-web.sh
+python3 -m http.server 8768 --bind 127.0.0.1 --directory target/site
+```
+
+In another terminal run `cd gpui-client && node smoke.mjs` with Chrome and
+`web`'s Playwright dependencies installed. This macOS test uses the clipboard.
+Screenshots: `target/{375,1280}.png` and `target/{375,1280}-sent.png`.
+
+Chrome 159.0.8154.113 on macOS (WebGPU), 375×760 and 1280×800: multiline
+input, draft restoration, simulated streaming, mouse selection and clipboard
+round-trip passed. Chrome now exposes the streamed reply as StaticText in the
+main feed. The previous canvas-only version failed this check; the separate
+transcript dialog is no longer needed.
+
+A synthetic composing Enter is not a real IME test. Physical mobile keyboards,
+Safari/iOS, Firefox, screen reader navigation and an isolated background pass
+remain unverified. The debug WASM is about 79 MiB, not a release measurement.

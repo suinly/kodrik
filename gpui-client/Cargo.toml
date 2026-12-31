@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "kodrik-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "cdd4e3f8a47e338e8a0f0142f8072668e9612cc6", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "cdd4e3f8a47e338e8a0f0142f8072668e9612cc6", default-features = false }
+wasm-bindgen = "=0.2.131"
+web-sys = { version = "0.3", features = ["Window", "console"] }
+
+[profile.dev]
+debug = 0
