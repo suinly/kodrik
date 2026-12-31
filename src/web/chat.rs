@@ -1076,6 +1076,16 @@ async fn stop_exact(
         if run.phase.terminal() {
             return Err(error(StatusCode::CONFLICT, "Run already finished"));
         }
+        let latest = chat.sessions.previews.channel(&id).borrow().clone();
+        if let Some((owner, partial)) = latest
+            && owner == run_id
+            && partial.attempt == run.model_attempts
+        {
+            chat.sessions
+                .save_live(&run_id, partial.attempt, partial.text, partial.status)
+                .await
+                .map_err(internal)?;
+        }
         chat.sessions.cancel_run(&run_id).await.map_err(internal)?;
         Ok(StatusCode::ACCEPTED)
     })
@@ -1658,10 +1668,30 @@ async fn events(
     let (user_permit, stream_permit) = event_permits(&state, &chat.streams)?;
     let mut shutdown = chat.runner.shutdown_receiver();
     // Pull one latest snapshot at a time: a slow browser cannot accumulate a backlog.
+    let channel = chat.sessions.previews.channel(&id);
+    let mut updates = channel.subscribe();
+    let fast = headers.contains_key("x-horizon-stream");
+    updates.mark_changed();
+    let deadline = tokio::time::Instant::now();
     let stream = futures::stream::unfold(
-        (state, chat, id, headers, None),
-        |(state, chat, id, headers, mut revision)| async move {
+        (state, chat, id, headers, None, channel, updates, deadline),
+        move |(state, chat, id, headers, mut revision, channel, mut updates, mut deadline)| async move {
             loop {
+                if revision.is_some() {
+                    tokio::select! {
+                        biased;
+                        _ = tokio::time::sleep_until(deadline) => {},
+                        _ = updates.changed(), if fast => {
+                            let value = updates.borrow_and_update().clone();
+                            if let Some((run, partial)) = value {
+                                let data = json!({"type":"preview","session_id":id,"run_id":run,"busy":true,"live":{"current":partial}});
+                                return Some((Ok::<_, Infallible>(Event::default().data(data.to_string())),
+                                    (state, chat, id, headers, revision, channel, updates, deadline)));
+                            }
+                        }
+                    }
+                }
+                deadline = tokio::time::Instant::now()+Duration::from_millis(250);
                 match state.authenticated(&headers).await {
                     Ok(true) => {}
                     _ => return None,
@@ -1669,7 +1699,6 @@ async fn events(
                 let environment_revision = chat.environment_revision();
                 match chat.sessions.view_revision().await {
                     Ok(current) if revision == Some((current, environment_revision)) => {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
                         continue;
                     }
                     Ok(_) => {}
@@ -1691,7 +1720,7 @@ async fn events(
                             let event = Event::default().data(snapshot.to_string());
                             return Some((
                                 Ok::<_, Infallible>(event),
-                                (state, chat, id, headers, revision),
+                                (state, chat, id, headers, revision, channel, updates, deadline),
                             ));
                         }
                     }
@@ -1700,7 +1729,6 @@ async fn events(
                         return None;
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         },
     )

@@ -15,7 +15,8 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != '/v1/chat/completions':
             return self.send_error(404)
-        stream = json.loads(self.rfile.read(int(self.headers['Content-Length']))).get('stream')
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        stream = payload.get('stream')
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
         self.end_headers()
@@ -23,10 +24,17 @@ class Model(BaseHTTPRequestHandler):
             self.wfile.write(b'{"choices":[{"index":0,"message":{"role":"assistant","content":"Local fixture"},"finish_reason":"stop"}]}')
             return
         try:
-            for word in 'Synthetic local response for Horizon streaming and reconnect testing.'.split():
-                delta = {'index': 0, 'delta': {'content': word + ' '}, 'finish_reason': None}
+            chunks = ['Synthetic ', 'local ', 'response ', 'for ', 'Horizon ', 'streaming ', 'and ', 'reconnect ', 'testing. ']
+            if '--faces' in sys.argv and '[emotion:happy]' in json.dumps(payload):
+                chunks[0] = '[emotion:surprised]Synthetic '
+                chunks[3:4] = ['[emot', 'ion:happy]for ']
+                chunks[-2] = '[emotion:neutral]reconnect '
+            if 'Instant worried reply' in json.dumps(payload):
+                chunks = ['[emotion:worried]Коротко.']
+            for chunk in chunks:
+                delta = {'index': 0, 'delta': {'content': chunk}, 'finish_reason': None}
                 self.wfile.write(('data: ' + json.dumps({'choices': [delta]}) + '\n\n').encode())
-                time.sleep(.45)
+                if len(chunks)>1: time.sleep(.45)
             self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
         except ConnectionError:
             pass

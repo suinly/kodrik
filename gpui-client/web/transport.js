@@ -39,7 +39,7 @@ function project(view) {
   return rows
 }
 
-export async function watch(path, parent, apply) {
+export async function watch(path, parent, apply, headers = {}) {
   // The gateway sends a keepalive every 10 seconds, even on idle sessions.
   const idle = new AbortController()
   const signal = AbortSignal.any([parent, idle.signal])
@@ -49,12 +49,12 @@ export async function watch(path, parent, apply) {
     timer = setTimeout(() => idle.abort(new Error('Stream timed out')), 35000)
   }
   heartbeat()
-  try { await readEvents(path, signal, apply, heartbeat) }
+  try { await readEvents(path, signal, apply, heartbeat, headers) }
   finally { clearTimeout(timer) }
 }
 
-async function readEvents(path, signal, apply, heartbeat) {
-  const response = await request(path, {signal, headers: {Accept: 'text/event-stream'}})
+async function readEvents(path, signal, apply, heartbeat, headers) {
+  const response = await request(path, {signal, headers: {...headers, Accept: 'text/event-stream'}})
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   try {

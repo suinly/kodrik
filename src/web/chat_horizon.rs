@@ -32,6 +32,9 @@ fn enable(db: &mut Connection) -> anyhow::Result<Option<String>> {
         ],
     )?;
     tx.execute_batch(include_str!("horizon.sql"))?;
+    if tx.table_exists(None, "submissions")? && tx.table_exists(None, "runs")? {
+        tx.execute_batch(include_str!("horizon_finish.sql"))?;
+    }
     let id = timeline(&tx)?;
     tx.commit()?;
     Ok(id)
@@ -176,12 +179,26 @@ fn page(
     } else {
         0
     };
+    // Standalone journals can be read without the agent's run store.
+    let (outcome_fields, outcome_join) = if db.table_exists(None, "submissions")?
+        && db.table_exists(None, "runs")?
+    {
+        (
+            "s.status IS 'Cancelled', CASE WHEN s.status='Done' THEN json_extract(run.live,'$.current.emotion') END",
+            "LEFT JOIN horizon_requests result ON result.outcome_id=e.id
+             LEFT JOIN submissions s ON s.request_id=result.request_id AND s.conversation_id=result.session_id
+             LEFT JOIN runs run ON run.id=s.run_id AND run.conversation_id=s.conversation_id",
+        )
+    } else {
+        ("0,NULL", "")
+    };
     let sql = format!("SELECT e.id,e.seq,e.thread_id,t.title,e.kind,e.body,e.created_at,({IMPORTED}),
-        parent.id,parent.kind,substr(parent.body,1,180)
+        parent.id,parent.kind,substr(parent.body,1,180),{outcome_fields}
         FROM horizon_events e LEFT JOIN horizon_threads t ON t.timeline_id=e.timeline_id AND t.id=e.thread_id
         LEFT JOIN horizon_requests req ON e.kind='user' AND req.message_id=e.id
         LEFT JOIN horizon_events parent ON parent.id=CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.reply_to') END
             AND parent.timeline_id=e.timeline_id AND parent.thread_id IS e.thread_id AND parent.seq<e.seq
+        {outcome_join}
         WHERE e.timeline_id=?1 AND {scope} AND e.seq>?3 ORDER BY e.seq LIMIT ?4");
     let count = i64::try_from(limit + 1)?;
     let mut events = db.prepare(&sql)?.query_map(rusqlite::params![space, thread, start, count], |row| {
@@ -193,6 +210,10 @@ fn page(
         if row.get::<_,bool>(7)? {event["source"]=json!("telegram");}
         if let Some(id) = row.get::<_,Option<String>>(8)? {
             event["reply"] = json!({"id":id,"kind":row.get::<_,String>(9)?,"body":row.get::<_,String>(10)?});
+        }
+        if row.get::<_,bool>(11)? {event["stopped"]=json!(true);}
+        if let Some(emotion) = row.get::<_,Option<String>>(12)? {
+            event["emotion"] = json!(emotion);
         }
         Ok(event)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;

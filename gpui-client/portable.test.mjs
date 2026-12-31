@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {Journal} from './web/portable.js'
+import {BlobFace,Journal} from './web/portable.js'
 test('hosted journal sorts, ignores replay and searches thread titles',()=>{
   const j=new Journal()
   j.insert(3n,'b','Тест','','second')
@@ -13,8 +13,7 @@ test('hosted journal sorts, ignores replay and searches thread titles',()=>{
   assert.equal(j.reply(),'b')
 })
 
-test('Blob blends expressions from the current pose, including interrupted sleep',async()=>{
-  const {BlobFace}=await import('./web/portable.js')
+test('Blob blends expressions from the current pose, including interrupted sleep',()=>{
   assert.equal(typeof BlobFace,'function')
   const face=new BlobFace()
   face.step('done',1,80)
@@ -34,4 +33,32 @@ test('Blob blends expressions from the current pose, including interrupted sleep
   assert.equal(face.step('sleep',0,20),false)
   face.step('static',0,0)
   assert.deepEqual(face,new BlobFace())
+})
+
+test('reply cues redirect a moving expression and settle back to neutral',()=>{
+  const face=new BlobFace()
+  face.step('happy',1,30)
+  const smile=face.smile
+  face.step('worried',1,0)
+  assert.equal(face.smile,smile)
+  face.step('worried',1,5)
+  assert.ok(face.smile>smile && face.worry>0) // Still carrying the smile's velocity.
+  face.step('worried',1,80)
+  assert.ok(face.smile<smile && face.worry>0)
+  face.step('surprised',1,40)
+  assert.ok(face.open>1 && face.worry>0)
+  face.step('working',1,16)
+  assert.ok(face.open>1)
+  assert.equal(face.step('working',1,1000),false)
+  assert.deepEqual(face,new BlobFace())
+})
+
+test('reduced motion clears both cue pose and momentum',()=>{
+  for(const mood of ['happy','surprised','worried']){
+    const face=new BlobFace()
+    face.step(mood,1,35)
+    assert.equal(face.step('static',0,0),false)
+    assert.equal(face.step('working',1,16),false)
+    assert.deepEqual(face,new BlobFace())
+  }
 })

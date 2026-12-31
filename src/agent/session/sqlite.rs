@@ -18,6 +18,7 @@ pub(crate) const DATABASE: &str = "state.sqlite3";
 #[derive(Clone)]
 pub struct SqliteSessionStore {
     pub(super) connection: Arc<Mutex<Connection>>,
+    pub(crate) previews: Arc<crate::agent::run_view::Previews>,
     _ownership: Arc<File>,
     pub(super) directory: PathBuf,
     pub(crate) compaction_running: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -347,6 +348,7 @@ impl SqliteSessionStore {
             connection: Arc::new(Mutex::new(db)),
             compaction_errors: Default::default(),
             compaction_running: Default::default(),
+            previews: Default::default(),
             _ownership: Arc::new(ownership),
             directory,
         })

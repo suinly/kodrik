@@ -27,24 +27,34 @@ export class BlobFace {
   worry=0
   blush=0
   cross=0
+  #velocity={}
   step(mood,lids,ms){
     const still=mood==='static'
     let moving=false
-    const blend=(value,target,tau)=>{
-      if(still)return target
-      const gap=(value-target)*Math.exp(-ms/tau)
-      if(Math.abs(gap)<.002)return target
-      moving=true
-      return target+gap
+    // Exact critically damped spring: retarget without losing pose or velocity.
+    const blend=(key,target,tau)=>{
+      const offset=this[key]-target
+      const rate=(this.#velocity[key]??0)+offset/tau
+      const decay=Math.exp(-ms/tau)
+      const gap=(offset+rate*ms)*decay
+      const speed=(rate-(offset+rate*ms)/tau)*decay
+      if(still || (Math.abs(gap)<.002 && Math.abs(speed*tau)<.002)){
+        this[key]=target
+        this.#velocity[key]=0
+      }else{
+        this[key]=target+gap
+        this.#velocity[key]=speed
+        moving=true
+      }
     }
     if(mood==='pet' || mood==='press')lids=0
-    if(mood==='surprise')lids=1.36
+    if(mood==='surprise' || mood==='surprised')lids=1.36
     if(mood==='squint')lids=.22
-    this.cross=blend(this.cross,mood==='cross'?4.7:0,mood==='cross'?150:68)
-    this.blush=blend(this.blush,Number(mood==='happy' || mood==='pet'),100)
-    this.open=blend(this.open,still?1:lids,mood==='sleep'?310:lids?65:26)
-    this.smile=blend(this.smile,Number(['done','happy','grin'].includes(mood)),95)
-    this.worry=blend(this.worry,Number(mood==='error'),115)
+    blend('cross',mood==='cross'?4.7:0,mood==='cross'?65:30)
+    blend('blush',Number(mood==='happy' || mood==='pet'),42)
+    blend('open',still?1:lids,mood==='sleep'?135:lids?28:12)
+    blend('smile',Number(['done','happy','grin'].includes(mood)),30)
+    blend('worry',Number(mood==='error' || mood==='worried'),50)
     return moving
   }
 }
@@ -170,19 +180,17 @@ export function start(){
       const x=21.5+side*(8-face.cross)
       ctx.fillStyle=`rgba(255,${189-65*face.blush},210,${.67+.33*face.blush})`;ctx.beginPath();ctx.ellipse(21.5+side*12.5,31,3.5+face.blush,1.8+face.blush,0,0,2*Math.PI);ctx.fill()
       ctx.fillStyle=ctx.strokeStyle='#1e2030';ctx.beginPath()
-      const cx=x+dx, cy=24+dy+face.worry*(1+side)
-      const arc=face.smile
+      const smile=face.smile, worry=(1-smile)*face.worry
+      const neutral=1-smile-worry
+      const cx=x+dx, cy=24+dy+worry
       const width=1.5+3*face.open
-      ctx.lineWidth=width+(2.7-width)*arc
+      ctx.lineWidth=neutral*width+2.7*smile+3*worry
       ctx.lineCap='round'
-      const half=3*arc+1.6*(1-arc)*Math.max(0,1-2*face.open)
-      const height=(1-arc)*1.75*Math.max(0,2*face.open-1)
-      ctx.moveTo(cx-half,cy+arc)
-      ctx.quadraticCurveTo(cx,cy-5*arc,cx+half,cy+arc)
-      if(height>0){
-        ctx.moveTo(cx,cy-height)
-        ctx.lineTo(cx,cy+height)
-      }
+      // Trace inner to outer so both eyes tilt down toward the cheeks in worry.
+      const half=3*smile+2.4*worry+neutral*1.6*Math.max(0,1-2*face.open)
+      const rise=1.6*worry+neutral*1.75*Math.max(0,2*face.open-1)
+      ctx.moveTo(cx-side*half,cy+smile-rise)
+      ctx.quadraticCurveTo(cx,cy-5*smile+2*worry,cx+side*half,cy+smile+rise)
       ctx.stroke()
     }
   }

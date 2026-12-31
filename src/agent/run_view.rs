@@ -1,5 +1,6 @@
 // Read-only run and conversation snapshots; standalone run observers are also available.
 #![allow(dead_code)]
+mod emotion;
 use super::{
     message::Message,
     run_state::{Checkpoint, RunPhase, RunRecord},
@@ -22,6 +23,8 @@ pub(crate) enum PartialStatus {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Partial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emotion: Option<String>,
     pub attempt: u64,
     pub text: String,
     pub status: PartialStatus,
@@ -272,7 +275,7 @@ impl SqliteSessionStore {
         text: String,
         status: PartialStatus,
     ) -> anyhow::Result<()> {
-        self.save_preview(id, attempt, text, status, String::new())
+        self.save_preview(id, attempt, text, status, String::new(), None)
             .await
     }
     async fn save_preview(
@@ -282,6 +285,7 @@ impl SqliteSessionStore {
         text: String,
         status: PartialStatus,
         preview: String,
+        emotion: Option<String>,
     ) -> anyhow::Result<()> {
         let id = id.to_owned();
         self.with_connection(move |db| {
@@ -311,6 +315,7 @@ impl SqliteSessionStore {
                 live.interrupted = Some(old);
             }
             live.current = Some(Partial {
+                emotion,
                 preview,
                 attempt,
                 text,
@@ -474,11 +479,33 @@ pub(super) async fn collect_tool_output<T>(
     }
 }
 
+type Channel = tokio::sync::watch::Sender<Option<(String, Partial)>>;
+
+// One latest value per active session; neither subscribers nor generations
+// need to be created first. SQLite remains the reconnect fallback.
+#[derive(Default)]
+pub(crate) struct Previews(
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<Channel>>>,
+);
+impl Previews {
+    pub(crate) fn channel(&self, session: &str) -> std::sync::Arc<Channel> {
+        let mut channels = self.0.lock().unwrap();
+        channels.retain(|_, c| c.strong_count() > 0);
+        if let Some(channel) = channels.get(session).and_then(|c| c.upgrade()) {
+            return channel;
+        }
+        let channel = std::sync::Arc::new(tokio::sync::watch::channel(None).0);
+        channels.insert(session.to_owned(), std::sync::Arc::downgrade(&channel));
+        channel
+    }
+}
+
 pub(super) async fn collect_generation<F, U>(
     store: &SqliteSessionStore,
     run: &RunRecord,
     progress: Option<&tokio::sync::mpsc::Sender<super::AgentEvent>>,
     mut events: tokio::sync::mpsc::Receiver<super::AgentEvent>,
+    cues: bool,
     work: F,
 ) -> anyhow::Result<(Vec<Message>, U)>
 where
@@ -492,6 +519,11 @@ where
             PartialStatus::Active,
         )
         .await?;
+    let channel = cues.then(|| store.previews.channel(&run.session_id));
+    if let Some(ch) = &channel {
+        ch.send_replace(None);
+    }
+    let mut parser = cues.then(emotion::Cues::default);
     let mut text = String::new();
     let mut pending = String::new();
     let mut preview = String::new();
@@ -502,20 +534,44 @@ where
     );
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(work);
-    let result = loop {
+    let mut result = loop {
         tokio::select! {
             result=&mut work=>break result,
-            event=events.recv()=>if let Some(event)=event {changed |= event.update_preview(&mut preview); collect_event(event,&mut text,&mut pending,progress);},
+            Some(event)=events.recv()=>{
+                changed |= event.update_preview(&mut preview);
+                let before=text.len();
+                collect_event(event,&mut parser,&mut text,&mut pending,progress);
+                if let Some(ch)=&channel && text.len()!=before {
+                    ch.send_replace(Some((run.id.clone(), Partial {
+                        attempt: run.model_attempts, text:text.clone(), status:PartialStatus::Active,
+                        preview:String::new(), emotion:parser.as_ref().and_then(|p|p.emotion.clone()),
+                    })));
+                }
+            },
             _=tick.tick()=>if changed || !pending.is_empty() {
                 changed=false;
-                store.save_preview(&run.id,run.model_attempts,text.clone(),PartialStatus::Active,preview.clone()).await?;
+                store.save_preview(&run.id,run.model_attempts,text.clone(),PartialStatus::Active,preview.clone(),parser.as_ref().and_then(|p|p.emotion.clone())).await?;
                 if pending.is_empty(){continue;}
                 if let Some(tx)=progress {let _=tx.try_send(super::AgentEvent::TextDelta(std::mem::take(&mut pending)));}else{pending.clear();}
             },
         }
     };
     while let Ok(event) = events.try_recv() {
-        collect_event(event, &mut text, &mut pending, progress);
+        collect_event(event, &mut parser, &mut text, &mut pending, progress);
+    }
+    let emotion = parser.as_ref().and_then(|p| p.emotion.clone());
+    if let Some(parser) = parser {
+        let tail = parser.finish();
+        text.push_str(&tail);
+        pending.push_str(&tail);
+        if let Ok((messages, _)) = &mut result {
+            for message in messages {
+                if let Message::Assistant(a) = message {
+                    let mut cues = emotion::Cues::default();
+                    a.content = cues.push(&a.content) + &cues.finish();
+                }
+            }
+        }
     }
     if result
         .as_ref()
@@ -525,7 +581,7 @@ where
         return result;
     }
     store
-        .save_live(
+        .save_preview(
             &run.id,
             run.model_attempts,
             text,
@@ -534,8 +590,13 @@ where
             } else {
                 PartialStatus::Interrupted
             },
+            String::new(),
+            emotion,
         )
         .await?;
+    if let Some(ch) = channel {
+        ch.send_replace(None);
+    }
     if !pending.is_empty()
         && let Some(tx) = progress
     {
@@ -545,12 +606,18 @@ where
 }
 fn collect_event(
     event: super::AgentEvent,
+    parser: &mut Option<emotion::Cues>,
     text: &mut String,
     pending: &mut String,
     progress: Option<&tokio::sync::mpsc::Sender<super::AgentEvent>>,
 ) {
     match event {
         super::AgentEvent::TextDelta(delta) => {
+            let delta = if let Some(p) = parser {
+                p.push(&delta)
+            } else {
+                delta
+            };
             text.push_str(&delta);
             pending.push_str(&delta);
         }
@@ -1141,7 +1208,7 @@ mod tests {
         let other = store.clone();
         let record = cp.record.clone();
         let task = tokio::spawn(async move {
-            collect_generation(&other, &record, None, rx, async move {
+            collect_generation(&other, &record, None, rx, false, async move {
                 for _ in 0..50 {
                     tx.send(crate::agent::AgentEvent::TextDelta("x".into()))
                         .await
@@ -1210,7 +1277,7 @@ mod tests {
     async fn run_view_model_return_is_not_a_confirmed_history_commit() {
         let (_dir, store, mut session, mut cp) = seeded().await;
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        collect_generation(&store, &cp.record, None, rx, async move {
+        collect_generation(&store, &cp.record, None, rx, false, async move {
             tx.send(crate::agent::AgentEvent::TextDelta("partial".into()))
                 .await
                 .unwrap();

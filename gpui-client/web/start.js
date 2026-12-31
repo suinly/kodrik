@@ -57,13 +57,15 @@ window.ready=host=>queueMicrotask(()=>{
   thinkingTimer=setTimeout(ponder,100);
  }
  const states={working:'Кодрик отвечает…',idle:'',question:'Кодрик ждёт ответа',error:'Ошибка ответа',done:'Ответ готов'};
- let phase='idle', frame, blinkTimer, sleepTimer, finishTimer;
+ let phase='idle', emotion='neutral', frame, blinkTimer, sleepTimer, finishTimer;
  let left=0, top=0, visible=false, dx=0, dy=0, open=1, asleep=false;
  let gazeFrame=0, targetX=0, targetY=0, lastTick=0, followingMouse=false;
  const active=()=>visible && !document.hidden && !reduce.matches;
  function draw(){
-  if(visible && !document.hidden)host.place(left,top,dx,dy,open,true,active() && phase==='done',
-    !active()?'static':asleep?'sleep':phase);
+  if(!visible || document.hidden)return;
+  const mood=unified && phase==='done'?emotion:phase==='working' && emotion!=='neutral'?emotion:phase;
+  host.place(left,top,dx,dy,open,true,active() && (mood==='done' || mood==='happy'),
+    !active()?'static':asleep?'sleep':mood);
  }
  function aim(x,y){
   if(!active() || asleep)return;
@@ -129,7 +131,7 @@ window.ready=host=>queueMicrotask(()=>{
  }
  function setPhase(next){
   if(!Object.hasOwn(states,next))return;
-  if(next!=='working')waitingForUserRow=false;
+  if(next!=='working'){waitingForUserRow=false;emotion='neutral'}
   const pending=next==='working' && (waitingForUserRow || !rows.lastElementChild?.matches('.assistant:not([data-thinking])'));
   if(unified && rows.classList.contains('pending')!==pending){
    const follow=atBottom();rows.classList.toggle('pending',pending);
@@ -143,6 +145,10 @@ window.ready=host=>queueMicrotask(()=>{
   }
   position();
  }
+ window.addEventListener('horizon-emotion',e=>{
+  emotion=e.detail;
+  draw();
+ });
  window.addEventListener('horizon-state',e=>{
   // An idle poll must not shorten the completion expression.
   if(phase!=='done' || e.detail!=='idle')setPhase(e.detail);

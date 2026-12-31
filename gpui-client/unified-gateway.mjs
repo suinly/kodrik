@@ -16,6 +16,20 @@ try {
   const errors=[]
   const checkFaces=hosted && process.argv.includes('--faces')
   if(checkFaces)await page.addInitScript(()=>{
+    window.moods=[]
+    const proto=CanvasRenderingContext2D.prototype
+    const paths=new WeakMap()
+    window.doubleEyes=0
+    for(const op of ['beginPath','moveTo','stroke']){
+      const original=proto[op]
+      proto[op]=function(...args){
+        if(op==='beginPath')paths.set(this,0)
+        if(op==='moveTo')paths.set(this,(paths.get(this)||0)+1)
+        if(op==='stroke' && this.canvas.matches('form>canvas') && paths.get(this)>1)window.doubleEyes++
+        return original.apply(this,args)
+      }
+    }
+    window.addEventListener('horizon-emotion',e=>window.moods.push(e.detail))
     const timer=window.setTimeout
     window.setTimeout=(fn,ms,...args)=>{
       if(ms===120000)window.sleepNow=fn
@@ -117,6 +131,7 @@ try {
     await checkAvatar()
     const first=await partial.innerText()
     assert.match(first,/^Synthetic/)
+    if(checkFaces)assert.equal(await partial.evaluate(()=>window.moods[0]),'surprised')
     assert.ok(!first.includes('testing.'))
     if(process.argv.includes('--webkit')) await page.reload()
     else {
@@ -126,6 +141,11 @@ try {
     }
     await partial.waitFor({timeout:3000})
     assert.ok((await partial.innerText()).startsWith(first.trim()))
+    if(checkFaces){
+      await page.waitForFunction(()=>window.moods.includes('happy'),null,{timeout:4000})
+      await page.waitForFunction(()=>window.moods.at(-1)==='neutral',null,{timeout:4000})
+      console.log('Stream emotions',await page.evaluate(()=>window.moods))
+    }
   }else await page.reload()
   await feed.getByText(/Synthetic local response/).first().waitFor()
   await partial.waitFor({state:'detached'})
@@ -137,6 +157,7 @@ try {
     return feed.right-el.getBoundingClientRect().right>=feed.width*.13
   }),'assistant needs a right gutter')
   if(checkFaces){
+    assert.equal(await page.evaluate(()=>window.doubleEyes),0,'one contour per eye during transitions')
     console.log(browser.browserType().name(),browser.version())
     const strip=await page.evaluate(async()=>{
       const avatar=document.querySelector('form>canvas')
@@ -471,6 +492,9 @@ try {
     assert.ok(await send.isEnabled() && await send.isVisible() && await stop.isHidden())
     await msg.fill('')
     const stopped=page.waitForResponse(r=>r.url().endsWith('/stop'))
+    await partial.waitFor()
+    const shown=(await partial.innerText()).trim()
+    assert.ok(shown.startsWith('Synthetic'))
     await stop.click()
     const result=await stopped
     assert.equal(result.status(),202)
@@ -482,10 +506,20 @@ try {
     const quote=feed.locator('.me .history-quote')
     for(const reload of [false,true]){
       if(reload)await page.reload()
+      const interrupted=feed.locator('.assistant:has(.stopped)')
+      await interrupted.waitFor({timeout:3500})
+      assert.ok((await interrupted.innerText()).startsWith(shown))
+      assert.equal(await interrupted.locator('.stopped').innerText(),'Остановлено')
       await quote.waitFor({timeout:3000})
       assert.equal(await quote.locator('strong').innerText(),'Кодрик')
       assert.match(await quote.locator('span').innerText(),/Synthetic local response/)
       assert.equal(await quote.count(),1)
+    }
+    if(checkFaces){
+      await msg.fill('Instant worried reply')
+      await msg.press('Enter')
+      await feed.getByText('Коротко.',{exact:true}).first().waitFor({timeout:4500})
+      await page.waitForFunction(()=>window.moods.includes('worried'),null,{timeout:1500})
     }
     if(process.env.SWIPE_CAPTURE)await feed.locator('.me').last().screenshot({path:'target/history-quote.png'})
   }

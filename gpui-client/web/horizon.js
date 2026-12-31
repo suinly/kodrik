@@ -186,10 +186,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   latest.before(unread)
   unread.style.cssText = 'align-self:center;color:var(--link)'
   let runs = [], state, offline = false, reading = false, lastRead, doneTimer, alertedThrough = 0
+  let emotion = 'neutral'
+  function cue(value) {
+    const next = ['happy','surprised','worried'].includes(value) ? value : 'neutral'
+    if(next===emotion) return
+    emotion = next
+    window.dispatchEvent(new CustomEvent('horizon-emotion',{detail:next}))
+  }
   function signal(done=false) {
     const next = closed || offline || activity.querySelector('[data-failed]') || deliveries.querySelector('[data-failed]') ? 'error'
       : questions.childElementCount ? 'question'
       : stream || activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
+    if(next!=='working' || stopping.has(stream?.id)) cue('neutral')
     if(next===state) return
     state = next
     window.dispatchEvent(new CustomEvent('horizon-state',{detail:next}))
@@ -236,6 +244,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(!run) return
     const {session_id:session,run_id:id} = run
     const controller = new AbortController(), node = element('div')
+    controller.signal.addEventListener('abort',()=>cue('neutral'),{once:true})
     stream = {session,id,controller,node,pending:!id,apply}
     node.className = 'assistant speaker'
     node.dataset.thinking = ''
@@ -259,10 +268,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       stream.id = null
       setTimeout(()=>{if(stream?.controller===controller && !closed) poll()},400)
     }
-    watch(path,controller.signal,apply).catch(finish)
+    watch(path,controller.signal,apply,{'X-Horizon-Stream':'1'}).catch(finish)
     function apply(snapshot) {
       if(controller.signal.aborted) return
-      if(snapshot.type!=='snapshot' || snapshot.session_id!==session) return finish()
+      const fast = snapshot.type==='preview'
+      if((!fast && snapshot.type!=='snapshot') || snapshot.session_id!==session) return finish()
       // Admission can precede run allocation. Never render an unconfirmed run.
       if(stream.pending) {
         const previous = stream.latest
@@ -271,9 +281,19 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         return
       }
       if(snapshot.run_id!==stream.id || !snapshot.busy || snapshot.cancel_requested) return finish()
-      if(!Number.isSafeInteger(snapshot.revision) || snapshot.revision<=revision) return
-      revision = snapshot.revision
-      const body = snapshot.live?.current?.text
+      if(!fast) {
+        if(!Number.isSafeInteger(snapshot.revision) || snapshot.revision<=revision) return
+        revision = snapshot.revision
+      }
+      if(stopping.has(stream.id)) return
+      // Emotion can change on a revision with no visible text delta.
+      const live = snapshot.live?.current
+      if(live && stream.attempt!=null && (live.attempt<stream.attempt ||
+         (live.attempt===stream.attempt && live.text?.length<stream.body?.length))) return
+      if(live) stream.attempt = live.attempt
+      const failed = snapshot.blocked_reason || snapshot.phase?.Failed
+      cue(state==='working' && !failed && !stopping.has(stream.id) ? live?.emotion : 'neutral')
+      const body = live?.text
       if(typeof body!=='string' || !body || body===stream.body) return
       const follow = atBottom()
       const settle = trackReply(follow)
@@ -390,6 +410,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(run.thread_id) return activity.children[runs.findIndex(r=>r.run_id===run.run_id)]?.click()
     const {session_id,run_id} = run
     stopping.add(run_id)
+    signal()
     syncSend()
     try {
       await api(`/sessions/${session_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true,root:chatRoot})
@@ -662,7 +683,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(pending.length || reset) render(v,false,follow)
     else if(follow) feed.scrollTop = feed.scrollHeight
     offline = false
-    signal(alert?.kind==='assistant' || alert?.kind==='outcome')
+    signal(!alert?.stopped && (alert?.kind==='assistant' || alert?.kind==='outcome'))
+    if(state==='done') cue(alert?.emotion)
     settle?.()
     requestAnimationFrame(markRead)
   }
@@ -787,6 +809,12 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       const body = element('div')
       markdown(body,e.body)
       node.replaceChildren(body)
+      if(e.stopped) {
+        const label = element('small','Остановлено')
+        label.className = 'stopped'
+        if(e.body==='Остановлено') node.replaceChildren(label)
+        else node.append(label)
+      }
     }
     node.className = user?'me':'assistant'
     node.tabIndex = -1

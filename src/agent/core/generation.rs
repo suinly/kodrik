@@ -355,6 +355,13 @@ impl ClassicRun<'_> {
             let mut context = agent
                 .context
                 .build_with(session, std::borrow::Cow::Borrowed(instructions));
+            let cues = match checkpoint.as_ref() {
+                Some(cp) if !self.source_wakeup => cp.horizon_cues().await?,
+                _ => false,
+            };
+            if cues {
+                llm.append_developer_note(&mut context, "Horizon avatar: optionally place [emotion:happy], [emotion:surprised], [emotion:worried] or [emotion:neutral] immediately before the matching phrase in your final prose. Use sparingly when tone changes, even mid-sentence. These invisible cues last until replaced or the reply ends. Never put them in code, quotes, structured output, or tool calls.".into());
+            }
             if checkpoint.as_ref().is_some_and(|cp| cp.record.web_chat) {
                 llm.append_developer_note(
                     &mut context,
@@ -481,7 +488,7 @@ impl ClassicRun<'_> {
                 }
             });
             let generated = if let Some(cp) = checkpoint.as_ref() {
-                cp.collect_generation(progress, rx, generation).await
+                cp.collect_generation(progress, rx, cues, generation).await
             } else {
                 generation.await
             };

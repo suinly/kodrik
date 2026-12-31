@@ -98,15 +98,27 @@ impl Checkpoint {
         self.store.clear_live(&self.record.id).await
     }
 
+    pub(crate) async fn horizon_cues(&self) -> anyhow::Result<bool> {
+        if !self.record.web_chat {
+            return Ok(false);
+        }
+        let id = self.record.id.clone();
+        self.store.with_connection(move |db| {
+            if !db.table_exists(None, "horizon_requests")? { return Ok(false); }
+            Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM submissions b JOIN horizon_requests h ON h.request_id=b.request_id AND h.session_id=b.session_id WHERE b.run_id=?1)", [id], |r|r.get(0))?)
+        }).await
+    }
+
     pub(crate) fn collect_generation<F, U>(
         &self,
         progress: Option<&mpsc::Sender<AgentEvent>>,
         events: mpsc::Receiver<AgentEvent>,
+        cues: bool,
         work: F,
     ) -> impl Future<Output = anyhow::Result<(Vec<Message>, U)>>
     where
         F: Future<Output = anyhow::Result<(Vec<Message>, U)>>,
     {
-        run_view::collect_generation(&self.store, &self.record, progress, events, work)
+        run_view::collect_generation(&self.store, &self.record, progress, events, cues, work)
     }
 }

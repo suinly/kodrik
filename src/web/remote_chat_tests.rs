@@ -2070,6 +2070,7 @@ async fn incremental_events_keep_complete_history_and_transmit_only_changes() {
     let unchanged = receiver.text().to_owned();
     let live = Live {
         current: Some(Partial {
+            emotion: None,
             preview: String::new(),
             attempt: 1,
             text: "x".repeat(32 * 1024),
