@@ -1,7 +1,8 @@
-import {Journal} from './app.js'
+const hosted=document.documentElement.hasAttribute('data-horizon')
+const {Journal}=await import(hosted?'./portable.js':'./app.js')
 import {request, uuid} from './transport.js'
 
-const base = '/api/chat/horizon'
+const base = hosted ? '../api/chat/horizon' : '/api/chat/horizon'
 const branches = new Set(['accepted','needs_user','material_change','outcome'])
 function element(tag, text = '') {
   const node = document.createElement(tag)
@@ -124,6 +125,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   const latest = hint(), connection = hint(), deliveries = hint(), quote = hint()
   const activity = hint(), attachments = hint(), notices = hint(), readError = hint()
+  const announcement = hint()
+  announcement.classList.add('sr-only')
   rows.setAttribute('aria-live','off') // Announce new events only, not history or search jumps.
   const unread = button('',()=>current.id?navigate(main):jump.click())
   unread.hidden = true
@@ -309,7 +312,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     for(const card of [...questions.children]) if(!visible.has(card)) removeCard(card)
   }
   const jump = button('К новым сообщениям',()=>{ feed.scrollTop=feed.scrollHeight; latest.replaceChildren(); feed.focus() })
-  feed.addEventListener('scroll',()=>{if(atBottom()) latest.replaceChildren()})
+  feed.addEventListener('scroll',()=>{if(atBottom()) { latest.replaceChildren(); notices.replaceChildren() }})
   function close() {
     if(closed) return
     closed = true
@@ -327,7 +330,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     query.value = ''
     results.replaceChildren()
     cards.clear()
-    for (const node of [questions,rows,connection,deliveries,quote,latest,activity,attachments,notices,readError]) node.replaceChildren()
+    for (const node of [questions,rows,connection,deliveries,quote,latest,activity,attachments,notices,announcement,readError]) node.replaceChildren()
     msg.value = ''
     search.hidden = msg.disabled = home.disabled = true
     home.textContent = 'Кодрик'
@@ -451,7 +454,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
 
     const alert = fresh.findLast(e=>['assistant','needs_user','material_change','outcome'].includes(e.kind))
     if(alert && alert.seq>alertedThrough && snapshot.unread!==0) {
-      notices.replaceChildren(button((alert.source==='telegram'?'Копия из Telegram: ':'Новое: ')+alert.body.slice(0,90),()=>{
+      if(follow) {
+        notices.replaceChildren()
+        announcement.textContent = alert.body
+      } else notices.replaceChildren(button('Новое: '+alert.body.slice(0,90),()=>{
         notices.replaceChildren()
         navigate(v,alert.id)
       }),button('Скрыть уведомление',()=>notices.replaceChildren()))
@@ -520,9 +526,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       actions.append(link)
     }
     const copied = e.source==='telegram'
-    if(copied) actions.append(element('small','Копия из Telegram'))
+    if(copied) node.title = 'Из Telegram'
     const label = copied?'Ответить только в веб-чате':'Ответить'
-    const reply = button(label,()=>setReply(e))
+    const reply = button('Ответить',()=>setReply(e))
+    if(copied) reply.title = 'Из Telegram · '+label
     reply.setAttribute('aria-label',label+': '+e.body.slice(0,70))
     actions.append(reply)
     node.append(actions)
@@ -676,7 +683,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     function batch() {
       const start = results.childElementCount
       for(const e of matches.slice(offset,offset+80)) {
-        results.append(button((e.source==='telegram'?'Копия из Telegram · ':'')+(e.thread_title?e.thread_title+' · ':'')+e.body,()=>{
+        results.append(button((e.source==='telegram'?'Telegram · ':'')+(e.thread_title?e.thread_title+' · ':'')+e.body,()=>{
           dialog.close()
           navigate(views.get(e.thread_id??null),e.id)
         }))

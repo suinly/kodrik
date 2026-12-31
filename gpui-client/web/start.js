@@ -1,16 +1,16 @@
-import init,{start} from './app.js';
+const hosted=document.documentElement.hasAttribute('data-horizon');
 const $=s=>document.querySelector(s);
 const msg=$('#msg'), form=$('form'), home=$('#home'), feed=$('main'), rows=$('article');
 const status=$('#status'), drafts=['',''];
 const app=$('#app'),menu=$('#options');
 let thread=false;
-const fail=()=>status.textContent='Не удалось запустить GPUI. Проверьте поддержку WebGPU или WebGL2.';
+const fail=()=>status.textContent=hosted?'Не удалось открыть Горизонт. Обновите страницу.':'Не удалось запустить GPUI. Проверьте поддержку WebGPU или WebGL2.';
 const timeout=setTimeout(fail,20000);
 window.ready=host=>queueMicrotask(()=>{
  clearTimeout(timeout);status.hidden=true;
  const params=new URLSearchParams(location.search);
- const live=params.has('horizon');
- const unified=params.get('horizon')==='unified';
+ const live=hosted||params.has('horizon');
+ const unified=hosted||params.get('horizon')==='unified';
  let history=[],sending=false,client;
  msg.disabled=live;
  if(live){
@@ -165,13 +165,13 @@ window.ready=host=>queueMicrotask(()=>{
   frame=requestAnimationFrame(()=>{
    const last=rows.lastElementChild;
    const pending=phase==='working' && (waitingForUserRow || !last?.matches('.assistant'));
-   const anchor=pending?rows:unified?rows.querySelector('.speaker'):last;
+   const anchor=pending?rows:unified?rows.querySelector('.speaker .actions'):last;
    const bounds=feed.getBoundingClientRect();
    const rect=anchor?.getBoundingClientRect();
    const wasVisible=visible;
    if(rect){
     left=rect.left;
-    top=pending?rect.bottom-(unified?73:69):rect.bottom+11;
+    top=pending?rect.bottom-(unified?73:69):unified?rect.top:rect.bottom+11;
    }
    visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=bounds.bottom;
    surface.style.setProperty('--origin',`${left+21}px ${top+25}px`);
@@ -415,7 +415,10 @@ window.ready=host=>queueMicrotask(()=>{
   if(thread===source && id===host.count(source)-1)setPhase('done');
  };
 });
-try{
+if(hosted){
+ import('./portable.js').then(runtime=>runtime.start()).catch(fail);
+}else try{
+ const {default:init,start}=await import('./app.js');
  const wasm=await fetch(new URL('./app_bg.wasm',import.meta.url));
  if(!wasm.ok)throw Error('WASM load failed');
  const module_or_path=wasm.headers.get('X-Horizon-Gzip')==='1'

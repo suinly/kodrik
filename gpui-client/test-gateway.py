@@ -106,6 +106,8 @@ with tempfile.TemporaryDirectory(dir='/private/tmp') as tmp, ThreadingHTTPServer
     origin = f'http://{HOST}:{web.server_port}'
     with ThreadingHTTPServer((HOST, 0), Preview) as reservation:
         port = reservation.server_port
+    if '--hosted' in sys.argv:
+        origin = f'http://{HOST}:{port}'
     token = secrets.token_hex(32)
     (home/'data/web').mkdir(parents=True)
     (home/'data/web/auth.json').write_text(json.dumps({'password_hash': None, 'generation': None, 'sessions': {hashlib.sha256(token.encode()).hexdigest(): int(time.time()) + 3600}}))
@@ -155,9 +157,9 @@ base_url = "{origin}/"
         else:
             raise RuntimeError(history)
         print(f'{origin}/?horizon=1&id={sid}', flush=True)
-        if '--unified' in sys.argv:
+        if '--unified' in sys.argv or '--hosted' in sys.argv:
             threading.Thread(target=web.serve_forever, daemon=True).start()
-            subprocess.run(['node', ROOT / 'unified-gateway.mjs', origin, str(port)],
+            subprocess.run(['node', ROOT / 'unified-gateway.mjs', origin, str(port), *sys.argv[1:]],
                            input=token, text=True, check=True, timeout=45)
         elif '--check' not in sys.argv:
             web.serve_forever()

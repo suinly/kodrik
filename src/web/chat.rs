@@ -13,7 +13,7 @@ use crate::agent::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, OriginalUri, Path, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{
         IntoResponse, Redirect, Response, Sse,
@@ -737,6 +737,9 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
         .route("/chat", get(chat_redirect))
         .route("/chat/", get(chat_redirect))
         .route("/chat/{*path}", get(asset))
+        .route("/horizon", get(horizon_redirect))
+        .route("/horizon/", get(index))
+        .route("/horizon/{file}", get(horizon_asset))
         .route("/app", get(app_redirect))
         .route("/app/", get(app_redirect))
         .route("/app/chat", get(index))
@@ -815,6 +818,28 @@ async fn chat_redirect(State(state): State<WebState>, OriginalUri(uri): Original
     Redirect::to(url.path())
 }
 
+async fn horizon_redirect(State(state): State<WebState>) -> Redirect {
+    Redirect::to(&format!("{}horizon/", state.settings.prefix()))
+}
+
+async fn horizon_asset(Path(file): Path<String>) -> Response {
+    let source = match file.as_str() {
+        "start.js" => include_str!("../../gpui-client/web/start.js"),
+        "horizon.js" => include_str!("../../gpui-client/web/horizon.js"),
+        "portable.js" => include_str!("../../gpui-client/web/portable.js"),
+        "transport.js" => include_str!("../../gpui-client/web/transport.js"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        source,
+    )
+        .into_response()
+}
+
 async fn app_redirect(State(state): State<WebState>) -> Redirect {
     Redirect::to(&format!("{}app/chat", state.settings.prefix()))
 }
@@ -825,6 +850,12 @@ async fn index(
     headers: HeaderMap,
 ) -> Response {
     match state.authenticated(&headers).await {
+        Ok(true) if uri.path() == format!("{}horizon/", state.settings.prefix()) => {
+            let html = include_str!("../../gpui-client/web/index.html")
+                .replacen("<html ", "<html data-horizon ", 1)
+                .replace("<title>Кодрик / Горизонт — прототип</title>", "<title>Горизонт · Кодрик</title><link rel=apple-touch-icon href=../chat/apple-touch-icon.png>");
+            ([(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"), (header::CACHE_CONTROL, "no-store")], axum::response::Html(html)).into_response()
+        }
         Ok(true) => super::chat_assets::index(state.settings.prefix()),
         Ok(false) => {
             let mut url = state.settings.base_url.join("auth/login").unwrap();

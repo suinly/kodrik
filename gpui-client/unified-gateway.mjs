@@ -2,19 +2,26 @@
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
-const {chromium}=createRequire(new URL('../web/package.json',import.meta.url))('playwright')
+const {chromium,webkit}=createRequire(new URL('../web/package.json',import.meta.url))('playwright')
 const [origin,port]=process.argv.slice(2)
 assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/)
 assert.match(port,/^\d+$/)
 const token=readFileSync(0,'utf8')
-const browser=await chromium.launch({channel:'chrome'})
+const hosted=process.argv.includes('--hosted')
+const url=origin+(hosted?'/horizon':'/?horizon=unified')
+const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome'})
 try {
   const page=await browser.newPage({viewport:{width:375,height:760}})
   page.setDefaultTimeout(12000)
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   let posts=0
-  await page.route('**/*',async route=>{
+  if(hosted){
+    await page.goto(url)
+    assert.equal(new URL(page.url()).pathname,'/auth/login')
+    await page.context().addCookies([{url:origin,name:'kodrik_web_session',value:token,httpOnly:true}])
+    page.on('request',req=>{if(req.url().endsWith('/horizon/messages'))posts++})
+  }else await page.route('**/*',async route=>{
     const req=route.request(), url=new URL(req.url())
     if(url.origin!==origin) return route.abort()
     if(url.pathname==='/app/chat') return route.fulfill({contentType:'text/html',body:'Legacy destination'})
@@ -26,7 +33,7 @@ try {
     if(!response.ok()) errors.push(`${url.pathname}: ${response.status()}`)
     await route.fulfill({response})
   })
-  await page.goto(origin+'/?horizon=unified')
+  await page.goto(url)
   await page.getByText('Включить Горизонт').click()
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
   await msg.fill(text)
@@ -44,8 +51,8 @@ try {
   await click('Действия с перепиской')
   await click('Отключить Горизонт')
   await click('Отключить и вернуться в чат')
-  await page.waitForURL(origin+'/app/chat')
-  await page.goto(origin+'/?horizon=unified')
+  await page.waitForURL(origin+'/app/chat',{waitUntil:'commit'})
+  await page.goto(url)
   await page.getByText('Включить Горизонт').click()
   await feed.getByText(/Synthetic local response/).first().waitFor()
   assert.equal(await feed.locator(':scope > [role="group"]').count(),2)

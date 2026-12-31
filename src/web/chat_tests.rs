@@ -5583,3 +5583,51 @@ async fn horizon_reply_to_import() {
         .unwrap();
     assert!(view.to_string().contains("telegram note"));
 }
+
+#[tokio::test]
+async fn horizon_browser_login_and_assets() {
+    let f = Fixture::new().await;
+    let url = format!("{}horizon/", f.base);
+    let login = f.client.get(&url).send().await.unwrap();
+    assert_eq!(login.status(), 303);
+    assert!(
+        login.headers()["location"]
+            .to_str()
+            .unwrap()
+            .ends_with("/kodrik/auth/login?return_to=%2Fkodrik%2Fhorizon%2F")
+    );
+    let page = f
+        .client
+        .get(&url)
+        .header("Cookie", &f.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self';")
+    );
+    assert!(page.text().await.unwrap().contains("data-horizon"));
+    for file in ["start.js", "portable.js", "transport.js", "horizon.js"] {
+        let response = f.client.get(format!("{url}{file}")).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(
+            response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .contains("javascript")
+        );
+    }
+    assert_eq!(
+        f.client
+            .get(format!("{url}unknown.js"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}

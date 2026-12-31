@@ -104,6 +104,19 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
   assert.doesNotMatch(await page.locator('article').innerText(),/Secret/)
   await click(/Открыть ветку/)
   assert.equal(await msg.inputValue(),'thread draft')
+  for(const name of [/Ответить: Secret/,/Поиск/]) {
+    const action=page.getByRole('button',{name}).first()
+    const style=()=>action.evaluate(el=>{
+      const {backgroundColor,color}=getComputedStyle(el)
+      return {backgroundColor,color}
+    })
+    await page.mouse.move(0,0)
+    const before=await style()
+    await action.hover()
+    const after=await style()
+    assert.equal(after.backgroundColor,before.backgroundColor)
+    assert.notEqual(after.color,before.color)
+  }
   await click(/Ответить: Secret/)
   await msg.press('Enter')
   await click('Повторить отправку')
@@ -279,6 +292,12 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await click('Непрочитано: 1')
   await read
   assert.deepEqual(reads.at(-1),{event_id:event.id})
+  echo=false
+  events.push({id:id(),seq:223,kind:'assistant',body:'Already visible'})
+  unread=1
+  await poll()
+  await page.locator('article').getByText(/^Already visible/).waitFor()
+  assert.equal(await page.getByText(/^Новое:/).count(),0)
   const states=await page.evaluate(()=>window.states)
   for(const name of ['working','error','idle','question','done']) assert.ok(states.includes(name),states.join(','))
   assert.deepEqual(errors,[])
@@ -364,7 +383,8 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
   await menu()
   assert.equal(await page.getByRole('switch').count(),0)
   await page.keyboard.press('Escape')
-  assert.equal(await page.getByText('Копия из Telegram',{exact:true}).count(),2)
+  assert.equal(await page.getByText('Копия из Telegram',{exact:true}).count(),0)
+  assert.equal(await page.getByRole('button',{name:/Ответить только в веб-чате: Private answer/}).innerText(),'Ответить')
   await click(/Ответить только в веб-чате: Private answer/)
   const msg=page.locator('#msg')
   await msg.fill('My reply')
