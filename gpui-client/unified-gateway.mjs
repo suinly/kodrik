@@ -185,10 +185,11 @@ try {
       assert.ok(px<1280?gaze<-1:gaze>1,`gaze at ${px},${py}: ${gaze}`)
     }
     await page.setViewportSize(originalSize)
+    await page.waitForFunction(()=>document.querySelector("form>.blob-hit").getBoundingClientRect().bottom<=innerHeight)
     const blob=page.locator('form>canvas')
     const reaction=state=>page.waitForFunction(state=>document.querySelector('form>canvas').dataset.reaction===state,state,{timeout:2600})
     await page.locator('#msg').focus()
-    const box=await blob.boundingBox(), x=box.x+box.width/2,y=box.y+box.height/2
+    const box=await page.locator('form>.blob-hit').boundingBox(), x=box.x+box.width/2,y=box.y+box.height/2
     const scale=()=>blob.evaluate(el=>parseFloat(getComputedStyle(el).scale)||1)
     await page.mouse.move(x+25,y)
     await page.waitForTimeout(250)
@@ -266,6 +267,20 @@ try {
       await touch.detach()
       console.log('Blob touch tap, pet and cancel OK')
     }
+    await page.mouse.click(x,y)
+    await reaction('happy')
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await reaction('idle')
+    const still=await blob.evaluate(el=>el.toDataURL())
+    await page.mouse.move(x+90,y)
+    await page.mouse.move(x,y)
+    await page.waitForTimeout(300)
+    assert.equal(await blob.evaluate(el=>el.getAnimations().length),0)
+    assert.ok(await blob.evaluate((el,image)=>el.toDataURL()===image,still),'static face under reduced motion')
+    await page.emulateMedia({reducedMotion:'no-preference'})
+    await page.waitForFunction(()=>document.querySelector('form>canvas').classList.contains('awake'))
+    await page.mouse.move(x+90,y)
+    console.log('Reduced motion and resume OK')
     console.log('Blob hover, press, burst, recovery, pet and focus OK')
   }
   if(hosted) await checkAvatar()
