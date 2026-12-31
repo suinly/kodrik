@@ -182,6 +182,10 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const tasks=['Board','Weather'].map(title=>({thread_id:id(),run_id:id(),title}))
   const events=Array.from({length:220},(_,i)=>({id:id(),seq:i+1,kind:'assistant',body:`History ${i}`}))
   const branch={id:id(),seq:221,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+  const photo=`/api/chat/sessions/${id()}/attachments/3/tool_images/0`
+  events[209].body=`![Board](..${photo}) ![External](https://example.org${photo}) ![Other](/api/profile)`
+  events[208].body='```js\nif (a < b)\n  log(a)\n```\n\n```\nsecond\n```'
   events[210].body='## Header\n\n- **Bold** `code`\n\n[Good](https://example.com) [Bad](javascript:alert) <img src=x>'
   events[210].emotions=[[3,'worried'],[events[210].body.indexOf('Bold'),'happy'],[events[210].body.indexOf('`'),'neutral']]
   events.push(branch)
@@ -194,6 +198,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
     const json=data=>res.end(JSON.stringify(data))
     if(pathname==='/api/profile') return json({owner:true})
     if(pathname==='/api/chat/sessions') return json([])
+    if(pathname===photo) return res.writeHead(200,{'Content-Type':'image/png'}).end(png)
     if(pathname===base) return json({timeline_id})
     if(pathname===base+'/feed') {
       const source=q.has('thread')?[branch]:events
@@ -240,6 +245,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   page.setDefaultTimeout(7000)
   await page.setViewportSize({width:375,height:760})
   await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
     window.states=[]
     window.addEventListener('horizon-state',e=>states.push(e.detail))
   })
@@ -259,7 +265,28 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   assert.equal(await page.locator('article code [data-emotion]').count(),0)
   assert.equal(await page.locator('article li strong').count(),1)
   assert.equal(await page.locator('article a[href^="https://example.com"]').count(),1)
-  assert.equal(await page.locator('article img,article a[href^="javascript:"]').count(),0)
+  assert.equal(await page.locator('article a[href^="javascript:"]').count(),0)
+  const copy=page.getByRole('button',{name:'Копировать код',exact:true})
+  assert.equal(await copy.count(),2)
+  await copy.last().click()
+  await page.waitForFunction(()=>window.copied==='second')
+  await copy.first().press('Enter')
+  await page.waitForFunction(()=>window.copied==='if (a < b)\n  log(a)')
+  assert.equal(await page.locator('article img').count(),1)
+  await page.getByAltText('Board').scrollIntoViewIfNeeded()
+  await page.waitForFunction(()=>document.querySelector('article img')?.naturalWidth===1)
+  const shift=await page.getByText('History 213',{exact:true}).evaluate(async row=>{
+    row.scrollIntoView({block:'start'})
+    const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve))
+    await frame()
+    const before=row.getBoundingClientRect().top
+    document.querySelector('article img').style.height='120px'
+    await frame()
+    await frame()
+    return row.getBoundingClientRect().top-before
+  })
+  assert.ok(Math.abs(shift)<2,`reading position shifted by ${shift}px`)
+  await page.locator('main').evaluate(el=>el.scrollTop=el.scrollHeight)
   assert.deepEqual(reads,[{event_id:branch.id}])
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   assert.ok(await rows.count()<=100)
@@ -273,6 +300,10 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   assert.equal(await page.getByRole('link',{name:'Открыть обычный чат'}).evaluate(a=>a.pathname),'/app/chat')
   await page.keyboard.press('Escape')
   const files=['one.txt','two.txt','remove.txt'].map(name=>({name,mimeType:'text/plain',buffer:Buffer.from(name+'!')}))
+  await page.locator('#file').setInputFiles({name:'board.png',mimeType:'image/png',buffer:png})
+  await page.waitForFunction(()=>document.querySelector('button img')?.naturalWidth===1)
+  await click('Убрать: board.png')
+  assert.equal(await page.locator('button img').count(),0)
   await page.locator('#file').setInputFiles(files)
   await click('Убрать: remove.txt')
   await msg.fill('continue')

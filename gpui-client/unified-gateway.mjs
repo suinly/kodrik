@@ -71,6 +71,15 @@ try {
   await page.goto(url)
   await page.getByText('Включить Горизонт').click()
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
+  if(hosted){
+    await page.locator('#msg:enabled').waitFor()
+    const buffer=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+    await page.locator('#file').setInputFiles({name:'board.png',mimeType:'image/png',buffer})
+    const remove=page.getByRole('button',{name:'Убрать: board.png'})
+    await remove.locator('img').evaluate(img=>img.decode())
+    await remove.click()
+    assert.equal(await remove.count(),0)
+  }
   await msg.fill('   ')
   assert.ok(await page.locator('#send').isHidden(),'hide empty send')
   await msg.fill(text)

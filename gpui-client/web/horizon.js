@@ -3,6 +3,32 @@ import {lexer} from './marked.js'
 // Only build known DOM elements. Raw HTML and remote images stay inert.
 const tags = new Map(Object.entries({paragraph:'p',strong:'strong',em:'em',del:'del',
   blockquote:'blockquote',list_item:'li',codespan:'code',br:'br',hr:'hr'}))
+function attachmentImage(href) {
+  const base = new URL(chatRoot+'/sessions/',location.href)
+  if(!URL.canParse(href,location.href)) return
+  const url = new URL(href,location.href)
+  if(!url.href.startsWith(base.href)) return
+  const path = url.href.slice(base.href.length)
+  const match = /^([^/]+)\/attachments\/\d+\/(?:tool_)?images\/\d+$/.exec(path)
+  if(match && uuid.test(match[1])) return url.href
+}
+function codeBlock(text) {
+  const block = element('div'), pre = element('pre')
+  block.className = 'code-block'
+  pre.append(element('code',text))
+  let timer
+  const copy = button('Копировать код',async()=>{
+    try {
+      await navigator.clipboard.writeText(text)
+      copy.textContent = 'Скопировано'
+    } catch { copy.textContent = 'Не удалось скопировать' }
+    clearTimeout(timer)
+    timer = setTimeout(()=>copy.textContent='Копировать код',2000)
+  })
+  copy.setAttribute('aria-live','polite')
+  block.append(copy,pre)
+  return block
+}
 function markdown(root, source, cues) {
   // Walk the original Markdown in token order, skipping delimiters and link URLs.
   let cursor=0, index=0, mood='neutral'
@@ -42,10 +68,22 @@ function markdown(root, source, cues) {
         continue
       }
       if(t.type==='code') {
-        const pre = element('pre')
-        pre.append(element('code',t.text))
+        parent.append(codeBlock(t.text))
         if(start>=0) cursor=start+t.raw.length
-        parent.append(pre)
+        continue
+      }
+      if(t.type==='image') {
+        const src = attachmentImage(t.href)
+        const alt = t.text || 'Изображение'
+        if(src) {
+          const image = element('img')
+          image.alt = alt
+          image.loading = 'lazy'
+          image.onerror = ()=>image.replaceWith(alt)
+          image.src = src
+          parent.append(image)
+        } else parent.append(alt)
+        if(start>=0) cursor=start+t.raw.length
         continue
       }
       let tag = tags.get(t.type)

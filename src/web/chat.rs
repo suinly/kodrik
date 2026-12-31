@@ -855,7 +855,7 @@ async fn index(
             let html = include_str!("../../gpui-client/web/index.html")
                 .replacen("<html ", "<html data-horizon ", 1)
                 .replace("<title>Кодрик / Горизонт — прототип</title>", "<title>Горизонт · Кодрик</title><link rel=apple-touch-icon href=../chat/apple-touch-icon.png>");
-            ([(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"), (header::CACHE_CONTROL, "no-store")], axum::response::Html(html)).into_response()
+            ([(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"), (header::CACHE_CONTROL, "no-store")], axum::response::Html(html)).into_response()
         }
         Ok(true) => super::chat_assets::index(state.settings.prefix()),
         Ok(false) => {
