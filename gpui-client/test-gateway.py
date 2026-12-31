@@ -68,7 +68,7 @@ class Preview(BaseHTTPRequestHandler):
                     body = json.dumps(obj).encode()
                 except (ValueError, TypeError):
                     return self.send_error(400)
-            elif path not in (session + '/stop', session + '/resume'):
+            elif not re.fullmatch(re.escape(session) + r'/runs/[0-9a-f-]{36}/stop', path):
                 return self.send_error(404)
         elif path in ('/api/profile', session, session + '/events', session + '/run') or re.fullmatch(re.escape(session) + r'/requests/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', path, re.I):
             body = b''

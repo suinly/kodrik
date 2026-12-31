@@ -4813,3 +4813,55 @@ async fn chat_multipart_accepts_image_above_decimal_twenty_mb() {
         .unwrap();
     assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
 }
+
+#[tokio::test]
+async fn chat_exact_stop_is_session_bound_and_cannot_cancel_successor() {
+    let f = Fixture::new().await;
+    let id = f.create().await;
+    let other = f.create().await;
+    let stop = |session: &str, run: &str| {
+        f.request(
+            reqwest::Method::POST,
+            &format!("sessions/{session}/runs/{run}/stop"),
+        )
+    };
+    let mut previous = String::new();
+    for _ in 0..2 {
+        f.request(reqwest::Method::POST, "send")
+            .json(&json!({"id":id,"text":"wait"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let run = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let view: Value = f
+                    .request(reqwest::Method::GET, &format!("sessions/{id}/run"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if let Some(r) = view["run_id"]
+                    .as_str()
+                    .filter(|r| *r != previous && view["busy"] == true)
+                {
+                    break r.to_owned();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stop(&other, &run).send().await.unwrap().status(), 404);
+        if !previous.is_empty() {
+            assert_eq!(stop(&id, &previous).send().await.unwrap().status(), 409);
+        }
+        assert_eq!(stop(&id, &run).send().await.unwrap().status(), 202);
+        f.idle(&id).await;
+        assert_eq!(stop(&id, &run).send().await.unwrap().status(), 409);
+        previous = run;
+    }
+}

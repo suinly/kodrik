@@ -31,6 +31,17 @@ try{
  assert.equal(await p.locator('article p').count(),count+1);
  assert.equal(await p.getByText(text,{exact:true}).count(),1);
  assert.equal(posts,1);assert.deepEqual(errors,[]);
+ await p.unroute('**/api/chat/send');
+ await input.fill('Останови этот ответ');await input.press('Enter');
+ await p.waitForFunction(()=>document.querySelector('article[aria-busy=true] p:last-child')?.textContent.startsWith('Synthetic local'));
+ const stop=p.getByRole('button',{name:'Остановить ответ'});
+ await stop.waitFor({timeout:1500});
+ const accepted=p.waitForResponse(r=>r.url().endsWith('/stop'));
+ await stop.click();
+ assert.equal((await accepted).status(),202);
+ await p.locator('article[aria-busy=false]').waitFor();
+ const view=await p.evaluate(async id=>(await fetch(`/api/chat/sessions/${id}/run`)).json(),url.searchParams.get('id'));
+ assert.equal(view.phase,'Cancelled');
  await p.screenshot({path:'target/gateway.png'});
  console.log('Gateway: lost ack, stream, reload, single delivery OK');
 }catch(e){console.error(await p.locator('body').innerText(),errors);throw e}

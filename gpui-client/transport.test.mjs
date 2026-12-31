@@ -24,6 +24,7 @@ function gateway(t, overrides = {}) {
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     g.requests.push({path,options})
     if (path === '/api/profile') return Response.json({owner:g.owner})
+    if (path === `${base}/runs/${g.expected}/stop` && options.method === 'POST') return new Response(null,{status:202})
     if (path === base) return Response.json(g.session)
     if (path === `${base}/run`) return Response.json(g.view)
     if (path === `${base}/events`) return new Response(new ReadableStream({start(controller) {
@@ -57,12 +58,11 @@ function gateway(t, overrides = {}) {
 test('same origin, complete snapshots, stale frames, refresh and passive close', async t => {
   const g = gateway(t)
   await g.open()
-  assert.deepEqual(g.states.at(-1), {messages:[{user:true,text:'Hi'},{user:false,text:'Hello'},{user:true,text:'Next'}],running:true,error:'',connected:true})
+  assert.deepEqual(g.states.at(-1), {stopTarget:undefined,messages:[{user:true,text:'Hi'},{user:false,text:'Hello'},{user:true,text:'Next'}],running:true,error:'',connected:true})
   await g.push({revision:2,live:{current:{text:'Hello 🌍'}}})
   await g.push({revision:1})
   assert.equal(g.states.at(-1).messages[1].text, 'Hello 🌍')
-  assert.equal(g.client.stop(), false)
-  assert.match(g.states.at(-1).error, /exact run/)
+  assert.equal(await g.client.stop(), false)
   g.view = {...view, revision:3, busy:false,live:null,queued:[]}
   await g.client.refresh()
   assert.equal(g.states.at(-1).running,false)
@@ -144,4 +144,16 @@ test('owner revocation clears history and prevents further submissions', async t
   assert.equal(g.states.at(-1).connected, false)
   assert.equal(await g.client.send('one'), false)
   assert.equal(g.posts.length, 0)
+})
+
+test('stop only targets the displayed run, never a successor',async t=>{
+ const run=crypto.randomUUID()
+ const g=gateway(t,{view:{...view,run_id:run}})
+ await g.open()
+ assert.equal(g.states.at(-1).stopTarget,run)
+ g.expected=crypto.randomUUID()
+ await g.push({revision:2,run_id:g.expected})
+ assert.equal(await g.client.stop(run),false)
+ assert.ok(!g.requests.some(r=>r.path.endsWith('/stop')))
+ assert.equal(await g.client.stop(g.states.at(-1).stopTarget),true)
 })

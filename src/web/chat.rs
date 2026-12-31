@@ -630,6 +630,10 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
         .route("/api/chat/sessions/{id}/pin", post(management::pin))
         .route("/api/chat/sessions/{id}/stop", post(stop))
         .route(
+            "/api/chat/sessions/{id}/runs/{run_id}/stop",
+            post(stop_exact),
+        )
+        .route(
             "/api/chat/sessions/{id}/questions/{question}",
             post(answer_question),
         )
@@ -977,6 +981,31 @@ impl Chat {
         });
         Ok(())
     }
+}
+
+async fn stop_exact(
+    Extension(state): Extension<WebState>,
+    Path((id, run_id)): Path<(String, String)>,
+) -> Result<StatusCode, Response> {
+    tokio::spawn(async move {
+        let chat = state.chat().map_err(IntoResponse::into_response)?;
+        let _runs = chat.runs.lock().await;
+        chat.session(&id).await?;
+        let (run, _) = chat
+            .sessions
+            .load_run(&run_id)
+            .await
+            .map_err(internal)?
+            .filter(|(run, _)| run.session_id.as_str() == id)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found"))?;
+        if run.phase.terminal() {
+            return Err(error(StatusCode::CONFLICT, "Run already finished"));
+        }
+        chat.sessions.cancel_run(&run_id).await.map_err(internal)?;
+        Ok(StatusCode::ACCEPTED)
+    })
+    .await
+    .map_err(|e| internal(e.into()))?
 }
 
 async fn stop(

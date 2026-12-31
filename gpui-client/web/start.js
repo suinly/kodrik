@@ -258,6 +258,9 @@ window.ready=host=>queueMicrotask(()=>{
   const connection=document.createElement('div');connection.setAttribute('role','status');
   connection.style.cssText='text-align:center;color:var(--soft);font-size:14px';
   form.before(connection);
+  const stop=document.createElement('button');
+  stop.type='button';stop.textContent='Остановить ответ';
+  stop.style.cssText='display:inline-flex;width:auto;margin-left:8px;font-size:inherit';
   function update(state){
    const follow=atBottom();
    history=state.messages;
@@ -279,6 +282,10 @@ window.ready=host=>queueMicrotask(()=>{
    readingRow=state.running&&rows.lastChild?.matches('p')?rows.lastChild:null;
    status.hidden=true;
    connection.textContent=state.error||(state.running?'Кодрик отвечает…':state.connected?'':'Подключение…');
+   if(state.stopTarget){
+    stop.onclick=()=>client.stop(state.stopTarget);
+    connection.append(stop);
+   }
    msg.disabled=!state.connected;
    more.disabled=!history.length;
    if(follow)feed.scrollTop=feed.scrollHeight;

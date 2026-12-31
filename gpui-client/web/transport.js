@@ -1,6 +1,6 @@
 // The preview accepts only explicit canonical web IDs, never legacy channel selectors.
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
-const stopError = 'Gateway does not support stopping an exact run.'
+const stopError = 'Не удалось остановить ответ.'
 const uncertain = 'Delivery uncertain. Retry the original text to check its request ID.'
 
 async function request(path, options = {}) {
@@ -74,6 +74,7 @@ export function connect(sessionId, onState) {
   const key = `horizon:pending:${sessionId}`
   let storageError = false
   let pending, observer, timer, closed = false, sending = false, delay = 500
+  let target, stopping
   let messages = [], connected = false, running = false, revision = -1
   let transportError = '', actionError = '', runError = ''
   try {
@@ -81,7 +82,7 @@ export function connect(sessionId, onState) {
   } catch { storageError = true; actionError = 'Cannot read pending request' }
 
   function emit() {
-    if (!closed) onState({messages: messages.map(m => ({...m})), running, connected,
+    if (!closed) onState({stopTarget: connected && target !== stopping ? target : undefined, messages: messages.map(m => ({...m})), running, connected,
       error: transportError || actionError || (pending && !sending ? uncertain : '') || runError})
   }
 
@@ -113,7 +114,9 @@ export function connect(sessionId, onState) {
       messages = project(view)
       revision = view.revision
       running = view.busy === true
-      if (!running && actionError === stopError) actionError = ''
+      const next = running && !view.cancel_requested && uuid.test(view.run_id) ? view.run_id : undefined
+      if (target !== next && actionError === stopError) actionError = ''
+      target = next
       runError = String(view.blocked_reason || view.phase?.Failed?.reason || '')
       connected = true
       transportError = ''
@@ -205,10 +208,20 @@ export function connect(sessionId, onState) {
     }
   }
 
-  function stop() {
-    // POST /stop only takes a session. Even a fresh GET then POST can stop a successor.
-    if (running) { actionError = stopError; emit() }
-    return false
+  async function stop(id) {
+    if (!id || closed || !connected || id !== target || stopping) return false
+    stopping = id
+    emit()
+    try {
+      await request(`${base}/runs/${id}/stop`, {method:'POST'})
+      return true
+    } catch (error) {
+      if (id === target && error.status !== 409) actionError = stopError
+      return false
+    } finally {
+      stopping = undefined
+      await refresh()
+    }
   }
 
   function close() {

@@ -153,7 +153,16 @@ impl SqliteSessionStore {
     }
     pub(crate) async fn request_cancel(&self, id: &str) -> anyhow::Result<()> {
         let id = id.to_owned();
-        self.with_connection(move|db| {db.execute("INSERT INTO run_controls(run_id,cancel_reason) VALUES(?1,'user') ON CONFLICT(run_id) DO NOTHING",[id])?;Ok(())}).await
+        // A checkpoint can finish between the caller's lookup and this write.
+        self.with_connection(move |db| {
+            db.execute(
+                "INSERT OR IGNORE INTO run_controls(run_id,cancel_reason)
+                 SELECT id,'user' FROM runs WHERE id=?1 AND terminal=0",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
     }
     pub(crate) async fn cancellation_requested(&self, id: &str) -> anyhow::Result<bool> {
         let id = id.to_owned();
