@@ -207,6 +207,8 @@ round-trip passed. Chrome now exposes the streamed reply as StaticText in the
 main feed. The previous canvas-only version failed this check; the separate
 transcript dialog is no longer needed.
 
-A synthetic composing Enter is not a real IME test. Physical mobile keyboards,
-Safari/iOS, Firefox, screen reader navigation and an isolated background pass
-remain unverified. The debug WASM is about 79 MiB, not a release measurement.
+Run `node compat.mjs` for CDP composition (raw and character Enter), Tab order,
+accessible control names, reduced motion, simulated keyboard resizing and an
+isolated WebGL2 gradient. Chrome 159 passed these checks; screenshots are in
+`target/compat/`. Physical mobile keyboards, native IMEs, Safari/iOS, Firefox
+and screen reader navigation remain unverified. Debug WASM is about 79 MiB.

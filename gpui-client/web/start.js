@@ -12,6 +12,11 @@ window.ready=host=>queueMicrotask(()=>{
  const offsets=[null,null];
  const surface=$('body>canvas');
  surface.setAttribute('aria-hidden','true');
+ // The GPUI canvas is decorative; only the browser composer accepts text.
+ for(const mirror of document.querySelectorAll('body > textarea'))mirror.inert=true;
+ msg.addEventListener('keydown',e=>{
+  if(e.isComposing && e.key==='Enter')e.preventDefault();
+ });
  const reduce=matchMedia('(prefers-reduced-motion: reduce)');
  let frame, blinkTimer, left=0, top=0, visible=false, dx=0, dy=0, open=1, readingRow=null, relaxTimer;
  function still(){return reduce.matches}
