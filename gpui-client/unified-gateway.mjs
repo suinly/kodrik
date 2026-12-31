@@ -47,6 +47,27 @@ try {
   await page.goto(url)
   await page.getByText('Включить Горизонт').click()
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
+  if(hosted){
+    await msg.focus()
+    // Safari can scroll the document as well as pan the visual viewport on focus.
+    const bounds=await msg.evaluate(async input=>{
+      const vv=visualViewport, root=document.documentElement
+      root.style.minHeight='1200px'
+      Object.defineProperties(vv,{height:{value:410,configurable:true},offsetTop:{value:70,configurable:true}})
+      vv.dispatchEvent(new Event('resize'))
+      window.scrollTo(0,200)
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+      const result=[scrollY,document.querySelector('#app').getBoundingClientRect().top,input.form.getBoundingClientRect().bottom]
+      window.scrollTo(0,0)
+      root.style.minHeight=''
+      delete vv.height; delete vv.offsetTop
+      vv.dispatchEvent(new Event('resize'))
+      return result
+    })
+    assert.equal(bounds[0],200)
+    assert.equal(bounds[1],70,'header stays in the visible viewport')
+    assert.ok(bounds[2]<=480 && bounds[2]>=420,'composer stays above keyboard')
+  }
   await msg.fill(text)
   let start,connected
   page.on('request',req=>{

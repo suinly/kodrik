@@ -17,7 +17,7 @@ body>canvas.awake{animation-play-state:running}
 @keyframes breathe{from{transform:scale(.98,1.04) rotate(-3deg)}to{transform:scale(1.04,.96) rotate(3deg)}}
 
 #status{position:absolute;top:40%;width:100%;text-align:center}
-#app{height:var(--usable,100dvh);top:var(--pan,0px);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}main{min-height:0;overscroll-behavior:contain}
+#app{position:fixed;inset-inline:0;height:var(--usable,100dvh);top:var(--pan,0px);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}main{min-height:0;overscroll-behavior:contain}
 textarea{resize:none;max-height:calc(var(--usable,100dvh) / 3 - 20px);padding:0 8px;outline:none}form:focus-within{border-color:#909090}
 article{padding-bottom:80px}p,.me{white-space:pre-wrap;overflow-wrap:anywhere}p{min-height:1.53em}
 #notice{position:absolute;top:66px;right:18px;background:var(--bar);padding:8px 14px;border-radius:16px;font-size:14px}#notice:empty{display:none}#send:disabled{cursor:default}
