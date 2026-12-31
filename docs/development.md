@@ -251,7 +251,8 @@ python3 -I gpui-client/restart-gateway.py
 python3 -I gpui-client/test-gateway.py --hosted
 python3 -I gpui-client/test-gateway.py --hosted --webkit
 PLAYWRIGHT_BROWSERS_PATH="$PWD/gpui-client/target/pw" web/node_modules/.bin/playwright install firefox
-PLAYWRIGHT_BROWSERS_PATH="$PWD/gpui-client/target/pw" python3 -I gpui-client/test-gateway.py --hosted --firefox
+CFFIXED_USER_HOME="$(mktemp -d /private/tmp/kodrik-ff.XXXXXXXX)" \
+  PLAYWRIGHT_BROWSERS_PATH="$PWD/gpui-client/target/pw" python3 -I gpui-client/test-gateway.py --hosted --firefox
 ```
 
 2026-12-31: 29 selected Rust tests and 18 client tests passed. Hosted Chromium
@@ -260,6 +261,14 @@ isolation and reversible enrollment. Firefox revision 1555 failed before navigat
 (`Could not find profile folder`). WebKit with an iPhone user agent is not iOS.
 Restart during model streaming recovered the original run with one visible answer;
 the model was called twice. This does not prove exactly-once external actions.
+
+2027-01-01: Chromium 159.0.8154.113, Firefox 157.0 and WebKit 27.2 passed both
+hosted scenarios. On this Mac the temporary `CFFIXED_USER_HOME` above resolved
+Firefox startup. Append `--read-sync` to each hosted command for the second test:
+two isolated contexts (375×760 and 1280×800) use the same test account. Neither
+marks the reply read while search is open. Closing search on the first sends one
+acknowledgement; the second clears its badge and retains its draft. This tests
+the shared Gateway, not two physical devices or Telegram delivery.
 
 Still required: on a physical iPhone test IME composition, keyboard resize, focus,
 selection and Back with a draft. With two approved devices and a private test link,

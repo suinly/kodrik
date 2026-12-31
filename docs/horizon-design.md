@@ -29,6 +29,7 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 
 - [x] In-app notices for outcomes and important changes, question cards and approval links to the original authenticated chat. Streaming tokens do not generate notices.
 - [x] Clear the banner on a zero unread count and skip new-message banners for imported Telegram events.
+- [x] Verify one read acknowledgement, shared counters and independent drafts across two isolated browser contexts on one Gateway.
 - [ ] Synchronize read state across devices and prevent duplicate alerts across web and linked Telegram. Respect private delivery preferences.
 
 **5. End-to-end acceptance**
@@ -36,7 +37,8 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 - [x] Run synthetic routing and projection tests for: concurrent tasks, unrelated input, resuming an old thread, ambiguous replies and feed filtering.
 - [ ] Verify web ↔ private Telegram handoff, duplicate and expired responses, access boundaries, link revocation and unaffected TUI/group behavior.
 - [ ] Restart the Gateway during work; verify recovery without duplicate actions, Back navigation, drafts and reversible enrollment.
-- [ ] Complete the browser matrix, including Firefox and physical iPhone Safari with keyboard and IME. Check narrow screens, keyboard-only use, contrast, reduced motion, visible errors, offline recovery and legacy fallback.
+- [x] Run hosted chat and read sync in Chromium, Firefox and WebKit.
+- [ ] Test physical iPhone Safari with keyboard and IME. Check narrow screens, keyboard-only use, contrast, reduced motion, visible errors, offline recovery and legacy fallback.
 
 See [local acceptance evidence](development.md#horizon-acceptance-checks) for coverage and outstanding hardware checks.
 

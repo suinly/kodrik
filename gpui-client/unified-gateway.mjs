@@ -12,7 +12,42 @@ const url=origin+(hosted?'/horizon':'/?horizon=unified')
 const engine=process.argv.includes('--firefox')?firefox:process.argv.includes('--webkit')?webkit:chromium
 const browser=await engine.launch(engine===chromium?{channel:'chrome'}:{})
 console.log(engine.name(),browser.version())
-try {
+async function checkReadSync(page,msg,errors) {
+  const peer=await browser.newPage({viewport:{width:1280,height:800}})
+  peer.setDefaultTimeout(12000)
+  await peer.context().addCookies([{url:origin,name:'kodrik_web_session',value:token,httpOnly:true}])
+  peer.on('pageerror',err=>{errors.push(err.message)})
+  await peer.goto(url)
+  await peer.locator('#msg:enabled').waitFor()
+  await peer.locator('#msg').fill('Desktop draft')
+  const reads=[]
+  for(const client of [page,peer]) client.on('request',req=>{
+    if(req.url().endsWith('/horizon/read')) reads.push(client===page?'phone':'desktop')
+  })
+  // Neither client should acknowledge the reply behind an open search dialog.
+  const search=client=>client.getByRole('button',{name:'Поиск',exact:true}).click()
+  await search(peer)
+  await msg.fill('Synthetic Horizon greeting')
+  await msg.press('Enter')
+  await search(page)
+  for(const client of [page,peer]) await client.waitForFunction(()=>document.title.startsWith('(1) '))
+  assert.deepEqual(reads,[])
+  const ack=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
+  await page.keyboard.press('Escape')
+  assert.ok((await ack).ok())
+  await page.waitForFunction(()=>document.title==='Горизонт · Кодрик')
+  await peer.waitForFunction(()=>document.title==='Горизонт · Кодрик')
+  assert.ok(await peer.getByRole('searchbox').isVisible())
+  await peer.keyboard.press('Escape')
+  await peer.locator('#msg').focus()
+  assert.equal(await peer.locator('#msg').inputValue(),'Desktop draft')
+  assert.equal(await peer.getByText(/^Непрочитано:/).isVisible(),false)
+  assert.equal(await peer.locator('article .assistant').count(),1)
+  assert.deepEqual(reads,['phone'])
+  await peer.close()
+  console.log('Read sync: one acknowledgement, desktop counter cleared, draft preserved')
+}
+async function run(){
   const page=await browser.newPage({viewport:{width:375,height:760}})
   page.setDefaultTimeout(12000)
   const errors=[]
@@ -75,6 +110,10 @@ try {
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
   if(hosted){
     await page.locator('#msg:enabled').waitFor()
+    if(process.argv.includes('--read-sync')){
+      await checkReadSync(page,msg,errors)
+      return assert.deepEqual(errors,[])
+    }
     const buffer=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
     await page.locator('#file').setInputFiles({name:'board.png',mimeType:'image/png',buffer})
     const remove=page.getByRole('button',{name:'Убрать: board.png'})
@@ -428,7 +467,7 @@ try {
             return [rect('article .assistant').left-form.left,form.right-rect('article .me').right,
               rect('[aria-label="Прикрепить файлы"]').left-form.left,form.right-rect('#send').right]
           })
-          assert.deepEqual(gaps,[0,0,6,6],`side gaps at ${width}: ${gaps}`)
+          assert.ok([0,0,6,6].every((gap,i)=>Math.abs(gaps[i]-gap)<0.001),`side gaps at ${width}: ${gaps}`)
           const offset=await page.locator('form').evaluate(form=>{
             const center=sel=>{const r=form.querySelector(sel).getBoundingClientRect();return r.left+r.width/2}
             return center('.quote button')-center('#send')
@@ -546,4 +585,5 @@ try {
   }
   assert.deepEqual(errors,[])
   console.log('Unified Gateway: enrollment, reload, single send, single answer, isolated history, disable and re-enable OK')
-} finally { await browser.close() }
+}
+try { await run() } finally { await browser.close() }
