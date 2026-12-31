@@ -2,14 +2,16 @@
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
-const {chromium,webkit}=createRequire(new URL('../web/package.json',import.meta.url))('playwright')
+const {chromium,webkit,firefox}=createRequire(new URL('../web/package.json',import.meta.url))('playwright')
 const [origin,port]=process.argv.slice(2)
 assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/)
 assert.match(port,/^\d+$/)
 const token=readFileSync(0,'utf8')
 const hosted=process.argv.includes('--hosted')
 const url=origin+(hosted?'/horizon':'/?horizon=unified')
-const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome'})
+const engine=process.argv.includes('--firefox')?firefox:process.argv.includes('--webkit')?webkit:chromium
+const browser=await engine.launch(engine===chromium?{channel:'chrome'}:{})
+console.log(engine.name(),browser.version())
 try {
   const page=await browser.newPage({viewport:{width:375,height:760}})
   page.setDefaultTimeout(12000)
@@ -280,7 +282,7 @@ try {
     await page.mouse.move(x+90,y)
     await reaction('idle')
     assert.ok(await page.locator('#msg').evaluate(el=>el===document.activeElement))
-    if(!process.argv.includes('--webkit')){
+    if(engine===chromium){
       const touch=await page.context().newCDPSession(page)
       await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
       const finger=(type,delta)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:delta==null?[]:[{x:x+delta,y:y-6}]})
@@ -370,7 +372,7 @@ try {
     assert.equal(bounds[1],70,'header stays in the visible viewport')
     assert.ok(Math.abs(bounds[2]-474)<1,'composer stays above keyboard')
   }
-  if(hosted && !process.argv.includes('--webkit')) {
+  if(hosted && engine===chromium) {
     const steps=await page.evaluate(()=>window.steps)
     assert.ok(steps.length>2 && steps.every(d=>Math.abs(d)<20),`stream frame shifts: ${steps}`)
   }
@@ -389,7 +391,7 @@ try {
     }),'local message time in lower right')
   }
   if(hosted){
-    const touch=process.argv.includes('--webkit')?null:await page.context().newCDPSession(page)
+    const touch=engine!==chromium?null:await page.context().newCDPSession(page)
     if(touch)await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
     for(const [selector,dx,expected] of [['.assistant',68,'Synthetic local response'],['.me',-68,text]]){
       const box=await feed.locator(selector).boundingBox()

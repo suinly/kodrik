@@ -6,7 +6,7 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 
 ## Current plan · 31 December 2026
 
-**Next: proactive notifications.** Work in this order: **3 → 4 → 5 → 1 → 2**. These numbers refer to the remaining work below, not the original delivery milestones. Both background projects, including experiments, are deferred until items 3, 4 and 5 are complete.
+**Next: cross-device notifications and end-to-end acceptance.** Work in this order: **3 → 4 → 5 → 1 → 2**. These numbers refer to the remaining work below, not the original delivery milestones. Both background projects, including experiments, are deferred until items 3, 4 and 5 are complete.
 
 ### Delivery status through `1211d41`
 
@@ -27,15 +27,18 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 
 **4. Proactive notifications**
 
-- [ ] Notify on task outcomes, important changes, questions and approval requests, not streaming tokens.
+- [x] In-app notices for outcomes and important changes, question cards and approval links to the original authenticated chat. Streaming tokens do not generate notices.
+- [x] Clear the banner on a zero unread count and skip new-message banners for imported Telegram events.
 - [ ] Synchronize read state across devices and prevent duplicate alerts across web and linked Telegram. Respect private delivery preferences.
 
 **5. End-to-end acceptance**
 
-- [ ] Run all milestone 2 scenarios below: concurrent tasks, unrelated input, resuming an old thread, ambiguous replies and feed filtering.
+- [x] Run synthetic routing and projection tests for: concurrent tasks, unrelated input, resuming an old thread, ambiguous replies and feed filtering.
 - [ ] Verify web ↔ private Telegram handoff, duplicate and expired responses, access boundaries, link revocation and unaffected TUI/group behavior.
 - [ ] Restart the Gateway during work; verify recovery without duplicate actions, Back navigation, drafts and reversible enrollment.
 - [ ] Complete the browser matrix, including Firefox and physical iPhone Safari with keyboard and IME. Check narrow screens, keyboard-only use, contrast, reduced motion, visible errors, offline recovery and legacy fallback.
+
+See [local acceptance evidence](development.md#horizon-acceptance-checks) for coverage and outstanding hardware checks.
 
 **1. Built-in live background — deferred until 3–5 are complete**
 

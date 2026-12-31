@@ -237,3 +237,31 @@ acknowledgement and reload mid-stream. Use synthetic input only: this loopback
 proxy supplies a temporary authenticated session, not a login screen. The
 sandboxed gateway uses a temporary data directory and a local fake provider.
 Stop with Ctrl+C. `--check` exits after the initial provider round trip.
+
+## Horizon acceptance checks
+
+Use the isolated macOS fixtures from the repository root. Rebuild after edits:
+Gateway embeds the web files, whereas the preview tests use `gpui-client/target/site`.
+
+```sh
+cargo build --offline --locked
+cargo test --offline --locked -p kodrik --lib -- horizon telegram_spaces chat::tests::approvals telegram_questions
+(cd gpui-client && node --test *.test.mjs)
+python3 -I gpui-client/restart-gateway.py
+python3 -I gpui-client/test-gateway.py --hosted
+python3 -I gpui-client/test-gateway.py --hosted --webkit
+PLAYWRIGHT_BROWSERS_PATH="$PWD/gpui-client/target/pw" web/node_modules/.bin/playwright install firefox
+PLAYWRIGHT_BROWSERS_PATH="$PWD/gpui-client/target/pw" python3 -I gpui-client/test-gateway.py --hosted --firefox
+```
+
+2026-12-31: 29 selected Rust tests and 18 client tests passed. Hosted Chromium
+159.0.8154.113 and WebKit 27.2 passed enrollment, photo preview, send, reload,
+isolation and reversible enrollment. Firefox revision 1555 failed before navigation
+(`Could not find profile folder`). WebKit with an iPhone user agent is not iOS.
+Restart during model streaming recovered the original run with one visible answer;
+the model was called twice. This does not prove exactly-once external actions.
+
+Still required: on a physical iPhone test IME composition, keyboard resize, focus,
+selection and Back with a draft. With two approved devices and a private test link,
+verify unread clearing, simultaneous answers, notification suppression and unlinking.
+The local Telegram tests simulate message bindings; they do not send real messages.
