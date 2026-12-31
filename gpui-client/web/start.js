@@ -10,6 +10,7 @@ window.ready=host=>queueMicrotask(()=>{
  clearTimeout(timeout);status.hidden=true;
  const params=new URLSearchParams(location.search);
  const live=params.has('horizon');
+ const unified=params.get('horizon')==='unified';
  let history=[],sending=false,client;
  msg.disabled=live;
  if(live){
@@ -21,42 +22,91 @@ window.ready=host=>queueMicrotask(()=>{
  surface.setAttribute('aria-hidden','true');
  // The GPUI canvas is decorative; only the browser composer accepts text.
  for(const mirror of document.querySelectorAll('body > textarea'))mirror.inert=true;
- msg.addEventListener('keydown',e=>{
-  if(e.isComposing && e.key==='Enter')e.preventDefault();
- });
+ surface.inert=true;
+ // Some IMEs commit before the final Enter keydown (WebKit keyCode 229).
+ let composing=false;
+ document.addEventListener('compositionstart',()=>composing=true,true);
+ document.addEventListener('compositionend',()=>composing=false,true);
+ document.addEventListener('keydown',e=>{
+  if((composing || e.isComposing || e.keyCode===229) && ['Enter','Escape'].includes(e.key)){
+   e.stopPropagation();
+   if(e.key==='Enter' && e.target===msg)e.preventDefault();
+  }
+ },true);
+ form.addEventListener('submit',e=>{
+  if(composing){e.preventDefault();e.stopImmediatePropagation()}
+ },true);
  const reduce=matchMedia('(prefers-reduced-motion: reduce)');
- let frame, blinkTimer, left=0, top=0, visible=false, dx=0, dy=0, open=1, readingRow=null, relaxTimer;
- function still(){return reduce.matches}
- function draw(){host.place(left,top,dx,dy,open,visible)}
+ const activity=$('#activity');
+ let waitingForUserRow=false;
+ const states={working:'Кодрик отвечает…',idle:'',question:'Кодрик ждёт ответа',error:'Ошибка ответа',done:'Ответ готов'};
+ let phase='idle', frame, blinkTimer, sleepTimer, finishTimer;
+ let left=0, top=0, visible=false, dx=0, dy=0, open=1, asleep=false;
  let gazeFrame=0, targetX=0, targetY=0, lastTick=0, followingMouse=false;
+ const active=()=>visible && !document.hidden && !reduce.matches;
+ function draw(){
+  if(visible && !document.hidden)host.place(left,top,dx,dy,open,true,active() && phase==='done');
+ }
  function aim(x,y){
+  if(!active() || asleep)return;
   targetX=x;targetY=y;
-  if(!gazeFrame){lastTick=performance.now();gazeFrame=requestAnimationFrame(glide)}
+  if(!gazeFrame && (dx!==x || dy!==y)){lastTick=performance.now();gazeFrame=requestAnimationFrame(glide)}
  }
  function glide(now){
+  gazeFrame=0;
+  if(!active() || asleep)return;
   const step=1-Math.exp(-Math.max(0,now-lastTick)/75);
   lastTick=now;
   dx+=(targetX-dx)*step;dy+=(targetY-dy)*step;
-  if(Math.hypot(targetX-dx,targetY-dy)<0.025){
-   dx=targetX;dy=targetY;gazeFrame=0;
-  }else gazeFrame=requestAnimationFrame(glide);
+  if(Math.hypot(targetX-dx,targetY-dy)<0.025){dx=targetX;dy=targetY}
+  else gazeFrame=requestAnimationFrame(glide);
   draw();
  }
  function blink(){
-  clearTimeout(blinkTimer);
-  if(!visible || still() || document.hidden){open=1;return}
-  open=open===1?0:1;
-  draw();
+  if(!active() || asleep)return;
+  open=1-open;draw();
   blinkTimer=setTimeout(blink,open?2200+Math.random()*3700:130);
  }
- function motion(){
-  clearTimeout(blinkTimer);
-  cancelAnimationFrame(gazeFrame);gazeFrame=0;followingMouse=false;
-  dx=dy=0;open=1;draw();
-  if(!still() && visible && !document.hidden)blinkTimer=setTimeout(blink,1400);
+ function wake(){
+  clearTimeout(sleepTimer);
+  if(!active())return;
+  if(asleep){asleep=false;motion();return}
+  if(phase!=='working')sleepTimer=setTimeout(()=>{
+   asleep=true;motion();
+  },45000);
  }
- reduce.onchange=motion;
- document.addEventListener('visibilitychange',motion);
+ function motion(){
+  clearTimeout(blinkTimer);clearTimeout(sleepTimer);
+  cancelAnimationFrame(gazeFrame);gazeFrame=0;followingMouse=false;
+  const animate=active() && !asleep;
+  surface.classList.toggle('awake',animate);
+  dx=dy=0;open=active() && asleep?0:1;
+  draw();
+  if(animate){blinkTimer=setTimeout(blink,1400);wake()}
+ }
+ function setPhase(next){
+  if(!Object.hasOwn(states,next))return;
+  if(next!=='working')waitingForUserRow=false;
+  const pending=next==='working' && (waitingForUserRow || !rows.lastElementChild?.matches('.assistant'));
+  if(unified && rows.classList.contains('pending')!==pending){
+   const follow=atBottom();rows.classList.toggle('pending',pending);
+   if(follow)feed.scrollTop=feed.scrollHeight;
+  }
+  if(phase!==next){
+   clearTimeout(finishTimer);phase=next;followingMouse=false;
+   activity.textContent=states[next];
+   if(next==='done')finishTimer=setTimeout(()=>setPhase('idle'),850);
+   wake();
+  }
+  position();
+ }
+ window.addEventListener('horizon-state',e=>setPhase(e.detail));
+ reduce.onchange=()=>{asleep=false;motion();position()};
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){visible=false;surface.style.clipPath='circle(0)';motion()}
+  else position();
+ });
+ for(const event of ['keydown','input','scroll'])document.addEventListener(event,wake,true);
  // Textareas expose a selection offset but not the caret rectangle.
  const mirror=document.createElement('div');
  mirror.setAttribute('aria-hidden','true');
@@ -86,44 +136,51 @@ window.ready=host=>queueMicrotask(()=>{
  });
  msg.addEventListener('scroll',position);
  msg.addEventListener('blur',position);
- document.addEventListener('pointermove',e=>{
-  if(!visible || still() || e.pointerType==='touch' || (!typing() && readingRow===rows.lastElementChild))return;
-  followingMouse=true;
+ for(const event of ['pointermove','pointerdown'])document.addEventListener(event,e=>{
+  wake();
+  if(!active() || phase==='working')return;
   const x=e.clientX-left-21,y=e.clientY-top-25;
   const d=Math.max(100,Math.hypot(x,y));
-  aim(4*x/d,3*y/d);
+  followingMouse=true;
+  if(d>900)aim(0,0);else aim(4*x/d,3*y/d);
  });
+ document.documentElement.addEventListener('pointerleave',()=>{followingMouse=false;position()});
+ function read(last,bounds){
+  if(!last?.matches('.assistant'))return aim(0,-3);
+  const node=last.firstChild;
+  if(!node)return aim(0,-3);
+  if(node.nodeType!==Node.TEXT_NODE)return aim(0,0);
+  const word=/\S+$/.exec(node.data.trimEnd());
+  if(!word)return aim(0,0);
+  const range=document.createRange();
+  range.setStart(node,word.index);range.setEnd(node,word.index+word[0].length);
+  const box=Array.from(range.getClientRects()).findLast(r=>r.bottom>bounds.top && r.top<bounds.bottom);
+  if(!box)return aim(0,0);
+  const x=(box.left+box.width/2-left-21)/last.clientWidth;
+  const y=box.top+box.height/2-top-25;
+  aim(Math.max(-1,Math.min(4,6*x-0.8)),Math.max(-3,Math.min(0,y/17))+Math.max(0,x));
+ }
  function position(){
   cancelAnimationFrame(frame);
   frame=requestAnimationFrame(()=>{
    const last=rows.lastElementChild;
-   if(!last || last.classList.contains('me')){
-    visible=false;surface.style.clipPath='circle(0)';motion();return;
-   }
-   const rect=last.getBoundingClientRect();
-   left=rect.left;top=rect.bottom+11; // 16px gap minus the 5px canvas inset
+   const pending=phase==='working' && (waitingForUserRow || !last?.matches('.assistant'));
+   const anchor=pending?rows:unified?rows.querySelector('.speaker'):last;
    const bounds=feed.getBoundingClientRect();
+   const rect=anchor?.getBoundingClientRect();
    const wasVisible=visible;
-   visible=top>=bounds.top && top+48<=bounds.bottom;
+   if(rect){
+    left=rect.left;
+    top=pending?rect.bottom-(unified?73:69):rect.bottom+11;
+   }
+   visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=bounds.bottom;
    surface.style.setProperty('--origin',`${left+21}px ${top+25}px`);
    surface.style.clipPath=visible?`inset(${top+5}px ${innerWidth-left-43}px ${innerHeight-top-46}px ${left}px round 23px 20px 18px 19px / 25px 23px 17px 16px)`:'circle(0)';
    if(visible!==wasVisible)motion();
-   if(visible && !still() && typing()){
-    if(!followingMouse)watchCaret();
-   }
-   else if(visible && !still() && readingRow===last){
-    const range=document.createRange();
-    const node=last.firstChild;
-    const word=/\S+(?=\s*$)/.exec(node.data);
-    if(word){
-     range.setStart(node,word.index);
-     range.setEnd(node,word.index+word[0].length);
-     const box=Array.from(range.getClientRects()).at(-1);
-     if(box){
-      const x=(box.left+box.width/2-left-21)/last.clientWidth;
-      aim(Math.max(-1,Math.min(4,6*x-0.8)),-3+Math.max(0,x));
-     }
-    }
+   if(!visible)return;
+   if(active() && !asleep){
+    if(phase==='working')read(anchor,bounds);
+    else if(!followingMouse){if(typing())watchCaret();else aim(0,0)}
    }
    draw();
   });
@@ -141,6 +198,7 @@ window.ready=host=>queueMicrotask(()=>{
   }
   for(let id=before;id<host.count(thread);id++)add(id);
   refreshTask();
+  if(host.count(thread)>before)setPhase(({Waiting:'question',Installing:'working',Done:'done'})[phase]||'idle');
   if(follow)feed.scrollTop=feed.scrollHeight;
   position();
   if(phase==='Installing')setTimeout(()=>taskEvent('finish'),3500);
@@ -203,13 +261,15 @@ window.ready=host=>queueMicrotask(()=>{
  function fit(){
   const follow=atBottom();
   const vv=window.visualViewport;
-  app.style.setProperty('--keyboard',`${vv?Math.max(0,innerHeight-vv.height-vv.offsetTop):0}px`);
+  document.documentElement.style.setProperty('--usable',`${vv?.height??innerHeight}px`);
+  app.style.setProperty('--pan',`${vv?.offsetTop??0}px`);
   msg.style.height='auto';msg.style.height=`${msg.scrollHeight}px`;
   if(follow)feed.scrollTop=feed.scrollHeight;
-  $('#send').disabled=msg.disabled||sending||!msg.value.trim();
+  if(!unified)$('#send').disabled=msg.disabled||sending||!msg.value.trim();
   position();
  }
- msg.oninput=fit;window.addEventListener('resize',fit);window.visualViewport?.addEventListener('resize',fit);fit();
+ msg.oninput=fit;window.addEventListener('resize',fit);window.visualViewport?.addEventListener('resize',fit);
+ window.visualViewport?.addEventListener('scroll',fit);fit();
  const title=home.innerHTML;
  const more=$('#more'),notice=$('#notice');
  more.disabled=false;
@@ -240,7 +300,7 @@ window.ready=host=>queueMicrotask(()=>{
    `${host.user(thread,i)?'Вы':'Кодрик'}: ${host.text(thread,i)}`);
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/plain;charset=utf-8'}));
-  link.download=thread?'Настройка ESP32.txt':'Диалог с Кодриком.txt';
+  link.download=thread?(unified?'Ветка.txt':'Настройка ESP32.txt'):'Диалог с Кодриком.txt';
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
  };
@@ -252,8 +312,30 @@ window.ready=host=>queueMicrotask(()=>{
   home.innerHTML=thread?'‹ &nbsp; Настройка ESP32':title;
   msg.placeholder=thread?'Ответить в ветке':'Написать Кодрику';
   menu.hidePopover();notice.textContent='';fit();show();
+  setPhase(streams[+thread].has(host.count(thread)-1)?'working':'idle');
+  (thread?home:feed).focus({preventScroll:true});
  };
- msg.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!matchMedia('(pointer:coarse)').matches){e.preventDefault();form.requestSubmit()}};
+ msg.onkeydown=e=>{
+  if(e.key!=='Enter' || e.shiftKey || matchMedia('(pointer:coarse)').matches || navigator.userAgentData?.mobile)return;
+  e.preventDefault();
+  if(!e.repeat && !$('#send').disabled)form.requestSubmit();
+ };
+ if(unified){
+  more.disabled=true;
+  form.addEventListener('submit',()=>{
+   if(!$('#send').disabled)waitingForUserRow=true;
+  });
+  form.onsubmit=e=>e.preventDefault();
+  import('./horizon.js').then(({mount})=>mount({msg,form,home,feed,rows,status,more,fit,atBottom,position,
+   project(items,inThread){
+    waitingForUserRow=false;
+    if(thread!==inThread && phase==='done')setPhase('idle');
+    else setPhase(phase);
+    history=items;thread=inThread;more.disabled=!items.length;
+   }
+  })).catch(()=>{status.hidden=false;status.textContent='Не удалось открыть Горизонт. Обновите страницу.'});
+  return;
+ }
  if(live){
   const connection=document.createElement('div');connection.setAttribute('role','status');
   connection.style.cssText='text-align:center;color:var(--soft);font-size:14px';
@@ -261,6 +343,7 @@ window.ready=host=>queueMicrotask(()=>{
   const stop=document.createElement('button');
   stop.type='button';stop.textContent='Остановить ответ';
   stop.style.cssText='display:inline-flex;width:auto;margin-left:8px;font-size:inherit';
+  let canFinish=false;
   function update(state){
    const follow=atBottom();
    history=state.messages;
@@ -269,7 +352,8 @@ window.ready=host=>queueMicrotask(()=>{
     let row=rows.children[i];
     if(!row||row.classList.contains('me')!==user){
      const next=document.createElement(user?'div':'p');
-     if(user)next.className='me';
+     next.className=user?'me':'assistant';
+     next.setAttribute('role','group');next.setAttribute('aria-label',user?'Вы':'Кодрик');
      if(row)row.replaceWith(next);else rows.append(next);
      row=next;
     }
@@ -279,7 +363,10 @@ window.ready=host=>queueMicrotask(()=>{
     }
    });
    while(rows.children.length>history.length)rows.lastChild.remove();
-   readingRow=state.running&&rows.lastChild?.matches('p')?rows.lastChild:null;
+   if(state.error)setPhase('error');
+   else if(state.running)setPhase('working');
+   else if(phase==='working' || phase==='error')setPhase(canFinish && rows.lastChild?.matches('p')?'done':'idle');
+   canFinish=state.running && !!state.stopTarget && !state.error;
    status.hidden=true;
    connection.textContent=state.error||(state.running?'Кодрик отвечает…':state.connected?'':'Подключение…');
    if(state.stopTarget){
@@ -307,9 +394,11 @@ window.ready=host=>queueMicrotask(()=>{
   };
   return;
  }
+ const streams=[new Set(),new Set()];
  form.onsubmit=async e=>{
   e.preventDefault();if(!msg.value.trim())return;
   const source=thread,id=host.send(source,msg.value);add(id-1);add(id);feed.scrollTop=feed.scrollHeight;msg.value='';fit();msg.focus();
+  streams[+source].add(id);setPhase('working');
   const sample=source?'Это локальное превью ветки ESP32. Решение об обновлении принимается только кнопками под вопросом.':'Это локальное превью. Я показываю, как появляется ответ и как меняется направление взгляда при переносе строки.';
   for(const word of sample.match(/\S+\s*/g)){
    await new Promise(resolve=>setTimeout(resolve,150));host.append(source,id,word);
@@ -319,17 +408,11 @@ window.ready=host=>queueMicrotask(()=>{
    const row=rows.children[id+1];
    if(row.firstChild)row.firstChild.appendData(word);
    else row.textContent=host.text(source,id);
-   if(row===rows.lastElementChild){
-    readingRow=row;
-    clearTimeout(relaxTimer);
-    relaxTimer=setTimeout(()=>{
-     readingRow=null;
-     if(row===rows.lastElementChild && visible && !still() && !typing())aim(0,0);
-    },400);
-   }
    if(follow)feed.scrollTop=feed.scrollHeight;
    position();
   }
+  streams[+source].delete(id);
+  if(thread===source && id===host.count(source)-1)setPhase('done');
  };
 });
 try{

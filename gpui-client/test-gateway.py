@@ -1,4 +1,4 @@
-"""macOS: python3 -I gpui-client/test-gateway.py [--check]. Only use synthetic inputs."""
+"""macOS: python3 -I gpui-client/test-gateway.py [--check | --unified]. Only use synthetic inputs."""
 import re, hashlib, json, secrets, subprocess, sys, tempfile, threading, time, uuid
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -155,7 +155,11 @@ base_url = "{origin}/"
         else:
             raise RuntimeError(history)
         print(f'{origin}/?horizon=1&id={sid}', flush=True)
-        if '--check' not in sys.argv:
+        if '--unified' in sys.argv:
+            threading.Thread(target=web.serve_forever, daemon=True).start()
+            subprocess.run(['node', ROOT / 'unified-gateway.mjs', origin, str(port)],
+                           input=token, text=True, check=True, timeout=45)
+        elif '--check' not in sys.argv:
             web.serve_forever()
     except KeyboardInterrupt:
         pass

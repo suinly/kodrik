@@ -910,6 +910,7 @@ async fn user_login_scopes_chat_storage_and_reads_telegram_history() {
                 .header("Cookie", cookie)
         };
         assert_eq!(request("horizon").send().await.unwrap().status(), 403);
+        assert_eq!(request("horizon/feed").send().await.unwrap().status(), 403);
         assert_eq!(
             client
                 .post(format!("{base}api/chat/horizon"))

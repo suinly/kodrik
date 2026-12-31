@@ -155,6 +155,14 @@ impl UserSpaces {
         crate::spaces::personal(&self.root, user_id)
     }
 
+    pub(crate) fn owner_telegram(&self) -> Option<(String, String)> {
+        let owner = self.config.owner.as_ref()?;
+        Some((
+            format!("telegram:{}", owner.interface),
+            owner.user_id.to_string(),
+        ))
+    }
+
     pub(crate) fn is_owner(&self, user_id: u64) -> bool {
         self.config
             .owner

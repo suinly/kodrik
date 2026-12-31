@@ -20,10 +20,10 @@ export async function openPreview(origin, headless=false) {
       const u = new URL(route.request().url())
       const file = u.pathname.slice('/__horizon/'.length)
       if (file === 'app_bg.wasm') return route.fulfill({body:wasm,contentType:'application/octet-stream',headers:{'X-Horizon-Gzip':'1'}})
-      if (!file && u.searchParams.get('horizon') !== '1') {
+      if (!file && !['1','unified'].includes(u.searchParams.get('horizon'))) {
         return route.fulfill({path:fileURLToPath(new URL('./picker.html',import.meta.url))})
       }
-      if (!['','start.js','transport.js','app.js','IBMPlexSans-Regular.ttf'].includes(file)) return route.abort()
+      if (!['','start.js','transport.js','horizon.js','app.js','IBMPlexSans-Regular.ttf'].includes(file)) return route.abort()
       return route.fulfill({path:fileURLToPath(new URL(file || 'index.html',site))})
     })
     // Playwright does not intercept the second hop of a login redirect.

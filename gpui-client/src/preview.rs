@@ -11,6 +11,7 @@ struct Preview {
     lift: f32,
     openness: f32,
     visible: bool,
+    happy: bool,
 }
 #[wasm_bindgen]
 pub struct Host {
@@ -21,7 +22,16 @@ pub struct Host {
 }
 #[wasm_bindgen]
 impl Host {
-    pub fn place(&self, x: f32, y: f32, gaze: f32, lift: f32, openness: f32, visible: bool) {
+    pub fn place(
+        &self,
+        x: f32,
+        y: f32,
+        gaze: f32,
+        lift: f32,
+        openness: f32,
+        visible: bool,
+        happy: bool,
+    ) {
         self.app.update(|cx| {
             self.view.update(cx, |v, cx| {
                 *v = Preview {
@@ -31,6 +41,7 @@ impl Host {
                     lift,
                     openness,
                     visible,
+                    happy,
                 };
                 cx.notify()
             })
@@ -109,7 +120,7 @@ fn gradient(a: u32, b: u32) -> Background {
     )
     .into()
 }
-fn face(dx: f32, dy: f32, openness: f32) -> impl IntoElement + Styled {
+fn face(dx: f32, dy: f32, openness: f32, happy: bool) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, _, w, _| {
@@ -117,20 +128,38 @@ fn face(dx: f32, dy: f32, openness: f32) -> impl IntoElement + Styled {
             let rect = |x, y, width, height| {
                 Bounds::new(origin + point(px(x), px(y)), size(px(width), px(height)))
             };
-            w.paint_quad(fill(rect(-4., 1., 50., 49.), gradient(0xcdd6f4, 0x89b4fa)));
+            for (y, a, b) in [
+                (4., 0xcad3f5, 0x91d7e3),
+                (18., 0x91d7e3, 0x8aadf4),
+                (32., 0x8aadf4, 0x7dc4e4),
+            ] {
+                w.paint_quad(fill(rect(-4., y, 50., 14.), gradient(a, b)));
+            }
             let height = 1.5 + 6.5 * openness;
             for x in [10., 26.] {
-                w.paint_quad(
-                    fill(
-                        rect(x + dx, 24. + dy - height / 2., 4.5, height),
-                        rgb(0x1e2030),
-                    )
-                    .corner_radii(px(2.)),
-                );
+                if happy {
+                    // A short arch of overlapping round strokes per eye.
+                    for i in -4..=4 {
+                        let t = i as f32 / 4.;
+                        let x = x + dx + 0.9 + 3. * t;
+                        let y = 21. + dy + 3. * t * t;
+                        w.paint_quad(
+                            fill(rect(x, y, 2.7, 2.7), rgb(0x1e2030)).corner_radii(px(1.35)),
+                        );
+                    }
+                } else {
+                    w.paint_quad(
+                        fill(
+                            rect(x + dx, 24. + dy - height / 2., 4.5, height),
+                            rgb(0x1e2030),
+                        )
+                        .corner_radii(px(2.)),
+                    );
+                }
                 w.paint_quad(
                     fill(
                         rect(if x < 12. { 5. } else { 29. }, 29., 7., 3.5),
-                        rgba(0xf5bde6dd),
+                        rgba(0xf5bde6aa),
                     )
                     .corner_radii(px(2.)),
                 );
@@ -147,7 +176,7 @@ impl Render for Preview {
             .bg(rgb(0x8aadf4))
             .when(self.visible, |scene| {
                 scene.child(
-                    face(self.gaze, self.lift, self.openness)
+                    face(self.gaze, self.lift, self.openness, self.happy)
                         .absolute()
                         .left(px(self.x))
                         .top(px(self.y)),

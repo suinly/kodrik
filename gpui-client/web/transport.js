@@ -1,9 +1,9 @@
 // The preview accepts only explicit canonical web IDs, never legacy channel selectors.
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
+export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const stopError = 'Не удалось остановить ответ.'
 const uncertain = 'Delivery uncertain. Retry the original text to check its request ID.'
 
-async function request(path, options = {}) {
+export async function request(path, options = {}) {
   const response = await fetch(path, {
     mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
     signal: AbortSignal.timeout(15000), ...options,

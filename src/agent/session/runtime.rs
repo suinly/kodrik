@@ -429,7 +429,9 @@ impl SqliteSessionStore {
         if run.phase.terminal() {
             return Ok(());
         }
-        self.request_cancel(id).await?;
+        if !run.cancel_requested {
+            self.request_cancel(id).await?;
+        }
         let lock = match self
             .claim_execution(&run.conversation_id, &run.session_id)
             .await
@@ -738,6 +740,20 @@ fn enqueue_async_answer(
     let mut request = SubmissionRequest::new(conversation, message.clone(), BusyMode::Steer);
     request.isolated = isolated;
     admit_submission(tx, request.clone(), request.hash()?, Some(session))?;
+    if pending.recipient == "web" && tx.table_exists(None, "horizon_requests")? {
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let inserted=tx.execute("INSERT INTO horizon_requests(request_id,session_id,input,message_id,outcome_id)
+            SELECT ?1,q.session_id,?2,?3,?4 FROM async_questions q
+            WHERE q.id=?1 AND q.session_id=?5 AND EXISTS(
+                SELECT 1 FROM submissions b JOIN horizon_requests m ON m.request_id=b.request_id
+                WHERE b.run_id=q.run_id AND b.conversation_id=q.session_id AND m.session_id=q.session_id)",
+            rusqlite::params![id.to_string(),resolved.to_string(),message_id,uuid::Uuid::new_v4().to_string(),session])?;
+        if inserted == 1 {
+            tx.execute("INSERT INTO horizon_events(timeline_id,id,thread_id,kind,body)
+                SELECT timeline_id,?1,nullif(target,''),'user',?2 FROM horizon_routes WHERE session_id=?3",
+                rusqlite::params![message_id,resolved["text"].as_str().context("Missing answer text")?,session])?;
+        }
+    }
     tx.execute("DELETE FROM async_questions WHERE id=?1", [id.to_string()])?;
     tx.execute(
         "UPDATE schema_meta SET value=CAST(value AS INTEGER)+1 WHERE key='run_view_revision'",

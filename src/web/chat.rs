@@ -46,6 +46,8 @@ mod approvals;
 mod forms;
 #[path = "chat_horizon.rs"]
 mod horizon;
+#[path = "horizon_control.rs"]
+mod horizon_control;
 #[path = "chat_management.rs"]
 mod management;
 #[path = "chat_models.rs"]
@@ -79,6 +81,7 @@ pub(crate) struct Chat {
     runner: Arc<AgentRunner>,
     sessions: Arc<SqliteSessionStore>,
     runs: Arc<Mutex<HashSet<String>>>,
+    horizon_link: Arc<Mutex<()>>,
     workers_done: Arc<tokio::sync::Notify>,
     title_jobs: Arc<Mutex<HashSet<String>>>,
     capacity: Arc<Semaphore>,
@@ -119,6 +122,7 @@ impl Chat {
             runner: Arc::new(owner.for_web(sessions.clone())),
             sessions,
             runs: Default::default(),
+            horizon_link: Default::default(),
             workers_done: Default::default(),
             title_jobs: Default::default(),
             capacity: Arc::new(Semaphore::new(4)),
@@ -609,8 +613,30 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
             Router::new()
                 .route(
                     "/api/chat/horizon",
-                    get(horizon::status).post(horizon::enroll),
+                    get(horizon::status)
+                        .post(horizon::enroll)
+                        .delete(horizon::disable),
                 )
+                .route(
+                    "/api/chat/horizon/telegram/messages",
+                    axum::routing::put(horizon::import_messages),
+                )
+                .route("/api/chat/horizon/feed", get(horizon::feed))
+                .route(
+                    "/api/chat/horizon/telegram",
+                    axum::routing::put(horizon::telegram),
+                )
+                .route(
+                    "/api/chat/horizon/messages",
+                    post(horizon::send)
+                        .layer(DefaultBodyLimit::max(super::chat_upload::BODY_LIMIT)),
+                )
+                .route("/api/chat/horizon/read", post(horizon::read))
+                .route(
+                    "/api/chat/horizon/threads/{thread}/runs/{run}/stop",
+                    post(horizon_control::stop),
+                )
+                .route("/api/chat/horizon/questions/{id}", post(horizon::answer))
                 .route("/api/chat/agent-profiles", get(agent_profiles::list))
                 .route(
                     "/api/chat/agent-profiles/{id}",
@@ -989,6 +1015,10 @@ impl Chat {
     }
 }
 
+#[cfg(test)]
+#[path = "chat_stop_exact_tests.rs"]
+mod stop_exact_tests;
+
 async fn stop_exact(
     Extension(state): Extension<WebState>,
     Path((id, run_id)): Path<(String, String)>,
@@ -1002,7 +1032,14 @@ async fn stop_exact(
             .load_run(&run_id)
             .await
             .map_err(internal)?
-            .filter(|(run, _)| run.session_id.as_str() == id)
+            .filter(|(run, _)| {
+                // Shared history is not control authority. Steering can change web_chat,
+                // but the question recipient stays bound to the initiating interface.
+                run.session_id == id
+                    && run.conversation_id == web_conversation(&id).as_str()
+                    && run.web_chat
+                    && matches!(run.question_recipient.as_deref(), None | Some("web"))
+            })
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Run not found"))?;
         if run.phase.terminal() {
             return Err(error(StatusCode::CONFLICT, "Run already finished"));

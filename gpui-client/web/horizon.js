@@ -1,0 +1,716 @@
+import {Journal} from './app.js'
+import {request, uuid} from './transport.js'
+
+const base = '/api/chat/horizon'
+const branches = new Set(['accepted','needs_user','material_change','outcome'])
+function element(tag, text = '') {
+  const node = document.createElement(tag)
+  node.textContent = text
+  return node
+}
+function button(label, action) {
+  const node = element('button', label)
+  node.type = 'button'
+  node.onclick = action
+  return node
+}
+function view(id, title) {
+  return {id, title, journal:new Journal(), cursor:null, nodes:new Map(), files:[], limit:80, loaded:false}
+}
+
+export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position,project}) {
+  document.body.classList.add('unified')
+  document.title = 'Горизонт · Кодрик'
+  const main = view(null,'Кодрик'), views = new Map([[null,main]])
+  let current = main, timeline, closed = false, timer, generation = 0
+  const lifetime = new AbortController()
+  const search = button('Поиск',openSearch)
+  more.before(search)
+  search.hidden = home.disabled = true
+  const dialog = element('dialog'), query = element('input'), results = element('div'), count = element('div')
+  query.type = 'search'
+  query.placeholder = 'Поиск по диалогу и веткам'
+  query.setAttribute('aria-label',query.placeholder)
+  dialog.setAttribute('aria-label','Поиск сообщений')
+  count.setAttribute('role','status')
+  dialog.append(query,button('Закрыть',()=>dialog.close()),count,results)
+  document.body.append(dialog)
+  const menu = more.popoverTargetElement
+  const legacy = element('a','Открыть обычный чат')
+  legacy.href = '../app/chat'
+  legacy.style.cssText = 'display:block;padding:10px 12px;color:var(--link)'
+  menu.append(legacy)
+  more.disabled = false
+  menu.querySelector('#save').disabled = true
+  const settings = element('div'), confirmDisable = element('dialog')
+  const disable = button('Отключить Горизонт',()=>{
+    menu.hidePopover()
+    disableError.textContent = ''
+    confirmDisable.showModal()
+  })
+  const disableError = element('div'), cancel = button('Отмена',()=>confirmDisable.close())
+  const accept = button('Отключить и вернуться в чат',async()=>{
+    if(closed || accept.disabled) return
+    accept.disabled = cancel.disabled = true
+    disableError.textContent = 'Отключение…'
+    try {
+      await api('',{method:'DELETE'},{expected:204,discard:true})
+    } catch {
+      if(!closed) {
+        accept.disabled = cancel.disabled = false
+        disableError.textContent = 'Не удалось отключить Горизонт. Попробуйте снова.'
+        accept.focus()
+      }
+      return
+    }
+    close()
+    status.hidden = false
+    status.textContent = 'Горизонт отключён. Возврат в обычный чат…'
+    location.replace(legacy.href)
+  })
+  disableError.setAttribute('role','status')
+  confirmDisable.setAttribute('aria-label','Отключить Горизонт?')
+  confirmDisable.oncancel = e=>{if(accept.disabled) e.preventDefault()}
+  confirmDisable.append(element('strong','Отключить Горизонт?'),
+    element('p','Вопросы в Telegram и копирование сообщений из Telegram отключатся. История сохранится. Неотправленные черновики будут потеряны.'),
+    disableError,cancel,accept)
+  document.body.append(confirmDisable)
+  menu.style.maxWidth = 'calc(100vw - 36px)'
+  menu.style.maxHeight = 'calc(100dvh - 80px)'
+  menu.append(settings)
+  function telegramSetting(enabled,field,path,label,description) {
+    if(typeof enabled!=='boolean') return
+    const toggle = button(label,change), state = element('span')
+    const help = element('div',description), error = element('div')
+    help.id = field+'-help'
+    help.style.cssText = 'max-width:260px;padding:0 12px 6px;color:var(--soft);font-size:14px'
+    error.setAttribute('role','status')
+    help.append(error)
+    toggle.setAttribute('role','switch')
+    toggle.setAttribute('aria-describedby',help.id)
+    state.setAttribute('aria-hidden','true')
+    state.style.marginLeft = 'auto'
+    toggle.append(state)
+    settings.append(toggle,help)
+    function update(value) {
+      enabled = value
+      toggle.setAttribute('aria-checked',String(enabled))
+      state.textContent = enabled?'Вкл.':'Выкл.'
+    }
+    update(enabled)
+    async function change() {
+      if(closed || toggle.hasAttribute('aria-disabled')) return
+      toggle.setAttribute('aria-disabled','true')
+      disable.disabled = true
+      error.textContent = ''
+      try {
+        const result = await api(path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!enabled})})
+        if(typeof result[field]!=='boolean') throw Error()
+        update(result[field])
+      } catch {
+        if(!closed) error.textContent = 'Не удалось изменить настройку. Попробуйте снова.'
+      } finally {
+        toggle.removeAttribute('aria-disabled')
+        disable.disabled = !!settings.querySelector('[aria-disabled]')
+      }
+    }
+  }
+  function hint() {
+    const node = element('div')
+    node.className = 'hint'
+    node.setAttribute('role','status')
+    form.before(node)
+    return node
+  }
+  const latest = hint(), connection = hint(), deliveries = hint(), quote = hint()
+  const activity = hint(), attachments = hint(), notices = hint(), readError = hint()
+  rows.setAttribute('aria-live','off') // Announce new events only, not history or search jumps.
+  const unread = button('',()=>current.id?navigate(main):jump.click())
+  unread.hidden = true
+  latest.before(unread)
+  unread.style.cssText = 'align-self:center;color:var(--link)'
+  let runs = [], state, offline = false, reading = false, lastRead, doneTimer, alertedThrough = 0
+  function signal(done=false) {
+    const next = closed || offline || activity.querySelector('[data-failed]') || deliveries.querySelector('[data-failed]') ? 'error'
+      : questions.childElementCount ? 'question'
+      : activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
+    if(next===state) return
+    state = next
+    window.dispatchEvent(new CustomEvent('horizon-state',{detail:next}))
+    clearTimeout(doneTimer)
+    if(next==='done') doneTimer = setTimeout(()=>signal(),1200)
+  }
+  function showRuns(snapshot) {
+    const active = (snapshot??[]).filter(r=>uuid.test(r.thread_id) && uuid.test(r.run_id) && (!current.id || current.id===r.thread_id))
+    if(JSON.stringify(runs)===JSON.stringify(active)) return
+    runs = active
+    const focused = activity.contains(document.activeElement)
+    activity.replaceChildren()
+    for(const {thread_id,run_id,title} of runs) {
+      const stop = button('Остановить: '+title,async()=>{
+        if(closed || stop.disabled || !stop.isConnected) return
+        delete stop.dataset.failed
+        stop.disabled = true
+        signal()
+        stop.textContent = 'Останавливается: '+title
+        try {
+          await api(`/threads/${thread_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true})
+          poll()
+        } catch {
+          stop.dataset.failed = 'true'
+          stop.disabled = false
+          signal()
+          stop.textContent = 'Не удалось остановить. Повторить: '+title
+        }
+      })
+      activity.append(stop)
+    }
+    if(focused) msg.focus({preventScroll:true})
+  }
+  function updateUnread(n) {
+    unread.hidden = !n
+    unread.textContent = 'Непрочитано: '+n
+  }
+  async function markRead() {
+    if(closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || choice.open || confirmDisable.open || unread.hidden) return
+    const id = main.lastID, node = main.nodes.get(id)
+    if(!node?.isConnected || id===lastRead || node.getBoundingClientRect().top>=feed.getBoundingClientRect().bottom) return
+    reading = true
+    try {
+      await api('/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({event_id:id})},{discard:true})
+      lastRead = id
+      if(main.lastID===id) updateUnread(0)
+      readError.replaceChildren()
+    } catch {
+      if(!closed) readError.replaceChildren('Не удалось отметить прочитанным.',button('Повторить',markRead))
+    } finally {
+      reading = false
+      if(main.lastID!==id) markRead()
+    }
+  }
+  document.addEventListener('visibilitychange',markRead)
+  feed.addEventListener('scroll',markRead)
+  dialog.addEventListener('close',markRead)
+  const choice = element('dialog')
+  choice.setAttribute('aria-label','Выберите задачу')
+  choice.onclose = markRead
+  document.body.append(choice)
+  const picker = document.querySelector('#file'), send = form.querySelector('#send')
+  const attach = button('＋',()=>picker.click())
+  attach.setAttribute('aria-label','Прикрепить файлы')
+  form.prepend(attach)
+  picker.multiple = true
+  picker.onchange = ()=>{addFiles(picker.files);picker.value=''}
+  function addFiles(files) {
+    if(closed || msg.disabled || !files.length) return
+    current.files.push(...files)
+    preview()
+    msg.focus()
+  }
+  form.onpaste = e=>{
+    if(e.clipboardData.files.length) {e.preventDefault();addFiles(e.clipboardData.files)}
+  }
+  document.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files')) e.preventDefault()})
+  document.addEventListener('drop',e=>{
+    if(e.dataTransfer.files.length) {e.preventDefault();addFiles(e.dataTransfer.files)}
+  })
+  function syncSend() {
+    attach.disabled = msg.disabled
+    send.disabled = msg.disabled || (!msg.value.trim() && !current.files.length)
+  }
+  const layout = fit
+  fit = ()=>{layout();syncSend()}
+  msg.addEventListener('input',syncSend)
+  window.addEventListener('resize',syncSend)
+  window.visualViewport?.addEventListener('resize',syncSend)
+  syncSend()
+  function preview() {
+    attachments.replaceChildren()
+    current.files.forEach((file,i)=>{
+      const remove = button('Убрать: '+file.name,()=>{
+        current.files.splice(i,1)
+        preview()
+        attach.focus()
+      })
+      if(/^image\/(jpeg|png|gif|webp)$/.test(file.type)) {
+        const image = element('img')
+        image.alt = ''
+        image.width = image.height = 40
+        image.style.objectFit = 'contain'
+        const url = URL.createObjectURL(file)
+        image.onload = image.onerror = ()=>URL.revokeObjectURL(url)
+        image.src = url
+        remove.prepend(image)
+      }
+      attachments.append(remove)
+    })
+    fit()
+  }
+  const questions = hint(), cards = new Map(), resolved = new Set()
+  questions.style.maxHeight = '30dvh'
+  function removeCard(card) {
+    const focused = card.contains(document.activeElement)
+    card.remove()
+    if(focused) msg.focus({preventScroll:true})
+  }
+  function questionCard({id,thread_title,prompt,options}) {
+    const card = element('section'), input = element('input'), error = element('div')
+    card.style.width = '100%'
+    if(thread_title) card.append(element('strong',thread_title))
+    card.append(element('div',prompt))
+    input.placeholder = 'Свой ответ'
+    input.setAttribute('aria-label',prompt)
+    input.style.cssText = 'font:inherit;padding:8px;max-width:100%'
+    const controls = element('div')
+    controls.className = 'actions'
+    options.forEach((label,index)=>controls.append(button(label,()=>answer({kind:'choice',index}))))
+    function submit() {
+      const text = input.value.trim()
+      if(text) answer({kind:'text',text})
+    }
+    input.onkeydown = e=>{
+      if(e.key==='Enter' && !e.isComposing) { e.preventDefault(); submit() }
+    }
+    controls.append(input,button('Отправить ответ',submit))
+    card.append(controls,error)
+    async function answer(payload) {
+      if(closed || !card.isConnected || input.readOnly || resolved.has(id)) return
+      input.readOnly = true
+      for(const b of controls.querySelectorAll('button')) b.disabled = true
+      error.textContent = ''
+      try {
+        await api('/questions/'+encodeURIComponent(id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+      } catch(e) {
+        if(closed) return
+        if(e.status!==409) {
+          input.readOnly = false
+          for(const b of controls.querySelectorAll('button')) b.disabled = false
+          error.textContent = 'Не удалось отправить ответ. Попробуйте снова.'
+          return
+        }
+      }
+      // A concurrent feed (including another view) can still contain this ID.
+      resolved.add(id)
+      cards.delete(id)
+      removeCard(card)
+      poll()
+    }
+    return card
+  }
+  function showQuestions(snapshot) {
+    const visible = new Set()
+    for(const q of snapshot) {
+      if(resolved.has(q.id) || (current.id && q.thread_id!==current.id)) continue
+      if(!cards.has(q.id)) cards.set(q.id,questionCard(q))
+      const card = cards.get(q.id)
+      visible.add(card)
+      if(!card.isConnected) questions.append(card)
+    }
+    for(const card of [...questions.children]) if(!visible.has(card)) removeCard(card)
+  }
+  const jump = button('К новым сообщениям',()=>{ feed.scrollTop=feed.scrollHeight; latest.replaceChildren(); feed.focus() })
+  feed.addEventListener('scroll',()=>{if(atBottom()) latest.replaceChildren()})
+  function close() {
+    if(closed) return
+    closed = true
+    clearTimeout(timer)
+    lifetime.abort()
+    signal()
+    choice.close()
+    choice.replaceChildren()
+    unread.hidden = true
+    older.hidden = true
+    for(const v of views.values()) v.files = []
+    dialog.close()
+    confirmDisable.close()
+    menu.hidePopover()
+    query.value = ''
+    results.replaceChildren()
+    cards.clear()
+    for (const node of [questions,rows,connection,deliveries,quote,latest,activity,attachments,notices,readError]) node.replaceChildren()
+    msg.value = ''
+    search.hidden = msg.disabled = home.disabled = true
+    home.textContent = 'Кодрик'
+    project([],false)
+    more.disabled = false
+    menu.querySelector('#save').disabled = true
+    home.setAttribute('aria-label','Кодрик')
+    feed.setAttribute('aria-label','Диалог')
+    settings.replaceChildren()
+    fit()
+  }
+  window.addEventListener('pagehide',close)
+  window.addEventListener('pageshow',e=>{if(e.persisted) location.reload()})
+  async function api(path='', options={}, {expected,discard}={}) {
+    try {
+      const response = await request(base+path,{...options,signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(15000)])})
+      if(expected && response.status!==expected) throw Error()
+      const value = discard ? null : await response.json()
+      if(closed) throw Error()
+      return value
+    } catch(error) {
+      if(!closed && [401,403].includes(error.status)) {
+        close()
+        status.hidden = false
+        status.textContent = 'Доступ закрыт. Войдите снова.'
+      }
+      throw error
+    }
+  }
+  async function start(enroll=false) {
+    status.textContent = 'Подключение…'
+    try {
+      const {timeline_id:id,telegram_available,telegram_questions,telegram_messages} = await api('',{method:enroll?'POST':'GET'})
+      if(id===null && !enroll) {
+        status.replaceChildren('Новая лента без переноса старых диалогов.',button('Включить Горизонт',()=>start(true)))
+        return
+      }
+      if(!uuid.test(id)) throw Error()
+      timeline = id
+      if(telegram_available===true) {
+        telegramSetting(telegram_questions,'telegram_questions','/telegram','Вопросы в Telegram',
+          'Текст новых вопросов и варианты ответа — в личный чат владельца в Telegram.')
+        telegramSetting(telegram_messages,'telegram_messages','/telegram/messages','Копировать сообщения из Telegram',
+          'В веб-чат будут копироваться только новые личные сообщения владельца в Telegram и ответы Кодрика. Старые копии останутся после отключения. Ответы из веб-чата не отправляются в Telegram.')
+      }
+      settings.append(disable)
+      status.hidden = true
+      search.hidden = false
+      navigate(main)
+    } catch {
+      if(!closed) {offline=true;signal();status.replaceChildren('Не удалось подключиться.',button('Повторить',()=>start()))}
+    }
+  }
+  // Coalesce polling, search indexing and navigation for each projection.
+  function refresh(v) {
+    return v.loading ??= load(v).finally(()=>{v.loading=null})
+  }
+  async function load(v) {
+    let cursor = v.cursor, reset = false, snapshot
+    const pending = [], cursors = new Set()
+    for (;;) {
+      const params = new URLSearchParams()
+      if(v.id) params.set('thread',v.id)
+      if(cursor) params.set('after',cursor)
+      let page
+      try { page = await api('/feed'+(params.size?'?'+params:'')) }
+      catch(error) {
+        if(error.status!==409 || !cursor || reset) throw error
+        // Never merge a fresh projection from a different account.
+        if((await api()).timeline_id!==timeline) {
+          close()
+          status.hidden = false
+          status.textContent = 'Диалог изменился. Обновите страницу.'
+          throw Error()
+        }
+        reset = true
+        cursor = null
+        pending.length = 0
+        cursors.clear()
+        continue
+      }
+      for(const event of page.events) {
+        const {id,thread_id:t,seq,body,kind} = event
+        if(!uuid.test(id) || !Number.isSafeInteger(seq) || typeof body!=='string' || (t!=null&&!uuid.test(t)) || (v.id && t!==v.id)) throw Error()
+        if(v.id || (t ? branches.has(kind) : ['user','assistant'].includes(kind))) pending.push(event)
+      }
+      const next = page.cursor ?? page.events.at(-1)?.id ?? cursor
+      if(next && !uuid.test(next)) throw Error()
+      if(page.has_more && (!next || next===cursor || cursors.has(next))) throw Error()
+      cursor = next
+      cursors.add(cursor)
+      if(!page.has_more) {
+        snapshot = page
+        break
+      }
+    }
+    if(reset) {
+      const old = v.journal
+      v.journal = new Journal()
+      v.journal.compose(old.draft(),old.reply())
+      old.free()
+      v.nodes.clear()
+    }
+    for(const e of pending) {
+      const title = e.thread_title || ''
+      v.journal.insert(BigInt(e.seq),e.id,e.body,title,JSON.stringify(e))
+      if(!v.id && e.thread_id && !views.has(e.thread_id)) views.set(e.thread_id,view(e.thread_id,title||'Ветка'))
+    }
+    // A snapshot/rebase is history. The sequence watermark also covers echoed pages.
+    const fresh = v.loaded && !reset ? pending.filter(e=>e.seq>v.high) : []
+    for(const e of pending) v.high = Math.max(v.high??0,e.seq)
+    v.high ??= 0
+    v.cursor = cursor
+    v.loaded = true
+    v.runs = snapshot.active_runs??[]
+    if(current!==v || closed) return
+    const follow = atBottom() && !v.target
+    showQuestions(snapshot.questions??[])
+    showRuns(v.runs)
+    if(Number.isInteger(snapshot.unread)) updateUnread(snapshot.unread)
+
+    const alert = fresh.findLast(e=>['assistant','needs_user','material_change','outcome'].includes(e.kind))
+    if(alert && alert.seq>alertedThrough && snapshot.unread!==0) {
+      notices.replaceChildren(button((alert.source==='telegram'?'Копия из Telegram: ':'Новое: ')+alert.body.slice(0,90),()=>{
+        notices.replaceChildren()
+        navigate(v,alert.id)
+      }),button('Скрыть уведомление',()=>notices.replaceChildren()))
+    }
+    alertedThrough = Math.max(alertedThrough,v.high)
+    if(pending.length || reset) render(v,false,follow)
+    else if(follow) feed.scrollTop = feed.scrollHeight
+    offline = false
+    signal(alert?.kind==='assistant' || alert?.kind==='outcome')
+    requestAnimationFrame(markRead)
+  }
+  async function poll() {
+    clearTimeout(timer)
+    const v = current, ticket = ++generation
+    try {
+      await refresh(v)
+      if(closed || ticket!==generation) return
+      connection.replaceChildren()
+      msg.disabled = false
+      fit()
+    } catch(error) {
+      if(closed || ticket!==generation) return
+      if(error.status===404) {
+        close()
+        status.hidden = false
+        status.replaceChildren('Диалог недоступен.',button('Повторить',()=>location.reload()))
+        return
+      }
+      offline = true
+      signal()
+      msg.disabled = false
+      connection.replaceChildren('Нет связи. Не удалось обновить ленту.',button('Повторить',poll))
+      fit()
+    }
+    timer = setTimeout(poll,2500)
+  }
+  window.addEventListener('online',()=>{if(!closed && timeline) poll()})
+  function setReply(event) {
+    current.journal.compose(msg.value,event?.id)
+    current.replyEvent = event
+    showQuote()
+    msg.focus()
+    fit()
+  }
+  function showQuote() {
+    quote.replaceChildren()
+    const event = current.replyEvent
+    if(!event) return
+    const prefix = event.source==='telegram'?'Только в веб-чате, не в Telegram: ':'В ответ: '
+    quote.append(element('span',prefix+event.body),button('Убрать цитату',()=>setReply(null)))
+  }
+  function row(e) {
+    const user = e.kind==='user'
+    const node = element('div',e.body)
+    node.className = user?'me':'assistant'
+    node.tabIndex = -1
+    node.setAttribute('role','group')
+    node.setAttribute('aria-label',user?'Вы':'Кодрик')
+    const actions = element('div')
+    actions.className = 'actions'
+    if(!current.id && e.thread_id) {
+      const target = views.get(e.thread_id)
+      const link = button('⑂ '+target.title,()=>navigate(target,e.id))
+      link.className = 'branch'
+      link.setAttribute('aria-label','Открыть ветку: '+target.title)
+      actions.append(link)
+    }
+    const copied = e.source==='telegram'
+    if(copied) actions.append(element('small','Копия из Telegram'))
+    const label = copied?'Ответить только в веб-чате':'Ответить'
+    const reply = button(label,()=>setReply(e))
+    reply.setAttribute('aria-label',label+': '+e.body.slice(0,70))
+    actions.append(reply)
+    node.append(actions)
+    return node
+  }
+  const older = button('Загрузить более ранние сообщения',()=>{
+    const first = rows.firstElementChild, top = first.getBoundingClientRect().top
+    current.limit += 80
+    render(current,false,false)
+    feed.scrollTop += first.getBoundingClientRect().top-top
+    first.previousElementSibling?.focus({preventScroll:true})
+  })
+  older.hidden = true
+  older.style.margin = 'auto'
+  rows.before(older)
+  function render(v, restore=false, follow=atBottom()) {
+    const all = v.journal.matches('').map(JSON.parse)
+    v.lastID = all.at(-1)?.id
+    const index = v.target ? all.findIndex(e=>e.id===v.target) : -1
+    if(index>=0) v.limit = Math.max(v.limit,all.length-index)
+    // Retain the reading anchor when a live page arrives above the fold.
+    if(!follow && v.nodes.size) {
+      const first = all.findIndex(e=>v.nodes.has(e.id))
+      if(first>=0) v.limit = Math.max(v.limit,all.length-first)
+    }
+    const events = all.slice(-v.limit)
+    older.hidden = events.length===all.length
+    const visible = new Set(events.map(e=>e.id))
+    for(const [id,node] of v.nodes) if(!visible.has(id)) {node.remove();v.nodes.delete(id)}
+    const speaker = events.findLast(e=>e.kind!=='user')
+    if(restore || !v.nodes.size) rows.replaceChildren()
+    events.forEach((e,i)=>{
+      if(!v.nodes.has(e.id)) v.nodes.set(e.id,row(e))
+      const node = v.nodes.get(e.id)
+      node.classList.toggle('speaker',speaker===e)
+      if(rows.children[i]!==node) rows.insertBefore(node,rows.children[i]||null)
+    })
+    project(all.map(e=>({user:e.kind==='user',text:e.body})),!!v.id)
+    more.disabled = false
+    menu.querySelector('#save').disabled = !events.length
+    const target = v.nodes.get(v.target)
+    if(target) {
+      target.focus({preventScroll:true})
+      target.scrollIntoView({block:'center'})
+      v.target = null
+    } else if(restore) {
+      feed.scrollTop = v.offset ?? feed.scrollHeight
+      if(v.anchor?.isConnected) v.anchor.focus({preventScroll:true})
+    } else if(follow) feed.scrollTop = feed.scrollHeight
+    else latest.replaceChildren(jump)
+    position()
+  }
+  function navigate(v,target) {
+    if(closed || !v) return
+    current.journal.compose(msg.value,current.journal.reply())
+    if(current!==v) {
+      current.offset = feed.scrollTop
+      current.anchor = rows.contains(document.activeElement)?document.activeElement:null
+    }
+    questions.replaceChildren()
+    current = v
+    showRuns(v.runs)
+    v.target = target
+    home.disabled = !v.id
+    home.textContent = v.id?'‹ '+v.title:'Кодрик'
+    home.setAttribute('aria-label',v.id?'Назад к диалогу: '+v.title:'Кодрик')
+    feed.setAttribute('aria-label',v.id?v.title:'Диалог')
+    msg.placeholder = v.id?'Ответить в ветке':'Написать Кодрику'
+    msg.value = v.journal.draft()
+    msg.disabled = !v.loaded
+    preview()
+    showQuote()
+    latest.replaceChildren()
+    connection.textContent = v.loaded?'':'Загрузка…'
+    fit()
+    if(v.id) home.focus({preventScroll:true})
+    else feed.focus({preventScroll:true})
+    render(v,true)
+    poll()
+  }
+  home.onclick = ()=>navigate(main)
+  document.onkeydown = e=>{
+    if(e.isComposing || confirmDisable.open || choice.open || dialog.open || document.querySelector(':popover-open')) return
+    if(e.key==='Escape' && current.id) navigate(main)
+  }
+  async function deliver(payload,files,node) {
+    delete node.dataset.failed
+    node.replaceChildren('Отправка…')
+    signal()
+    try {
+      const options = {method:'POST'}
+      if(files.length) {
+        options.body = new FormData()
+        options.body.append('payload',JSON.stringify(payload))
+        for(const file of files) options.body.append('file',file)
+      } else {
+        options.headers = {'Content-Type':'application/json'}
+        options.body = JSON.stringify(payload)
+      }
+      const ack = await api('/messages',options)
+      if(ack.request_id!==payload.request_id || !uuid.test(ack.session_id) || (payload.thread && ack.thread_id!==payload.thread)) throw Error()
+      node.remove()
+      poll()
+    } catch(error) {
+      if(closed) return
+      node.dataset.failed = 'true'
+      const reason = error.status===409 ? 'Конфликт. Уточните задачу в ветке: '
+        : error.status===413 ? 'Файл слишком большой: ' : 'Доставка не подтверждена: '
+      node.replaceChildren(reason+[payload.text.slice(0,48),...files.map(f=>f.name)].join(' '),
+        button('Повторить отправку',()=>deliver(payload,files,node)),button('Снять',()=>{node.remove();signal()}))
+      signal()
+    }
+  }
+  function submit(thread, independent) {
+    const files = current.files
+    // The web gateway quotes Telegram copies by event ID, even after unlinking.
+    const payload = {request_id:crypto.randomUUID(),text:msg.value,thread,independent,reply_to:current.journal.reply()}
+    msg.value = ''
+    current.files = []
+    preview()
+    setReply(null)
+    const node = element('div')
+    node.className = 'hint'
+    deliveries.append(node)
+    deliver(payload,files,node)
+  }
+  form.onsubmit = e=>{
+    e.preventDefault()
+    if(closed || !timeline || msg.disabled || choice.open || (!msg.value.trim() && !current.files.length)) return
+    const targets = new Map(runs.map(r=>[r.thread_id,r.title]))
+    if(current.id || current.journal.reply() || targets.size<2) return submit(current.id||undefined)
+    choice.replaceChildren(element('strong','К какой задаче относится сообщение?'))
+    for(const [id,title] of targets) choice.append(button('Продолжить: '+title,()=>{
+      choice.close()
+      submit(id)
+    }))
+    choice.append(button('Независимое сообщение',()=>{choice.close();submit(undefined,true)}),button('Отмена',()=>choice.close()))
+    choice.showModal()
+  }
+  function find() {
+    const hits = new Map()
+    if(query.value.trim()) for(const v of views.values()) {
+      for(const raw of v.journal.matches(query.value)) {
+        const event = JSON.parse(raw)
+        hits.set(event.id,event)
+      }
+    }
+    results.replaceChildren()
+    const matches = [...hits.values()]
+    let offset = 0
+    function batch() {
+      const start = results.childElementCount
+      for(const e of matches.slice(offset,offset+80)) {
+        results.append(button((e.source==='telegram'?'Копия из Telegram · ':'')+(e.thread_title?e.thread_title+' · ':'')+e.body,()=>{
+          dialog.close()
+          navigate(views.get(e.thread_id??null),e.id)
+        }))
+      }
+      offset += 80
+      if(offset<matches.length) results.append(button('Ещё результаты',e=>{
+        e.currentTarget.remove()
+        batch()
+      }))
+      if(start) results.children[start].focus()
+    }
+    batch()
+    count.textContent = `Найдено: ${hits.size}`
+  }
+  query.oninput = find
+  async function openSearch() {
+    dialog.showModal()
+    query.focus()
+    find()
+    const progress = element('div','Загрузка веток…')
+    progress.setAttribute('role','status')
+    count.after(progress)
+    dialog.addEventListener('close',()=>progress.remove(),{once:true})
+    try {
+      await refresh(main)
+      for(const v of views.values()) {
+        if(!dialog.open) break
+        if(v.id) await refresh(v)
+      }
+      if(dialog.open) find()
+      progress.remove()
+    } catch {
+      progress.textContent = 'Поиск неполный. Откройте поиск снова.'
+    }
+  }
+  start()
+}

@@ -612,6 +612,18 @@ impl TelegramInterface {
         incoming.is_group = is_group;
         incoming.telegram_sender_id = sender;
         incoming.telegram_group = telegram_group;
+        // Never project synthesized prompts, quoted context or sender metadata.
+        if self.access_root.is_some()
+            && message.chat.is_private()
+            && message.id.0 > 0
+            && sender == u64::try_from(message.chat.id.0).ok()
+            && let Some(body) = message.text().or_else(|| message.caption())
+            && !body.trim().is_empty()
+            && !body.trim_start().starts_with('/')
+        {
+            incoming.telegram_private_input =
+                Some(Box::new((message.date.timestamp_millis(), body.to_owned())));
+        }
         if !control && !personal_command && (message.chat.is_private() || is_group) {
             incoming.telegram_reply_to = message
                 .reply_to_message()
@@ -1412,6 +1424,39 @@ mod tests {
                 "single Telegram update produced extra events"
             );
             message
+        }
+    }
+
+    #[tokio::test]
+    async fn horizon_input_requires_live_private_sender_and_literal_non_command_text() {
+        let root = tempfile::tempdir().unwrap();
+        crate::web::auth::AuthStore::new(root.path())
+            .configure_owner(Some(42))
+            .unwrap();
+        let interface =
+            TelegramInterface::new("main", "123:test", "").with_access(root.path().into());
+        for (sender, text, expected) in [
+            (42, "hello", true),
+            (7, "secret", false),
+            (42, "/new", false),
+        ] {
+            let IncomingUpdate::Regular(update) =
+                IncomingUpdate::from_raw(&json!({"update_id":1,"message":{
+                    "message_id":3,"date":2,"chat":{"id":42,"type":"private","first_name":"Owner"},
+                    "from":{"id":sender,"is_bot":false,"first_name":"Test"},"text":text,
+                    "reply_to_message":{"message_id":1,"date":1,"text":"private context",
+                        "chat":{"id":42,"type":"private","first_name":"Owner"}}
+                }}))
+                .unwrap()
+            else {
+                panic!("expected a regular update")
+            };
+            let event = interface.map_update(update, "TestBot").await.unwrap();
+            let input = event.and_then(|Event::Message(msg)| msg.telegram_private_input);
+            assert_eq!(
+                input.as_deref(),
+                expected.then_some((2000, "hello".to_owned())).as_ref()
+            );
         }
     }
 

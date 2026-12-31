@@ -542,6 +542,9 @@ mod tests {
     struct NewChats(Arc<Mutex<Vec<(String, String)>>>);
     #[async_trait::async_trait]
     impl Interface for NewChats {
+        fn allows_recipient(&self, chat: &str) -> bool {
+            chat == "42"
+        }
         fn language(&self, _: &str) -> crate::i18n::Language {
             crate::i18n::Language::Ru
         }
@@ -564,6 +567,8 @@ mod tests {
             for chat in [7, 8, 9, -42, 42] {
                 let mut message = IncomingMessage::new(self.id(), chat.to_string(), "hello");
                 message.is_group = chat < 0;
+                message.telegram_sender_id = u64::try_from(chat).ok();
+                message.telegram_private_input = Some(Box::new((2000, "hello".into())));
                 tx.send(Event::Message(message)).await?;
             }
             Ok(())
@@ -615,6 +620,15 @@ mod tests {
         auth.grant_test_user(7).unwrap();
         auth.grant_test_user(8).unwrap();
         let sent = Arc::new(Mutex::new(Vec::new()));
+        let owner_store = app.agent_runner.sqlite_store().unwrap();
+        owner_store.with_connection(|db| {
+            db.execute_batch("CREATE TABLE horizon_timeline(singleton INTEGER,id TEXT UNIQUE,enrolled_at INTEGER);
+                INSERT INTO horizon_timeline VALUES(1,'owner',1000);")?;
+            db.execute_batch(include_str!("../web/horizon.sql"))?;
+            db.execute("INSERT INTO horizon_import(singleton,recipient,since,after_seq)
+                VALUES(1,'telegram:main:42:42',1500,0)", [])?;
+            Ok(())
+        }).await.unwrap();
         let mut gateway = GatewayRunner::new(app.agent_runner.clone())
             .with_telegram_spaces(&config, root.path(), app.clone())
             .await
@@ -649,6 +663,30 @@ mod tests {
             .with_telegram_spaces(&config, root.path(), app.clone())
             .await
             .unwrap();
+        // A short-lived interface may shut down before the durable receipt is sent.
+        let interface = NewChats(sent.clone());
+        for _ in 0..2 {
+            restored
+                .flush_deliveries(&app.agent_runner, &interface, "telegram:main:42")
+                .await
+                .unwrap();
+        }
+        let events = owner_store
+            .with_connection(|db| {
+                let mut rows = db.prepare("SELECT kind,body FROM horizon_events ORDER BY seq")?;
+                Ok(rows
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ("user".to_owned(), "hello".to_owned()),
+                ("assistant".to_owned(), "done".to_owned())
+            ]
+        );
         assert_eq!(restored.chat_runners.as_ref().unwrap().len(), 3);
         assert_eq!(restored.reminders.len(), 3);
         assert!(Arc::ptr_eq(

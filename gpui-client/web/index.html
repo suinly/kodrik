@@ -1,4 +1,4 @@
-<!doctype html><html lang="ru"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Кодрик / Горизонт — прототип</title>
+<!doctype html><html lang="ru"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Кодрик / Горизонт — прототип</title>
 <style>
 :root{color-scheme:dark;--font:-apple-system,BlinkMacSystemFont,Arial,sans-serif;--bg:#161616;--text:#fafafa;--soft:#bbb;--link:#ccc;--bar:#252525;--box:#303030;--edge:#444;--zero:transparent}
 *{box-sizing:border-box}html,body{overflow-x:clip;margin:0}body{background:var(--bg);color:var(--text);font:17px/1.53 var(--font)}#app{background:var(--bg);height:100dvh;margin:auto;display:flex;flex-direction:column;position:relative;isolation:isolate;overflow:clip;container-type:inline-size}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
@@ -7,12 +7,13 @@ main{flex:1;overflow:auto;scrollbar-width:none;mask-image:linear-gradient(var(--
 @media(prefers-reduced-motion:no-preference){.branch{transition:color 160ms ease}}form{background:var(--bar);border:1px solid var(--edge);margin:16px auto 32px;padding:8px;border-radius:36px;backdrop-filter:blur(16px)}textarea{flex:1;padding:8px}textarea::placeholder{color:var(--soft)}#send{background:var(--text);color:var(--bg);padding:0 11px}#send:hover{background:var(--link)}#options{margin:0;inset:auto;color:inherit;box-shadow:0 12px 36px #0005;right:18px;top:66px;background:var(--bar);border:1px solid var(--edge);padding:10px;border-radius:22px;backdrop-filter:blur(24px)}#options button{width:100%;border-radius:13px;gap:12px}#options svg{width:18px;color:var(--soft)}
 @container(max-width:780px){header{padding:9px}nav{gap:0}#home{font-size:16px}article{font-size:16px;gap:22px}p{max-width:100%}form{width:calc(100% - 24px);margin:8px auto 16px;padding:5px;gap:0}}
 
-body{overflow:hidden}body>canvas{position:fixed;inset:0;pointer-events:none;clip-path:circle(0);transform-origin:var(--origin);animation:breathe 3s ease-in-out infinite alternate}
+body{overflow:hidden}header,form{flex-shrink:0}body>canvas{position:fixed;inset:0;pointer-events:none;clip-path:circle(0);transform-origin:var(--origin);animation:breathe 3s ease-in-out infinite alternate;animation-play-state:paused}
+body>canvas.awake{animation-play-state:running}
 @keyframes breathe{from{transform:scale(.98,1.04) rotate(-3deg)}to{transform:scale(1.04,.96) rotate(3deg)}}
 
 #status{position:absolute;top:40%;width:100%;text-align:center}
-#app{padding-bottom:var(--keyboard,0px)}main{min-height:0;overscroll-behavior:contain}
-textarea{resize:none;max-height:30dvh;padding:0 8px;outline:none}form:focus-within{border-color:#909090}
+#app{height:var(--usable,100dvh);top:var(--pan,0px);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}main{min-height:0;overscroll-behavior:contain}
+textarea{resize:none;max-height:calc(var(--usable,100dvh) / 3 - 20px);padding:0 8px;outline:none}form:focus-within{border-color:#909090}
 article{padding-bottom:80px}p,.me{white-space:pre-wrap;overflow-wrap:anywhere}p{min-height:1.53em}
 #notice{position:absolute;top:66px;right:18px;background:var(--bar);padding:8px 14px;border-radius:16px;font-size:14px}#notice:empty{display:none}#send:disabled{cursor:default}
 .phase{font-size:13px;color:var(--soft);display:block;line-height:24px}
@@ -22,14 +23,36 @@ article{padding-bottom:80px}p,.me{white-space:pre-wrap;overflow-wrap:anywhere}p{
 .decision button{border:1px solid var(--edge);padding:0 18px;font-weight:500}
 .decision button:first-child:not(:only-child){background:var(--text);color:var(--bg)}
 .decision button:first-child:not(:only-child):hover{background:var(--link)}
+.unified{--bg:#24273a;--text:#cad3f5;--soft:#b8c0e0;--box:#363a4f;--bar:#1e2030;--link:#91d7e3;--edge:#494d64}
+@media(prefers-color-scheme:light){.unified{color-scheme:light;--bg:#eff1f5;--text:#4c4f69;--soft:#5c5f77;--box:#ccd0da;--bar:#e6e9ef;--link:#1e66f5;--edge:#bcc0cc}}
+.unified .assistant{white-space:pre-wrap;overflow-wrap:anywhere}
+.unified [hidden]{display:none}.unified .hint{max-height:calc(var(--usable,100dvh) * .18);overflow:auto}.unified #status button{margin:auto;color:var(--link)}
+.unified #home{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+form{margin-bottom:max(16px,env(safe-area-inset-bottom))}
+main:focus-visible{outline-offset:-3px}
+#activity{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(pointer:coarse){button{min-height:44px;min-width:44px}}
+@media(forced-colors:active){form:focus-within{outline:2px solid Highlight}}
+.unified article{padding-bottom:22px}.speaker{margin-bottom:62px}.unified article.pending{padding-bottom:84px}.pending .speaker{margin-bottom:0}
+.actions,.hint{display:flex;align-items:center;flex-wrap:wrap;font-size:14px;color:var(--soft)}
+.actions button,.hint button{color:var(--link);margin:0;max-width:100%;overflow-wrap:anywhere}
+.actions{margin-left:-10px}.me .actions{justify-content:end;margin-right:-10px}
+.hint{width:min(670px,100% - 38px);margin:0 auto;justify-content:center;overflow-wrap:anywhere}
+.hint span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.unified dialog{background:var(--bar);color:var(--text);border:1px solid var(--edge);border-radius:20px;width:min(600px,96%);max-height:calc(var(--usable,100dvh) * .75);padding:14px}
+.unified dialog::backdrop{background:#0007}.unified input[type=search]{background:var(--bg);color:inherit;font:inherit;width:100%;padding:12px;border:1px solid var(--edge);border-radius:14px}
+.unified dialog button{width:100%;text-align:left;overflow-wrap:anywhere;border-radius:12px}
+.unified dialog [role=status]{font-size:14px;padding:8px;color:var(--soft)}
+.unified :focus-visible:not(#msg){outline-offset:-2px}.unified form:focus-within{border-color:var(--link)}
 </style><body><div id="app">
 <header><button id="home">Кодрик</button><nav><button id="more" aria-label="Действия с перепиской" popovertarget="options" disabled>•••</button></nav></header>
 <main tabindex="0" aria-label="Диалог"><article aria-live="polite" aria-relevant="additions"></article></main>
-<template id="link"><button class="branch"><svg viewBox="0 0 24 24"><circle cx="5" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="18" cy="6" r="3"/><path d="M5 8v8M18 9c0 6-13 3-13 7"/></svg>Настройка ESP32</button></template>
+<template id="link"><button class="branch"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="18" cy="6" r="3"/><path d="M5 8v8M18 9c0 6-13 3-13 7"/></svg>Настройка ESP32</button></template>
 <div role="status" id="status">Загрузка GPUI…</div>
-<form><button type="button" id="add" aria-label="Вставить имя файла"><svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg></button><textarea rows="1" disabled id="msg" placeholder="Написать Кодрику" aria-label="Сообщение" autocomplete="off"></textarea><button disabled id="send" aria-label="Отправить"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></form>
+<div id="activity" role="status" aria-atomic="true"></div>
+<form aria-label="Написать сообщение"><button type="button" id="add" aria-label="Вставить имя файла"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg></button><textarea enterkeyhint="enter" rows="1" disabled id="msg" placeholder="Написать Кодрику" aria-label="Сообщение" autocomplete="off"></textarea><button disabled id="send" aria-label="Отправить"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></form>
 <div id="options" popover>
-<button id="copy"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>Скопировать ответ</button>
-<button id="save"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>Сохранить диалог</span></button>
+<button id="copy"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>Скопировать ответ</button>
+<button id="save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>Сохранить диалог</span></button>
 </div><div id="notice" role="status"></div><input hidden type="file" id="file"></div>
 <script type="module" src="./start.js"></script></body></html>

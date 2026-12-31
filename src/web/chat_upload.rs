@@ -54,6 +54,13 @@ pub(super) async fn parse(request: Request) -> Result<(Input, Vec<Upload>), Resp
             .map_err(IntoResponse::into_response)?;
         return Ok((input, vec![]));
     }
+    parse_form(request, false).await
+}
+
+pub(super) async fn parse_form<T: serde::de::DeserializeOwned>(
+    request: Request,
+    horizon: bool,
+) -> Result<(T, Vec<Upload>), Response> {
     let mut multipart = Multipart::from_request(request, &())
         .await
         .map_err(IntoResponse::into_response)?;
@@ -68,12 +75,16 @@ pub(super) async fn parse(request: Request) -> Result<(Input, Vec<Upload>), Resp
         let name = field.name().unwrap_or("").to_owned();
         let filename = field.file_name().map(str::to_owned);
         let mime = field.content_type().map(str::to_owned);
-        let is_file = name == "files" && filename.is_some();
+        let is_file = name == (if horizon { "file" } else { "files" }) && filename.is_some();
         if (!is_file
-            && (!matches!(
-                name.as_str(),
-                "id" | "request_id" | "text" | "browser_context" | "browser_client_id"
-            ) || fields.contains_key(&name)))
+            && (!(if horizon {
+                name == "payload"
+            } else {
+                matches!(
+                    name.as_str(),
+                    "id" | "request_id" | "text" | "browser_context" | "browser_client_id"
+                )
+            }) || fields.contains_key(&name)))
             || (is_file && uploads.len() >= MAX_ATTACHMENTS)
         {
             return Err(error(
@@ -91,7 +102,7 @@ pub(super) async fn parse(request: Request) -> Result<(Input, Vec<Upload>), Resp
             }
         } else if name == "browser_context" {
             crate::agent::BrowserContext::MAX_BYTES
-        } else if name == "text" {
+        } else if name == "text" || name == "payload" {
             MESSAGE_BODY_LIMIT
         } else {
             32 * 1024
@@ -131,7 +142,18 @@ pub(super) async fn parse(request: Request) -> Result<(Input, Vec<Upload>), Resp
             fields.insert(name, value);
         }
     }
-    let input = serde_json::from_value(fields.into())
+    let fields = if horizon {
+        serde_json::from_str(
+            fields
+                .get("payload")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default(),
+        )
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Invalid Horizon payload"))?
+    } else {
+        serde_json::Value::Object(fields)
+    };
+    let input = serde_json::from_value(fields)
         .map_err(|_| error(StatusCode::BAD_REQUEST, "Missing or invalid message fields"))?;
     Ok((input, uploads))
 }

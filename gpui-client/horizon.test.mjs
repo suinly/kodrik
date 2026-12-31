@@ -1,0 +1,405 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {openPreview} from './preview.mjs'
+
+test('unified opt-in, private Telegram questions, pagination, thread search, drafts and explicit retry', async t=>{
+  const id = ()=>crypto.randomUUID(), timeline_id=id(), thread=id()
+  let enrolled=false, denied=false
+  let available=true, enabled=false, empty=false
+  const preferences=[]
+  const writes=[], errors=[], answers=[]
+  const question={id:id(),thread_id:thread,thread_title:'Board',prompt:'Which plan?',options:['Alpha','Beta']}
+  const another={...question,id:id(),prompt:'Any notes?',options:[]}
+  let questions=[]
+  const event=(seq,body,kind,thread_id=null)=>({seq,id:id(),body,kind,thread_id,thread_title:thread_id?'Board':null,created_at:seq})
+  const branch=event(2,'Accepted','accepted',thread)
+  const feed=[event(1,'Welcome','assistant'),branch], detail=[branch,event(3,'Secret progress','progress',thread)]
+  const server=createServer(async(req,res)=>{
+    const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
+    const json=data=>res.end(JSON.stringify(data))
+    if(denied){res.statusCode=403;return res.end()}
+    if(pathname.startsWith('/api/chat/horizon/questions/')) {
+      let data='';for await(const chunk of req)data+=chunk
+      answers.push([req.method,pathname.split('/').pop(),JSON.parse(data)])
+      if(answers.length===2) res.statusCode=409
+      return json({})
+    }
+    switch(pathname){
+      case '/api/profile':return json({owner:true})
+      case '/api/chat/sessions':return json([])
+      case '/api/chat/horizon':
+        if(req.method==='POST') enrolled=true
+        return json({timeline_id:enrolled?timeline_id:null,telegram_available:enrolled&&available,telegram_questions:enabled})
+      case '/api/chat/horizon/telegram':{
+        let data='';for await(const chunk of req)data+=chunk
+        const payload=JSON.parse(data)
+        preferences.push([req.method,payload])
+        if(preferences.length===2){res.statusCode=503;return res.end()}
+        enabled=payload.enabled
+        return json({telegram_questions:enabled})
+      }
+      case '/api/chat/horizon/feed':{
+        const source=empty?[]:q.get('thread')===thread?detail:feed
+        const i=source.findIndex(e=>e.id===q.get('after'))+1
+        return json({questions:source===detail?questions:[],events:source.slice(i,i+1),cursor:source[i]?.id??q.get('after'),has_more:i+1<source.length})
+      }
+      case '/api/chat/horizon/messages':{
+        let data='';for await(const chunk of req)data+=chunk
+        const payload=JSON.parse(data)
+        writes.push(payload)
+        if(writes.length===1){res.statusCode=503;return res.end()}
+        detail.push(event(4,'Received','assistant',thread))
+        return json({session_id:id(),request_id:payload.request_id,thread_id:thread})
+      }
+      default:res.statusCode=404;res.end()
+    }
+  }).listen(0,'127.0.0.1')
+  t.after(()=>server.close())
+  await once(server,'listening')
+  const page=await openPreview(`http://127.0.0.1:${server.address().port}`,true)
+  t.after(()=>page.context().browser().close())
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e)})
+  page.setDefaultTimeout(7000)
+  await page.setViewportSize({width:375,height:760})
+  const click=name=>page.getByRole('button',{name}).click()
+  await click('Открыть единый диалог')
+  await page.getByText('Включить Горизонт').waitFor()
+  assert.equal(enrolled,false)
+  await click('Включить Горизонт')
+  await page.locator('article').getByText(/Accepted/).waitFor()
+  const actions='Действия с перепиской'
+  const toggle=page.getByRole('switch',{name:/Вопросы в Telegram/})
+  await click(actions)
+  assert.equal(await toggle.getAttribute('aria-checked'),'false')
+  assert.deepEqual(preferences,[])
+  assert.equal(await page.locator('#options').evaluate(n=>n.getBoundingClientRect().left>=0 && n.scrollWidth<=n.clientWidth),true)
+  await toggle.press('Space')
+  await page.getByRole('switch',{checked:true}).waitFor()
+  empty=true
+  await page.reload()
+  await click(actions)
+  assert.equal(await toggle.getAttribute('aria-checked'),'true')
+  await toggle.click()
+  await page.getByText(/Не удалось изменить/).waitFor()
+  assert.equal(await toggle.getAttribute('aria-checked'),'true')
+  await toggle.click()
+  await page.getByRole('switch',{checked:false}).waitFor()
+  assert.deepEqual(preferences,[['PUT',{enabled:true}],['PUT',{enabled:false}],['PUT',{enabled:false}]])
+  available=empty=false
+  await page.reload()
+  await page.locator('article').getByText(/Accepted/).waitFor()
+  await click(actions)
+  assert.equal(await toggle.count(),0)
+  await page.keyboard.press('Escape')
+  const msg=page.locator('#msg')
+  await msg.fill('draft')
+  await click('Поиск')
+  await page.getByRole('searchbox').fill('secret')
+  await click(/Board · Secret/)
+  await msg.fill('thread draft')
+  await click(/Назад/)
+  assert.equal(await msg.inputValue(),'draft')
+  assert.doesNotMatch(await page.locator('article').innerText(),/Secret/)
+  await click(/Открыть ветку/)
+  assert.equal(await msg.inputValue(),'thread draft')
+  await click(/Ответить: Secret/)
+  await msg.press('Enter')
+  await click('Повторить отправку')
+  await page.locator('article').getByText(/Received/).waitFor()
+  assert.equal(writes.length,2)
+  assert.deepEqual(writes[0],writes[1])
+  assert.equal(writes[0].thread,thread)
+  assert.equal(writes[0].reply_to,detail[1].id)
+  await msg.fill('keep this')
+  questions=[question,another]
+  const input=page.getByRole('textbox',{name:'Which plan?'})
+  await input.fill('custom')
+  await page.waitForResponse(r=>r.url().includes('/horizon/feed?'))
+  assert.equal(await input.evaluate(n=>document.activeElement===n),true)
+  await click(/Назад/)
+  await input.waitFor({state:'hidden'})
+  await click(/Открыть ветку/)
+  assert.equal(await input.inputValue(),'custom')
+  await page.getByRole('button',{name:'Beta'}).evaluate(b=>{b.click();b.click()})
+  await input.waitFor({state:'hidden'})
+  const notes=page.getByRole('textbox',{name:'Any notes?'})
+  await notes.fill('some notes')
+  await notes.press('Enter')
+  await notes.waitFor({state:'hidden'})
+  questions.push({...question,id:id(),prompt:'Still open?'})
+  await page.getByText('Still open?').waitFor()
+  assert.equal(await input.count()+await notes.count(),0)
+  assert.equal(await msg.inputValue(),'keep this')
+  assert.deepEqual(answers,[['POST',question.id,{kind:'choice',index:1}],['POST',another.id,{kind:'text',text:'some notes'}]])
+  denied=true
+  await page.getByText(/Доступ закрыт/).waitFor()
+  assert.equal(await page.locator('article').innerText(),'')
+  assert.equal(await page.getByText('Still open?').count(),0)
+  assert.deepEqual(errors,[])
+})
+
+test('daily use: history, targeted stop, clarification, uploads, reconnect, read and alerts', async t=>{
+  const id = ()=>crypto.randomUUID(), timeline_id=id()
+  const tasks=['Board','Weather'].map(title=>({thread_id:id(),run_id:id(),title}))
+  const events=Array.from({length:220},(_,i)=>({id:id(),seq:i+1,kind:'assistant',body:`History ${i}`}))
+  const branch={id:id(),seq:221,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
+  events.push(branch)
+  const writes=[], stops=[], reads=[], errors=[]
+  let runs=tasks, unread=3, questions=[], echo=false
+  const base='/api/chat/horizon'
+  const server=createServer(async(req,res)=>{
+    const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
+    const json=data=>res.end(JSON.stringify(data))
+    if(pathname==='/api/profile') return json({owner:true})
+    if(pathname==='/api/chat/sessions') return json([])
+    if(pathname===base) return json({timeline_id})
+    if(pathname===base+'/feed') {
+      const source=q.has('thread')?[branch]:events
+      const start=source.findIndex(e=>e.id===q.get('after'))+1
+      const page=source.slice(start,start+100)
+      return json({events:echo&&!page.length?[source.at(-1)]:page,has_more:start+100<source.length,
+        cursor:page.at(-1)?.id??q.get('after'),active_runs:runs,questions,unread})
+    }
+    if(req.method==='POST' && pathname.endsWith('/stop')) {
+      stops.push(pathname)
+      runs=[]
+      res.writeHead(202).end()
+      return
+    }
+    if(req.method==='POST' && pathname===base+'/read') {
+      let text='';for await(const chunk of req) text+=chunk
+      reads.push(JSON.parse(text))
+      unread=0
+      return res.writeHead(204).end()
+    }
+    if(req.method==='POST' && pathname===base+'/messages') {
+      const body=new Response(req,{headers:req.headers})
+      let payload, files=[]
+      if(req.headers['content-type'].startsWith('multipart/form-data')) {
+        const form=await body.formData()
+        payload=JSON.parse(form.get('payload'))
+        for(const f of form.getAll('file')) files.push([f.name,await f.text()])
+      } else payload=await body.json()
+      writes.push({payload,files})
+      if(writes.length===1) return res.writeHead(503).end()
+      return json({request_id:payload.request_id,session_id:id(),thread_id:payload.thread})
+    }
+    res.writeHead(404).end()
+  }).listen(0,'127.0.0.1')
+  t.after(()=>server.close())
+  await once(server,'listening')
+  const page=await openPreview(`http://127.0.0.1:${server.address().port}`,true)
+  t.after(()=>page.context().browser().close())
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(7000)
+  await page.setViewportSize({width:375,height:760})
+  await page.addInitScript(()=>{
+    window.states=[]
+    window.addEventListener('horizon-state',e=>states.push(e.detail))
+  })
+  const click=name=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
+  const msg=page.locator('#msg'), rows=page.locator('article > div')
+  const poll=async()=>{
+    const next=page.waitForResponse(r=>r.url().includes('/horizon/feed'))
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')))
+    await next
+  }
+  const initialRead=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
+  await click('Открыть единый диалог')
+  await initialRead
+  assert.deepEqual(reads,[{event_id:branch.id}])
+  assert.equal(await page.getByText(/^Новое:/).count(),0)
+  assert.ok(await rows.count()<=100)
+  await click('Загрузить более ранние сообщения')
+  assert.ok(await rows.count()>100)
+  await click('Поиск')
+  await page.getByRole('searchbox').fill('History 0')
+  await click('History 0')
+  await page.waitForFunction(()=>document.activeElement?.textContent.startsWith('History 0'))
+  await click('Действия с перепиской')
+  assert.equal(await page.getByRole('link',{name:'Открыть обычный чат'}).evaluate(a=>a.pathname),'/app/chat')
+  await page.keyboard.press('Escape')
+  const files=['one.txt','two.txt','remove.txt'].map(name=>({name,mimeType:'text/plain',buffer:Buffer.from(name+'!')}))
+  await page.locator('#file').setInputFiles(files)
+  await click('Убрать: remove.txt')
+  await msg.fill('continue')
+  await click('Открыть ветку: Board')
+  assert.equal(await page.getByText('Убрать: one.txt').count(),0)
+  await msg.fill('local draft')
+  await click(/Назад/)
+  assert.equal(await msg.inputValue(),'continue')
+  await page.getByText('Убрать: one.txt').waitFor()
+  await page.getByText('Остановить: Weather').waitFor()
+  await msg.press('Enter')
+  await click('Отмена')
+  assert.equal(writes.length,0)
+  await msg.press('Enter')
+  await click('Продолжить: Weather')
+  await msg.fill('another draft')
+  await click('Повторить отправку')
+  await page.getByText('Отправка…').waitFor({state:'hidden'})
+  assert.equal(await msg.inputValue(),'another draft')
+  assert.deepEqual(writes[0],writes[1])
+  assert.equal(writes[0].payload.thread,tasks[1].thread_id)
+  assert.ok(writes[0].payload.request_id)
+  assert.deepEqual(writes[0].files,[['one.txt','one.txt!'],['two.txt','two.txt!']])
+  await msg.fill('')
+  await page.locator('#file').setInputFiles(files[0])
+  await click('Отправить')
+  await click('Независимое сообщение')
+  await page.getByText('Отправка…').waitFor({state:'hidden'})
+  assert.equal(writes[2].payload.independent,true)
+  assert.equal(writes[2].payload.thread,undefined)
+  assert.equal(writes[2].payload.text,'')
+  await click('Остановить: Board')
+  await page.getByText('Остановить: Weather').waitFor({state:'hidden'})
+  assert.deepEqual(stops,[`${base}/threads/${tasks[0].thread_id}/runs/${tasks[0].run_id}/stop`])
+  await msg.fill('not lost')
+  await page.context().setOffline(true)
+  await page.getByText(/Нет связи/).waitFor()
+  await page.context().setOffline(false)
+  await page.getByText(/Нет связи/).waitFor({state:'hidden'})
+  assert.equal(await msg.inputValue(),'not lost')
+  await page.locator('main').evaluate(n=>n.scrollTop=0)
+  const event={...branch,id:id(),seq:222,kind:'outcome',body:'Finished one.txt'}
+  events.push(event)
+  unread=1
+  await poll()
+  await page.getByText('Новое: Finished one.txt').waitFor()
+  assert.equal(reads.length,1)
+  await click('Скрыть уведомление')
+  echo=true
+  questions=[{id:id(),prompt:'Next?',options:[]}]
+  await poll()
+  await page.getByText('Next?').waitFor()
+  assert.equal(await page.getByText(/^Новое:/).count(),0)
+  const read=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
+  await click('Непрочитано: 1')
+  await read
+  assert.deepEqual(reads.at(-1),{event_id:event.id})
+  const states=await page.evaluate(()=>window.states)
+  for(const name of ['working','error','idle','question','done']) assert.ok(states.includes(name),states.join(','))
+  assert.deepEqual(errors,[])
+})
+
+test('Telegram copy consent is separate, replies stay on web, disabling returns to chat', async t=>{
+  const id=()=>crypto.randomUUID(), timeline_id=id(), thread=id()
+  const events=[
+    {seq:1,id:id(),source:'telegram',kind:'user',body:'Private message'},
+    {seq:2,id:id(),source:'telegram',kind:'assistant',body:'Private answer'},
+    {seq:3,id:id(),thread_id:thread,thread_title:'Work',kind:'accepted',body:'Task'}
+  ]
+  const base='/api/chat/horizon', changes=[], writes=[], errors=[]
+  let enrolled=false, available=true, messages=false, questions=true, deletes=0
+  const server=createServer(async(req,res)=>{
+    const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
+    const json=data=>res.end(JSON.stringify(data))
+    if(pathname==='/api/profile') return json({owner:true})
+    if(pathname==='/api/chat/sessions') return json([])
+    if(pathname==='/app/chat') return res.end('Normal chat')
+    if(pathname===base) {
+      if(req.method==='DELETE') {
+        if(++deletes===1) return res.writeHead(503).end()
+        enrolled=messages=questions=false
+        return res.writeHead(204).end()
+      }
+      if(req.method==='POST') enrolled=true
+      return json({timeline_id:enrolled?timeline_id:null,telegram_available:available,
+        telegram_questions:questions,telegram_messages:messages})
+    }
+    if(pathname===base+'/feed') {
+      const source=q.has('thread')?events.slice(-1):events
+      return json({events:q.has('after')?[]:source,cursor:source.at(-1).id,questions:[]})
+    }
+    let body=''; for await(const chunk of req) body+=chunk
+    if(pathname===base+'/telegram/messages') {
+      changes.push([req.method,JSON.parse(body)])
+      if(changes.length===2) return res.writeHead(503).end()
+      messages=JSON.parse(body).enabled
+      return json({telegram_messages:messages})
+    }
+    if(pathname===base+'/messages') {
+      const payload=JSON.parse(body)
+      writes.push(payload)
+      return json({request_id:payload.request_id,session_id:id()})
+    }
+    res.writeHead(404).end()
+  }).listen(0,'127.0.0.1')
+  t.after(()=>server.close())
+  await once(server,'listening')
+  const page=await openPreview(`http://127.0.0.1:${server.address().port}`,true)
+  t.after(()=>page.context().browser().close())
+  page.on('pageerror',e=>errors.push(e.message))
+  page.setDefaultTimeout(5000)
+  await page.setViewportSize({width:375,height:760})
+  const click=name=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
+  const menu=()=>click('Действия с перепиской')
+  const copy=page.getByRole('switch',{name:'Копировать сообщения из Telegram'})
+  const ask=page.getByRole('switch',{name:'Вопросы в Telegram'})
+  await click('Открыть единый диалог')
+  await click('Включить Горизонт')
+  await page.getByText(/^Private answer/).waitFor()
+  await menu()
+  assert.equal(await ask.getAttribute('aria-checked'),'true')
+  assert.equal(await copy.getAttribute('aria-checked'),'false')
+  assert.deepEqual(changes,[])
+  await copy.press('Space')
+  await page.getByRole('switch',{name:'Копировать сообщения из Telegram',checked:true}).waitFor()
+  await page.reload()
+  await page.getByText(/^Private answer/).waitFor()
+  await menu()
+  assert.equal(await copy.getAttribute('aria-checked'),'true')
+  await copy.click()
+  await page.getByText(/Не удалось изменить/).waitFor()
+  assert.equal(await copy.getAttribute('aria-checked'),'true')
+  await copy.click()
+  await page.getByRole('switch',{name:'Копировать сообщения из Telegram',checked:false}).waitFor()
+  assert.equal(await ask.getAttribute('aria-checked'),'true')
+  assert.deepEqual(changes,[['PUT',{enabled:true}],['PUT',{enabled:false}],['PUT',{enabled:false}]])
+  available=false
+  await page.reload()
+  await page.getByText(/^Private answer/).waitFor()
+  await menu()
+  assert.equal(await page.getByRole('switch').count(),0)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.getByText('Копия из Telegram',{exact:true}).count(),2)
+  await click(/Ответить только в веб-чате: Private answer/)
+  const msg=page.locator('#msg')
+  await msg.fill('My reply')
+  await click('Открыть ветку: Work')
+  await click(/Назад/)
+  await page.getByText(/Только в веб-чате, не в Telegram: Private answer/).waitFor()
+  const sent=page.waitForResponse(r=>r.url().endsWith(base+'/messages'))
+  await msg.press('Enter')
+  await sent
+  assert.equal(writes.length,1)
+  // The gateway uses the copied event ID to quote the canonical text in web context.
+  assert.equal(writes[0].reply_to,events[1].id)
+  assert.equal(writes[0].independent,undefined)
+  assert.equal(writes[0].thread,undefined)
+  assert.equal(writes[0].text,'My reply')
+  await msg.fill('private draft')
+  await menu()
+  await click('Отключить Горизонт')
+  await click('Отмена')
+  assert.equal(deletes,0)
+  await menu()
+  await click('Отключить Горизонт')
+  await click('Отключить и вернуться в чат')
+  await page.getByText(/Не удалось отключить/).waitFor()
+  assert.equal(await msg.inputValue(),'private draft')
+  await page.evaluate(()=>window.addEventListener('beforeunload',()=>{
+    sessionStorage.setItem('cleanup',JSON.stringify({
+      draft:document.querySelector('#msg').value,
+      rows:document.querySelector('article').textContent,
+      switches:document.querySelectorAll('[role=switch]').length
+    }))
+  }))
+  await click('Отключить и вернуться в чат')
+  await page.getByText('Normal chat').waitFor()
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('cleanup'))),{draft:'',rows:'',switches:0})
+  assert.equal(deletes,2)
+  assert.deepEqual(errors,[])
+})

@@ -80,6 +80,7 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
         .with_user_spaces(users)
         .with_telegram_spaces(config, &data, app.clone())
         .await?;
+    gateway.horizon_chat = web_chat.clone();
     if config.owner.is_none() {
         log::warn!("owner is not configured: only invited Telegram users can access the assistant");
     }

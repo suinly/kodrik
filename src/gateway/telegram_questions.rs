@@ -51,6 +51,33 @@ fn callback_answer(data: &str) -> Option<(uuid::Uuid, Answer)> {
 }
 
 impl GatewayRunner {
+    pub(super) async fn show_horizon_question(&self) -> anyhow::Result<()> {
+        let Some(web) = &self.horizon_chat else {
+            return Ok(());
+        };
+        let Some((name, chat)) = web.horizon_destination() else {
+            return Ok(());
+        };
+        let Some(interface) = self
+            .interfaces
+            .iter()
+            .find(|i| i.id().0 == name && i.allows_recipient(&chat))
+        else {
+            return Ok(());
+        };
+        web.publish_horizon(|question| async move {
+            let (text, buttons) = question_view(&question, interface.language(&chat));
+            let message = tokio::time::timeout(
+                Duration::from_secs(10),
+                interface.send_buttons(&chat, &text, &buttons),
+            )
+            .await??;
+            Ok(message.0.parse()?)
+        })
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn show_telegram_question(
         &self,
         runner: &AgentRunner,
@@ -154,12 +181,22 @@ impl GatewayRunner {
                 .zip(message.telegram_question_reply.as_ref())
                 .map(|(id, text)| (id, None, Answer::Text { text: text.clone() }))
         };
+        let web_answer = if let (Some(web), Some(recipient), Some((msg, id, answer))) = (
+            &self.horizon_chat,
+            message.telegram_question_recipient(),
+            &response,
+        ) {
+            web.answer_horizon(&recipient, *msg, *id, answer.clone())
+                .await?
+        } else {
+            false
+        };
         let (asynchronous, legacy) = match (
             runner.sqlite_store(),
             message.telegram_question_recipient(),
             response,
         ) {
-            (Some(store), Some(recipient), Some((message_id, id, answer))) => {
+            (Some(store), Some(recipient), Some((message_id, id, answer))) if !web_answer => {
                 let asynchronous = store
                     .answer_telegram_async_question(
                         &conversation,
@@ -182,7 +219,7 @@ impl GatewayRunner {
         message.acknowledge();
         if let Some(callback) = &message.callback {
             let language = interface.language(chat);
-            let feedback = if asynchronous || legacy {
+            let feedback = if web_answer || asynchronous || legacy {
                 ""
             } else {
                 language.pick(
@@ -293,12 +330,56 @@ mod tests {
         Reply(String),
     }
 
-    struct TestTelegram(mpsc::UnboundedSender<Output>);
+    struct TestTelegram(mpsc::UnboundedSender<Output>, &'static str);
+    impl GatewayRunner {
+        pub(crate) async fn horizon_test_button(
+            web: crate::web::chat::Chat,
+            root: &std::path::Path,
+        ) {
+            let agent = Arc::new(Agent::new(
+                Arc::new(Model(true, None)),
+                ToolRegistry::default(),
+                ContextBuilder::new("telegram"),
+            ));
+            let store = SqliteSessionStore::open(root.join("telegram-test")).unwrap();
+            let mut gateway =
+                GatewayRunner::new(Arc::new(AgentRunner::new(agent, Arc::new(store))));
+            let (output, mut rx) = mpsc::unbounded_channel();
+            gateway
+                .interfaces
+                .push(Arc::new(TestTelegram(output, "telegram:main")));
+            gateway.horizon_chat = Some(web);
+            gateway.show_horizon_question().await.unwrap();
+            let Output::Prompt(text, buttons) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(text.contains("Choose a direction"));
+            for (sender, accepted) in [(7, false), (42, true), (42, false)] {
+                let mut reply = IncomingMessage::new(InterfaceId("telegram:main".into()), "42", "");
+                reply.telegram_sender_id = Some(sender);
+                reply.callback = Some(Box::new(SessionCallback {
+                    id: "query".into(),
+                    message_id: MessageId("20".into()),
+                    data: buttons[1][0].data.clone(),
+                }));
+                assert!(
+                    !gateway
+                        .handle_telegram_question_response(&reply, false)
+                        .await
+                        .unwrap()
+                );
+                let Output::Callback(text) = rx.try_recv().unwrap() else {
+                    panic!()
+                };
+                assert_eq!(text.is_empty(), accepted);
+            }
+        }
+    }
 
     #[async_trait::async_trait]
     impl Interface for TestTelegram {
         fn id(&self) -> InterfaceId {
-            InterfaceId("telegram:test".into())
+            InterfaceId(self.1.into())
         }
         fn stream_replies(&self) -> bool {
             false
@@ -378,7 +459,7 @@ mod tests {
             let store = SqliteSessionStore::open_async(dir.path().into()).await.unwrap();
             let runner = Arc::new(AgentRunner::new(agent, Arc::new(store)).with_restart_limit(0));
             let (output, mut responses) = mpsc::unbounded_channel();
-            let interface = Arc::new(TestTelegram(output));
+            let interface = Arc::new(TestTelegram(output,"telegram:test"));
             let mut gateway = GatewayRunner::new(runner.clone());
             gateway.interfaces.push(interface.clone());
             let (input, rx) = mpsc::channel(4);
@@ -432,7 +513,7 @@ mod tests {
         };
         let runner = make_runner().await;
         let (output, mut responses) = mpsc::unbounded_channel();
-        let interface = Arc::new(TestTelegram(output));
+        let interface = Arc::new(TestTelegram(output, "telegram:test"));
         let mut gateway = GatewayRunner::new(runner.clone());
         gateway.interfaces.push(interface.clone());
         let mut input = IncomingMessage::new(interface.id(), "42", "hello");

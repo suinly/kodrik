@@ -48,6 +48,9 @@ pub struct IncomingMessage {
     pub(crate) telegram_sender_id: Option<u64>,
     #[serde(skip)]
     pub(crate) telegram_question_reply: Option<String>,
+    // Live, access-checked Telegram update only, never restored from an inbox payload.
+    #[serde(skip)]
+    pub(crate) telegram_private_input: Option<Box<(i64, String)>>,
     pub images: Vec<crate::agent::Image>,
     pub files: Vec<crate::agent::file::FileAttachment>,
 }
@@ -113,6 +116,7 @@ impl IncomingMessage {
             telegram_reply_to: None,
             telegram_sender_id: None,
             telegram_question_reply: None,
+            telegram_private_input: None,
             images: Vec::new(),
             files: Vec::new(),
         }

@@ -47,8 +47,10 @@ async function preview(browser,name){
  await page.evaluate(async()=>{
   const {Host}=await import('/app.js');const place=Host.prototype.place;
   window.faces=[];
-  Host.prototype.place=function(...args){if(args[5])faces.push(args.slice(2,5));return place.apply(this,args)};
+  Host.prototype.place=function(...args){if(args[5])faces.push(args.slice(2));return place.apply(this,args)};
  });
+ const signal=detail=>page.evaluate(detail=>window.dispatchEvent(new CustomEvent('horizon-state',{detail})),detail);
+ await signal('working');await signal('done');
  await input.fill('motion');await page.mouse.move(1,1);
  const motion=()=>page.locator('body>canvas').evaluate(c=>[matchMedia('(prefers-reduced-motion: reduce)').matches,getComputedStyle(c).transform,c.getAnimations().map(a=>a.animationName)]);
  const before=await motion();await page.waitForTimeout(1550);const after=await motion();
@@ -62,15 +64,15 @@ async function preview(browser,name){
  }
  // Model overlay keyboards that shrink only the visual viewport.
  const faces=await page.evaluate(()=>window.faces);
- check('neutral visible face',faces.length>0&&faces.every(([x,y,o])=>!x&&!y&&o===1),[faces.length,faces.slice(0,3)]);
- await input.fill('keyboard');
+ check('neutral visible face',faces.length>0&&faces.every(([x,y,o,,happy])=>!x&&!y&&o===1&&!happy),[faces.length,faces.slice(0,3)]);
+ await input.fill('keyboard\n'.repeat(12));
  await page.evaluate(()=>{
   Object.defineProperty(visualViewport,'height',{value:440,configurable:true});
   visualViewport.dispatchEvent(new Event('resize'));
  });
  await page.waitForTimeout(150);
  const bottom=await input.evaluate(e=>e.form.getBoundingClientRect().bottom);
- check('mock visual viewport 440',bottom<=440&&bottom>390,bottom);
+ check('mock visual viewport 440',bottom<=440&&bottom>390&&await input.evaluate(e=>e.form.offsetHeight<=440/3),bottom);
  await page.evaluate(()=>{delete visualViewport.height;visualViewport.dispatchEvent(new Event('resize'))});
  await input.fill('');
  if(name==='chromium'){
@@ -99,9 +101,38 @@ async function preview(browser,name){
    tabs.push(await page.evaluate(()=>document.activeElement.id||document.activeElement.tagName));
   }
   check('tab order',tabs.includes('msg')&&!tabs.includes('TEXTAREA'),tabs);
+  check('decorative canvas',await page.locator('body>canvas').evaluate(c=>c.inert&&c.ariaHidden==='true'));
   check('AX names',controls.includes('Сообщение')&&controls.includes('Отправить')&&controls.every(Boolean),controls);
  }
+ await page.emulateMedia({reducedMotion:'no-preference'});
+ await input.fill('');await input.blur();
+ await signal('working');
+ await page.waitForFunction(()=>faces.at(-1)?.[1]<-1);
+ await signal('done');
+ await page.waitForFunction(()=>faces.at(-1)?.[4]);
+ await signal('error');
+ await page.waitForFunction(()=>!faces.at(-1)?.[4]);
+ check('success arcs cleared on error',await page.locator('#activity').innerText()==='Ошибка ответа');
+ await page.setViewportSize({width:375,height:360});
+ await page.waitForFunction(()=>document.querySelector("#app").clientHeight===360);
+ await page.locator('main').evaluate(e=>e.scrollTop=0);
+ await page.waitForFunction(()=>!document.querySelector('body>canvas').classList.contains('awake'));
+ const count=await page.evaluate(()=>faces.length);
+ await signal('working');await page.mouse.move(20,90);await page.waitForTimeout(250);
+ check('offscreen suspended',await page.evaluate(()=>faces.length)===count,count);
  }finally{check('page errors',!errors.length,errors);await page.close()}
+}
+async function touch(browser){
+ const page=await browser.newPage({viewport:{width:375,height:760},hasTouch:true});
+ try{
+  await page.goto('http://127.0.0.1:8768/');
+  const input=page.locator('#msg');await input.fill('mobile');await input.press('Enter');
+  check('touch Return inserts newline',await input.inputValue()==='mobile\n',await input.inputValue());
+  await input.dispatchEvent('compositionstart');await page.locator('#send').tap();
+  check('no submit during composition',await input.inputValue()==='mobile\n');
+  await input.dispatchEvent('compositionend');await page.locator('#send').tap();
+  check('explicit touch send',await input.inputValue()==='');
+ }finally{await page.close()}
 }
 for(const name of ['chromium','webkit','firefox']){
  const engine=pw[name];
@@ -109,6 +140,6 @@ for(const name of ['chromium','webkit','firefox']){
  const browser=await engine.launch(name==='chromium'?{channel:'chrome'}:{});
  console.log(name,browser.version());
  try{
-  for(const test of [preview,background])try{await test(browser,name)}catch(e){console.error(e);process.exitCode=1}
+  for(const test of [preview,touch,background])try{await test(browser,name)}catch(e){console.error(e);process.exitCode=1}
  }finally{await browser.close()}
 }

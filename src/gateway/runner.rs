@@ -8,6 +8,8 @@ use anyhow::Context;
 use log::{info, warn};
 use tokio::sync::{mpsc, oneshot};
 
+#[path = "telegram_horizon.rs"]
+mod telegram_horizon;
 #[path = "telegram_spaces.rs"]
 mod telegram_spaces;
 
@@ -37,6 +39,7 @@ pub struct GatewayRunner {
     chat_runners: Option<HashMap<SessionId, Arc<AgentRunner>>>,
     approval_recipient: Option<SessionId>,
     approval_web_base: Option<reqwest::Url>,
+    pub(crate) horizon_chat: Option<crate::web::chat::Chat>,
     telegram_spaces: Option<Arc<telegram_spaces::TelegramSpaces>>,
     user_spaces: Option<Arc<crate::users::UserSpaces>>,
     interfaces: Vec<Arc<dyn Interface>>,
@@ -163,6 +166,7 @@ impl GatewayRunner {
             chat_runners: None,
             approval_recipient: None,
             approval_web_base: None,
+            horizon_chat: None,
             telegram_spaces: None,
             user_spaces: None,
             interfaces: Vec::new(),
@@ -328,6 +332,7 @@ impl GatewayRunner {
         approval_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut shown_approvals = HashMap::new();
         let mut shown_environments = environment_status::ShownEnvironmentStatus::default();
+        let mut horizon_tasks = tokio::task::JoinSet::new();
         let mut approval_tasks = tokio::task::JoinSet::new();
         loop {
             if *shutdown.borrow() {
@@ -355,7 +360,14 @@ impl GatewayRunner {
                         warn!("Could not show command approvals: {error:#}");
                     }
                 },
+                Some(result)=horizon_tasks.join_next(), if !horizon_tasks.is_empty()=>{
+                    if let Err(error)=result? {warn!("Horizon question delivery failed: {error:#}");}
+                },
                 _=delivery_tick.tick()=>{
+                    if gateway.horizon_chat.is_some() && horizon_tasks.is_empty(){
+                        let worker=gateway.clone();
+                        horizon_tasks.spawn(async move {worker.show_horizon_question().await});
+                    }
                     let jobs=if let Some(runners)=&gateway.chat_runners {runners.iter().map(|(id,runner)|(id.clone(),runner.clone())).collect::<Vec<_>>()} else {{
                         let mut ids = gateway.agent_runner.unfinished_conversations().await?;
                         if let Some(store) = gateway.agent_runner.sqlite_store() {
@@ -418,7 +430,11 @@ impl GatewayRunner {
                     if !question_response && admission_runner.has_inbox() {
                         let mode=if control || message.is_group || message.guest_query_id.is_some() {crate::agent::inbox::BusyMode::FollowUp}else{crate::agent::inbox::BusyMode::Steer};
                         match admission_runner.submit(crate::agent::inbox::SubmissionRequest::new(&admission_id,message.clone(),mode)).await {
-                            Ok(admitted)=>{message.acknowledge();if admitted.duplicate {continue;}},
+                            Ok(admitted)=>{
+                                message.acknowledge();
+                                if admitted.duplicate {continue;}
+                                gateway.project_telegram_input(admission_runner, &message).await;
+                            },
                             Err(error) if error.is::<crate::agent::inbox::AdmissionRejected>()=>{
                                 gateway.reject_input(&message,&error.to_string()).await;
                                 continue;
@@ -510,6 +526,7 @@ impl GatewayRunner {
         };
         for (id, text) in runner.deliver_pending(interface, conversation).await? {
             self.complete_restart(&source, &id, &text);
+            self.project_telegram_final(runner, &source, &id).await;
         }
         Ok(())
     }
@@ -1197,6 +1214,8 @@ impl GatewayRunner {
                     };
                     if completed && let Some(id) = id {
                         self.complete_restart(&source, &id, &text);
+                        self.project_telegram_final(agent_runner, &source, &id)
+                            .await;
                     }
                     return Ok(());
                 }
@@ -1255,6 +1274,8 @@ impl GatewayRunner {
                     };
                     if let Some(id) = id {
                         self.complete_restart(&source, &id, &text);
+                        self.project_telegram_final(agent_runner, &source, &id)
+                            .await;
                     }
                     return Ok(());
                 }
@@ -3263,18 +3284,33 @@ mod tests {
     async fn intermediate_preview_is_not_a_completed_reply() {
         for steer in [false, true] {
             let (updates, mut received) = mpsc::unbounded_channel();
-            let interface = RecordingInterface { updates, sends: Arc::default(), incoming: None };
+            let interface = RecordingInterface {
+                updates,
+                sends: Arc::default(),
+                incoming: None,
+            };
             let (tx, rx) = mpsc::channel(8);
-            tx.send(AgentEvent::TextDelta("Checking".into())).await.unwrap();
+            tx.send(AgentEvent::TextDelta("Checking".into()))
+                .await
+                .unwrap();
             tx.send(AgentEvent::Message(AssistantMessage {
-                phase: Some(agent_messages::MessagePhase::Commentary), content: "Checking files".into(),
-            })).await.unwrap();
-            if steer { tx.send(AgentEvent::InputConsumed).await.unwrap(); }
-            tx.send(AgentEvent::TextDelta("Answer".into())).await.unwrap();
+                phase: Some(agent_messages::MessagePhase::Commentary),
+                content: "Checking files".into(),
+            }))
+            .await
+            .unwrap();
+            if steer {
+                tx.send(AgentEvent::InputConsumed).await.unwrap();
+            }
+            tx.send(AgentEvent::TextDelta("Answer".into()))
+                .await
+                .unwrap();
             drop(tx);
             GatewayRunner::show_progress(&interface, "chat", rx).await;
             let mut seen = Vec::new();
-            while let Ok(update) = received.try_recv() { seen.push(update); }
+            while let Ok(update) = received.try_recv() {
+                seen.push(update);
+            }
             assert!(seen.iter().any(|s| s == "Answer"), "{seen:?}");
             assert!(!seen.iter().any(|s| s == "Checking files"), "{seen:?}");
         }
