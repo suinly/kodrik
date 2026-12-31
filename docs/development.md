@@ -220,3 +220,11 @@ that server for a Chrome test with intercepted API calls, and `node --test
 transport.test.mjs` for snapshot, reconnect and acknowledgement handling.
 Reconnecting restores observation, not paused work. Session-wide stop is not
 used because it could cancel a successor run.
+
+On macOS, build the debug gateway (`cargo build --locked` at the repo root)
+and preview, then run `python3 -I test-gateway.py` from `gpui-client`. Open
+its printed URL or pass it to `node gateway.mjs '<URL>'` to drop a send
+acknowledgement and reload mid-stream. Use synthetic input only: this loopback
+proxy supplies a temporary authenticated session, not a login screen. The
+sandboxed gateway uses a temporary data directory and a local fake provider.
+Stop with Ctrl+C. `--check` exits after the initial provider round trip.
