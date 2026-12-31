@@ -196,6 +196,14 @@ window.ready=host=>queueMicrotask(()=>{
    visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=(unified?form.getBoundingClientRect().top:bounds.bottom);
    if(hosted){
     surface.hidden=!visible;
+    if(visible){
+     const middle=top+surface.offsetHeight/2-bounds.top;
+     feed.style.setProperty('--fade-start',middle+'px');
+     feed.style.setProperty('--fade-end',(middle+surface.offsetHeight/2)+'px');
+    }else{
+     feed.style.removeProperty('--fade-start');
+     feed.style.removeProperty('--fade-end');
+    }
     surface.style.clipPath='none';
    }else{
     surface.style.setProperty('--origin',`${left+21}px ${top+25}px`);

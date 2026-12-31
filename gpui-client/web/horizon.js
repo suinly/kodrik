@@ -409,6 +409,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     send.setAttribute('aria-label',send.title)
     arrow.setAttribute('d',run?'M6 6H18V18H6Z':original)
     arrow.style.fill = run?'currentColor':'none'
+    send.style.visibility = !run && !msg.value.trim() && !current.files.length ? 'hidden' : ''
     send.disabled = msg.disabled || (run?stopping.has(run.run_id):!msg.value.trim() && !current.files.length)
   }
   const layout = fit
@@ -711,12 +712,25 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     quote.append(preview,cancel)
   }
   const clock=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'})
+  let wheelLockedUntil=0
   function enableReply(node,event){
-    let start
+    const direction=event.kind==='user'?-1:1
+    const threshold=44
+    let start, distance=0, timer
+    function drag(px){
+      if(px<=4){
+        node.classList.remove('dragging')
+        node.style.removeProperty('translate')
+        return
+      }
+      node.classList.add('dragging')
+      node.style.translate=`${direction*Math.min(48,px)}px 0`
+    }
     function reset(){
       start=null
-      node.style.removeProperty('translate')
-      node.classList.remove('dragging')
+      distance=0
+      clearTimeout(timer)
+      drag(0)
     }
     node.tabIndex=0
     node.setAttribute('aria-keyshortcuts','Enter')
@@ -726,6 +740,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     node.onpointerdown=ev=>{
       if(!ev.isPrimary || ev.button!==0 || ev.target.closest('button,a,pre,input,table'))return
+      reset()
       start=ev
       if(ev.pointerType==='mouse')ev.preventDefault()
       if(node.hasPointerCapture(ev.pointerId)===false && ev.isTrusted)node.setPointerCapture(ev.pointerId)
@@ -734,17 +749,35 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(start?.pointerId!==ev.pointerId)return
       const dx=ev.clientX-start.clientX,dy=Math.abs(ev.clientY-start.clientY)
       if(dy>12 && dy>Math.abs(dx))return reset()
-      if(Math.abs(dx)>4 && !matchMedia('(prefers-reduced-motion: reduce)').matches){
-        node.classList.add('dragging')
-        node.style.translate=`${Math.max(-48,Math.min(48,dx*.7))}px 0`
+      drag(direction*dx)
+    }
+    node.onwheel=ev=>{
+      if(start || ev.ctrlKey || ev.shiftKey || ev.deltaMode!==0 || ev.target.closest('pre,table,input') || Math.abs(ev.deltaX)<=2*Math.abs(ev.deltaY))return
+      const now=performance.now()
+      // Ignore momentum from the same swipe, even over another bubble.
+      if(now<wheelLockedUntil){
+        wheelLockedUntil=now+180
+        ev.preventDefault()
+        return
+      }
+      const step=-direction*ev.deltaX
+      if(step<=0 && !distance)return
+      ev.preventDefault()
+      distance=Math.max(0,distance+step)
+      drag(distance)
+      clearTimeout(timer)
+      timer=setTimeout(reset,150)
+      if(distance>=threshold){
+        wheelLockedUntil=now+180
+        setReply(event)
       }
     }
-    node.onpointercancel=node.onlostpointercapture=reset
+    node.onpointercancel=node.onlostpointercapture=ev=>{if(start?.pointerId===ev.pointerId)reset()}
     node.onpointerup=ev=>{
       if(start?.pointerId!==ev.pointerId)return
       const dx=ev.clientX-start.clientX,dy=Math.abs(ev.clientY-start.clientY)
       reset()
-      if(Math.abs(dx)>=44 && Math.abs(dx)>2*dy)setReply(event)
+      if(direction*dx>=threshold && Math.abs(dx)>2*dy)setReply(event)
     }
   }
   function row(e) {
@@ -770,6 +803,12 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     const copied = e.source==='telegram'
     if(copied) node.title = 'Из Telegram'
+    if(e.reply){
+      const quote=element('div')
+      quote.className='history-quote'
+      quote.append(element('strong',e.reply.kind==='user'?'Вы':'Кодрик'),element('span',e.reply.body))
+      node.prepend(quote)
+    }
     enableReply(node,e)
     if(actions.childElementCount)node.append(actions)
     if(Number.isFinite(e.created_at)){

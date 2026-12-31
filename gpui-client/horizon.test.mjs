@@ -420,7 +420,7 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
       await bubble.dispatchEvent(type,{pointerType:'touch',pointerId:7,clientX,clientY,isPrimary:true})
   }
   await swipe(x+width/2,15,0)
-  await swipe(x+width/2,-15,0)
+  await swipe(x+width/2,-75,0)
   await swipe(x+4,65,90)
   assert.equal(await page.locator("form").getByText(/Только в веб-чате, не в Telegram/).count(),0)
   await swipe(x+width/2,60,0)

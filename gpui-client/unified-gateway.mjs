@@ -48,7 +48,10 @@ try {
   await page.goto(url)
   await page.getByText('Включить Горизонт').click()
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
+  await msg.fill('   ')
+  assert.ok(await page.locator('#send').isHidden(),'hide empty send')
   await msg.fill(text)
+  assert.ok(await page.locator('#send').isVisible())
   let start,connected
   page.on('request',req=>{
     if(req.url().endsWith('/horizon/messages')) start=Date.now()
@@ -69,7 +72,14 @@ try {
     }
     requestAnimationFrame(measure)
     window.sawThought=false
-    new MutationObserver(()=>{window.sawThought ||= document.querySelector('article .assistant:has(.thought i)')}).observe(document.body,{attributes:true,childList:true,subtree:true})
+    new MutationObserver(()=>{
+      if(window.sawThought)return
+      const node=document.querySelector('article .assistant:has(.thought i)')
+      if(!node)return
+      window.sawThought=node
+      const bubble=node.getBoundingClientRect(), dot=node.querySelector('.thought i:nth-child(2)').getBoundingClientRect()
+      window.centered=Math.abs(dot.left+dot.width/2-bubble.left-bubble.width/2)<1 && Math.abs(dot.top+dot.height/2-bubble.top-bubble.height/2)<4
+    }).observe(document.body,{attributes:true,childList:true,subtree:true})
   })
   await msg.press('Enter')
   const response=await ack; assert.ok(response.ok(),String(response.status()))
@@ -92,6 +102,7 @@ try {
     console.log(`First SSE request: ${connected} ms, visible text: ${visible} ms`)
     assert.ok(connected<1000 && visible<1800,'Do not wait for the 2500 ms feed timer')
     assert.ok(await partial.evaluate(el=>el===window.sawThought && !el.querySelector('.thought')),'same bubble from dots to text')
+    assert.ok(await page.evaluate(()=>window.centered),'center thinking dots')
     assert.ok(!await feed.evaluate(el=>el.classList.contains('pending')))
     assert.notEqual(await partial.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)')
     await checkAvatar()
@@ -118,6 +129,19 @@ try {
   }),'assistant needs a right gutter')
   if(hosted) await checkAvatar()
   if(hosted){
+    const main=page.locator('main')
+    await main.evaluate(el=>{
+      el.querySelector('article').style.paddingTop='100vh'
+      el.scrollTop=el.scrollHeight-el.clientHeight-85
+    })
+    await page.waitForFunction(()=>{
+      const main=document.querySelector('main'), avatar=document.querySelector('form>canvas').getBoundingClientRect()
+      const mid=avatar.top+avatar.height/2-main.getBoundingClientRect().top
+      const style=getComputedStyle(main)
+      return main.scrollTop>0 && Math.abs(parseFloat(style.getPropertyValue('--fade-start'))-mid)<1 && Math.abs(parseFloat(style.getPropertyValue('--fade-end'))-mid-25)<1
+    })
+    if(process.env.SWIPE_CAPTURE)await page.screenshot({path:'target/fade.png'})
+    await main.evaluate(el=>{el.querySelector('article').style.paddingTop='';el.scrollTop=el.scrollHeight})
     assert.ok(await msg.evaluate(input=>parseFloat(getComputedStyle(input).fontSize)>=16),'avoid iOS focus zoom')
     if(process.argv.includes('--webkit')){
       const scales=await msg.evaluate(input=>{
@@ -169,7 +193,7 @@ try {
     return {color:css.backgroundColor,left:parseFloat(css.borderBottomLeftRadius),right:parseFloat(css.borderBottomRightRadius)}
   }))
   assert.notEqual(mine.color,theirs.color)
-  assert.ok(mine.right===mine.left && theirs.left<theirs.right,'Only the speaker has a tail')
+  assert.ok(mine.right===mine.left && theirs.left===theirs.right,'Round all bubble corners')
   for(const row of await feed.locator('[role="group"]').all()) {
     assert.ok(await row.evaluate(el=>{
       const time=el.querySelector('time')
@@ -181,25 +205,68 @@ try {
   if(hosted){
     const touch=process.argv.includes('--webkit')?null:await page.context().newCDPSession(page)
     if(touch)await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
-    for(const [selector,dx,expected] of [['.assistant',-68,'Synthetic local response'],['.me',68,text]]){
+    for(const [selector,dx,expected] of [['.assistant',68,'Synthetic local response'],['.me',-68,text]]){
       const box=await feed.locator(selector).boundingBox()
       const x=box.x+box.width/2,y=box.y+18
+      const icon=()=>feed.locator(selector).evaluate(node=>{
+        const style=getComputedStyle(node,'::after')
+        return style.opacity==='1' && style.content!=='none' && (node.matches('.me')?parseFloat(style.left)>node.offsetWidth:parseFloat(style.left)<0)
+      })
       if(touch){
         const send=(type,x)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]})
         await send('touchStart',x)
         for(let i=1;i<=5;i++)await send('touchMove',x+dx*i/5)
+        assert.ok(await icon(),`reply icon beside ${selector}`)
+        assert.equal(await page.locator('form .quote').innerText(),'','touch waits for release')
         await send('touchEnd')
       }else{
         await page.mouse.move(x,y)
         await page.mouse.down()
         await page.mouse.move(x+dx,y,{steps:5})
+        assert.ok(await icon(),`reply icon beside ${selector}`)
+        if(process.env.SWIPE_CAPTURE)await page.screenshot({path:`target/hold${selector}.png`})
         await page.mouse.up()
       }
       assert.ok((await page.locator('form').innerText()).includes(expected),`reply from center of ${selector}`)
+      if(selector==='.me'){
+        await msg.fill('draft')
+        await page.waitForFunction(()=>getComputedStyle(document.querySelector('article .me')).translate==='none')
+        for(const width of [375,700,780,781,960,375]){
+          await page.setViewportSize({width,height:760})
+          const gaps=await page.evaluate(()=>{
+            const rect=sel=>document.querySelector(sel).getBoundingClientRect()
+            const form=rect('form')
+            return [rect('article .assistant').left-form.left,form.right-rect('article .me').right,
+              rect('[aria-label="Прикрепить файлы"]').left-form.left,form.right-rect('#send').right]
+          })
+          assert.deepEqual(gaps,[0,0,6,6],`side gaps at ${width}: ${gaps}`)
+          const offset=await page.locator('form').evaluate(form=>{
+            const center=sel=>{const r=form.querySelector(sel).getBoundingClientRect();return r.left+r.width/2}
+            return center('.quote button')-center('#send')
+          })
+          assert.ok(Math.abs(offset)<0.6,`cancel alignment at ${width}: ${offset}`)
+          if(process.env.SWIPE_CAPTURE)await page.screenshot({path:`target/quote-${width}.png`})
+        }
+        await msg.fill('')
+      }
       await checkAvatar()
       await page.getByRole('button',{name:'Убрать цитату'}).click()
     }
     if(touch)await touch.detach()
+    for(const [selector,delta,expected] of [['.assistant',-30,'Synthetic local response'],['.me',30,text]]){
+      const row=feed.locator(selector)
+      await row.hover()
+      // Separate gestures beyond the 180ms momentum guard.
+      if(selector===".me")await page.waitForTimeout(220)
+      await page.mouse.wheel(-delta*2,0)
+      for(let n=0;n<5;n++){
+        await page.mouse.wheel(delta,0)
+        await page.waitForTimeout(65)
+      }
+      assert.ok((await page.locator('form .quote').innerText()).includes(expected),'trackpad replies before scrolling ends')
+      assert.ok(await row.evaluate(node=>!node.classList.contains('dragging')),'trackpad bubble returns during momentum')
+      await page.getByRole('button',{name:'Убрать цитату'}).click()
+    }
   }
   const messages=await feed.locator(':scope > [role="group"]').evaluateAll(rows=>
     rows.map(row=>row.firstChild.textContent.trim()))
@@ -217,11 +284,12 @@ try {
   if(hosted){
     const stop=page.getByRole('button',{name:'Остановить ответ',exact:true})
     const send=page.locator('#send')
+    await feed.locator('.assistant').first().press('Enter')
     await msg.fill('Stop this synthetic response')
     await checkAvatar()
     await page.evaluate(()=>{
       const canvas=document.querySelector('form>canvas')
-      const center=()=>{const r=canvas.getBoundingClientRect();return r.top+r.height/2}
+      const center=()=>{const r=canvas.getBoundingClientRect();return r.top+r.height/2-canvas.closest('form').getBoundingClientRect().top}
       const origin=center()
       window.avatarMoved=false
       function sample(){
@@ -255,6 +323,15 @@ try {
     await partial.waitFor({state:'detached'})
     assert.ok(await send.isDisabled())
     assert.equal(posts,2)
+    const quote=feed.locator('.me .history-quote')
+    for(const reload of [false,true]){
+      if(reload)await page.reload()
+      await quote.waitFor({timeout:3000})
+      assert.equal(await quote.locator('strong').innerText(),'Кодрик')
+      assert.match(await quote.locator('span').innerText(),/Synthetic local response/)
+      assert.equal(await quote.count(),1)
+    }
+    if(process.env.SWIPE_CAPTURE)await feed.locator('.me').last().screenshot({path:'target/history-quote.png'})
   }
   assert.deepEqual(errors,[])
   console.log('Unified Gateway: enrollment, reload, single send, single answer, isolated history, disable and re-enable OK')

@@ -39,8 +39,9 @@ main:focus-visible{outline-offset:-3px}
 #activity,.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(pointer:coarse){button{min-height:44px;min-width:44px}}
 @media(forced-colors:active){form:focus-within{outline:2px solid Highlight}}
+.unified :is(article,form){width:min(670px,100% - 24px)}
 .unified article{gap:9px;padding-bottom:18px}
-.unified article:has(.speaker){padding-bottom:54px}.unified form{margin-top:8px}
+.unified article:has(.speaker){padding-bottom:54px}.unified form{margin-top:8px;padding-inline:5px}
 .unified:has(article .speaker) .hint:not(:empty):not(.hint .hint){padding-inline-start:52px}
 .unified .actions button{color:var(--soft);font-size:13px;min-height:30px}
 
@@ -66,8 +67,7 @@ main:focus-visible{outline-offset:-3px}
 .markdown table{border-collapse:collapse}.markdown :is(th,td){border:1px solid var(--edge);padding:5px 10px;text-align:left}.markdown a{color:var(--link);text-decoration:underline}
 .markdown > :first-child{margin-top:0}.markdown > :last-child{margin-bottom:0}
 .unified .assistant{align-self:flex-start;max-width:86%;min-width:0;background:var(--bar);border-radius:23px;padding:11px 16px}
-.unified .assistant.speaker:last-child{border-bottom-left-radius:6px}
-@media(prefers-reduced-motion:no-preference){.unified .assistant{transition:border-bottom-left-radius .28s ease}}
+[data-horizon] main{mask-image:linear-gradient(transparent,var(--text) 16px,var(--text) var(--fade-start,calc(100% - 16px)),transparent var(--fade-end,100%))}
 .unified .assistant[data-thinking]{min-width:min(90px,100%)}
 .unified article .actions{justify-content:flex-start;margin-inline:-6px}
 .unified article .actions button{padding-inline:6px}
@@ -77,14 +77,20 @@ main:focus-visible{outline-offset:-3px}
 .unified article .markdown+time{margin-top:0}
 .unified form:has(.quote:not(:empty)){flex-wrap:wrap;border-radius:24px}
 .quote:empty{display:none}
-.quote{display:flex;align-items:center;flex:0 0 calc(100% - 18px);margin:4px 0 2px 12px;padding-left:10px;border-left:3px solid #399cff;font-size:14px;line-height:1.45;min-width:0}
+.history-quote{margin:0 0 6px;padding:3px 9px;border-left:3px solid #399cff;background:#399cff18;border-radius:4px 9px 9px 4px;font-size:14px;line-height:1.45}
+.history-quote strong{display:block;color:#86c5ff}
+.history-quote span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(prefers-color-scheme:light){.history-quote strong{color:#1454b5}}
+.quote{display:flex;align-items:center;flex:0 0 calc(100% - 12px);margin:4px 0 2px 12px;padding-left:10px;border-left:3px solid #399cff;font-size:14px;line-height:1.45;min-width:0}
 .quote div{min-width:0;flex:1}.quote :is(span,strong){display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.quote strong{color:#61b1ff;font-weight:500}.quote button{font-size:22px;color:var(--soft)}
+.quote strong{color:#61b1ff;font-weight:500}.unified #send,.quote button{width:43px;justify-content:center;padding:0}
+.quote button{font-size:22px;line-height:1;color:var(--soft)}
 @media(prefers-color-scheme:light){.quote strong{color:#1454b5}}
-@media(prefers-reduced-motion:no-preference){.unified article [role=group]:not(.dragging){transition:translate .24s ease-out,border-bottom-left-radius .28s ease}}
+@media(prefers-reduced-motion:no-preference){.unified article [role=group]:not(.dragging){transition:translate .24s ease-out}}
 .unified article [role=group]{touch-action:pan-y pinch-zoom}
-.unified article [role=group]:has(pre){touch-action:auto}
-.thought{display:flex;align-items:center;gap:5px;height:1.55em}
+.unified article .dragging::after{content:'↩︎';position:absolute;top:50%;left:-40px;width:32px;height:32px;transform:translateY(-50%);pointer-events:none;background:var(--box);border-radius:50%;color:var(--text);font:600 21px/32px var(--font);text-align:center}
+.unified article .me.dragging::after{left:calc(100% + 8px)}
+.thought{display:flex;justify-content:center;align-items:center;gap:5px;height:1.55em}
 .thought i{width:5px;height:5px;border-radius:50%;background:var(--soft)}
 @media(prefers-reduced-motion:no-preference){
 .thought i{animation:ponder 1.35s ease-in-out infinite}.thought i:nth-child(2){animation-delay:-1.19s}.thought i:last-child{animation-delay:-1.03s}

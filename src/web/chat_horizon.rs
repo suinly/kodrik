@@ -176,8 +176,12 @@ fn page(
     } else {
         0
     };
-    let sql = format!("SELECT e.id,e.seq,e.thread_id,t.title,e.kind,e.body,e.created_at,({IMPORTED})
+    let sql = format!("SELECT e.id,e.seq,e.thread_id,t.title,e.kind,e.body,e.created_at,({IMPORTED}),
+        parent.id,parent.kind,substr(parent.body,1,180)
         FROM horizon_events e LEFT JOIN horizon_threads t ON t.timeline_id=e.timeline_id AND t.id=e.thread_id
+        LEFT JOIN horizon_requests req ON e.kind='user' AND req.message_id=e.id
+        LEFT JOIN horizon_events parent ON parent.id=CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.reply_to') END
+            AND parent.timeline_id=e.timeline_id AND parent.thread_id IS e.thread_id AND parent.seq<e.seq
         WHERE e.timeline_id=?1 AND {scope} AND e.seq>?3 ORDER BY e.seq LIMIT ?4");
     let count = i64::try_from(limit + 1)?;
     let mut events = db.prepare(&sql)?.query_map(rusqlite::params![space, thread, start, count], |row| {
@@ -187,6 +191,9 @@ fn page(
         "body":row.get::<_,String>(5)?,"created_at":row.get::<_,i64>(6)?
         });
         if row.get::<_,bool>(7)? {event["source"]=json!("telegram");}
+        if let Some(id) = row.get::<_,Option<String>>(8)? {
+            event["reply"] = json!({"id":id,"kind":row.get::<_,String>(9)?,"body":row.get::<_,String>(10)?});
+        }
         Ok(event)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let more = events.len() > limit;
