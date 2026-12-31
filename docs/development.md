@@ -183,7 +183,7 @@ not a passing test and must be rerun with appropriate execution permissions.
 
 ## Horizon browser experiment (stage 0, hybrid)
 
-The standalone `gpui-client` uses synthetic messages only. Rust stores the feeds.
+The standalone `gpui-client` defaults to synthetic messages. Rust stores the feeds.
 GPUI draws Blob; the Ink-only browser host owns the bottom-aligned feed, scroll,
 selection and controls. DOM coordinates anchor Blob below the last reply.
 It does not replace Web Chat. Reload to restart the simulated ESP32 task.
@@ -220,6 +220,15 @@ that server for a Chrome test with intercepted API calls, and `node --test
 transport.test.mjs` for snapshot, reconnect and acknowledgement handling.
 Reconnecting restores observation, not paused work. Session-wide stop is not
 used because it could cancel a successor run.
+
+For a live preview, after building the site, run `node preview.mjs https://your-gateway.example`
+from `gpui-client` with Chrome and the web project's Playwright installed.
+Use only a trusted build and gateway: local assets run with the authenticated
+site's permissions in an isolated Chrome window. Sign in normally there.
+Only this window serves `/__horizon/` locally. The temporary picker filters
+up to 100 sessions to personal web conversations. Sends and stops are real.
+Close the window to discard the browser context. No gateway deployment is needed.
+Run `node --test *.test.mjs` for transport and loopback login/reload tests.
 
 On macOS, build the debug gateway (`cargo build --locked` at the repo root)
 and preview, then run `python3 -I test-gateway.py` from `gpui-client`. Open

@@ -332,4 +332,11 @@ window.ready=host=>queueMicrotask(()=>{
   }
  };
 });
-try{await init();start()}catch(error){clearTimeout(timeout);fail();console.error(error)}
+try{
+ const wasm=await fetch(new URL('./app_bg.wasm',import.meta.url));
+ if(!wasm.ok)throw Error('WASM load failed');
+ const module_or_path=wasm.headers.get('X-Horizon-Gzip')==='1'
+  ? new Response(wasm.body.pipeThrough(new DecompressionStream('gzip')),{headers:{'Content-Type':'application/wasm'}})
+  : wasm;
+ await init({module_or_path});start();
+}catch(error){clearTimeout(timeout);fail();console.error(error)}

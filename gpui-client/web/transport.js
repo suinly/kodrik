@@ -17,6 +17,13 @@ async function json(path, signal) {
   return response.json()
 }
 
+export async function listPreviewSessions() {
+  const profile = await json('/api/profile')
+  if (profile.owner !== true) throw Object.assign(new Error('Owner required'), {status:403})
+  const sessions = await json('/api/chat/sessions?limit=100')
+  return sessions.filter(row => typeof row.id === 'string' && uuid.test(row.id) && row.subagent === false && row.webhook == null)
+}
+
 function project(view) {
   const rows = []
   function add(user, text) {

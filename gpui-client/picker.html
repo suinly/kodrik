@@ -1,0 +1,23 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Горизонт · Предпросмотр</title>
+<style>
+body{background:#161616;color:white;font:17px system-ui;max-width:640px;margin:10vh auto;padding:20px}
+a{display:block;color:#89b4fa;padding:12px 0;overflow-wrap:anywhere}
+</style>
+<h2>Горизонт</h2><p role="status">Подключение…</p>
+<script type="module">
+import {listPreviewSessions} from './transport.js'
+const status = document.querySelector('p')
+try {
+  const sessions = await listPreviewSessions()
+  status.textContent = sessions.length ? `Выбери диалог на ${location.host}` : 'Нет доступных личных веб-диалогов'
+  for (const {id,title} of sessions) {
+    const link = document.createElement('a')
+    link.textContent = title || id
+    link.href = '?horizon=1&id='+id
+    document.body.append(link)
+  }
+} catch (error) {
+  if (error.status === 401) location.replace('/auth/login?return_to=/app/chat%3Fhorizon_login%3D1')
+  else status.textContent = error.status === 403 ? 'Требуется вход владельца' : 'Не удалось загрузить диалоги. Обнови страницу.'
+}
+</script></html>
