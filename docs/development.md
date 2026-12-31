@@ -212,3 +212,11 @@ accessible control names, reduced motion, simulated keyboard resizing and an
 isolated WebGL2 gradient. Chrome 159 passed these checks; screenshots are in
 `target/compat/`. Physical mobile keyboards, native IMEs, Safari/iOS, Firefox
 and screen reader navigation remain unverified. Debug WASM is about 79 MiB.
+
+The preview defaults to synthetic messages. `?horizon=1&id=<web-session-uuid>`
+selects a single owner session and requires an authenticated same-origin gateway.
+The static server alone does not provide API routes. Run `node live.mjs` against
+that server for a Chrome test with intercepted API calls, and `node --test
+transport.test.mjs` for snapshot, reconnect and acknowledgement handling.
+Reconnecting restores observation, not paused work. Session-wide stop is not
+used because it could cancel a successor run.

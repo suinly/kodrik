@@ -8,7 +8,14 @@ const fail=()=>status.textContent='Не удалось запустить GPUI. 
 const timeout=setTimeout(fail,20000);
 window.ready=host=>queueMicrotask(()=>{
  clearTimeout(timeout);status.hidden=true;
- msg.disabled=false;
+ const params=new URLSearchParams(location.search);
+ const live=params.has('horizon');
+ let history=[],sending=false,client;
+ msg.disabled=live;
+ if(live){
+  $('#add').remove();
+  status.hidden=false;status.textContent='Подключение…';
+ }
  const offsets=[null,null];
  const surface=$('body>canvas');
  surface.setAttribute('aria-hidden','true');
@@ -90,6 +97,9 @@ window.ready=host=>queueMicrotask(()=>{
   cancelAnimationFrame(frame);
   frame=requestAnimationFrame(()=>{
    const last=rows.lastElementChild;
+   if(!last || last.classList.contains('me')){
+    visible=false;surface.style.clipPath='circle(0)';motion();return;
+   }
    const rect=last.getBoundingClientRect();
    left=rect.left;top=rect.bottom+11; // 16px gap minus the 5px canvas inset
    const bounds=feed.getBoundingClientRect();
@@ -188,8 +198,7 @@ window.ready=host=>queueMicrotask(()=>{
  feed.onscroll=position;
  new ResizeObserver(position).observe(rows);
  new ResizeObserver(position).observe(feed);
- show();
- setTimeout(()=>taskEvent('backup'),5500);
+ if(!live){show();setTimeout(()=>taskEvent('backup'),5500)}
  function atBottom(){return feed.scrollHeight-feed.clientHeight-feed.scrollTop<30}
  function fit(){
   const follow=atBottom();
@@ -197,7 +206,7 @@ window.ready=host=>queueMicrotask(()=>{
   app.style.setProperty('--keyboard',`${vv?Math.max(0,innerHeight-vv.height-vv.offsetTop):0}px`);
   msg.style.height='auto';msg.style.height=`${msg.scrollHeight}px`;
   if(follow)feed.scrollTop=feed.scrollHeight;
-  $('#send').disabled=!msg.value.trim();
+  $('#send').disabled=msg.disabled||sending||!msg.value.trim();
   position();
  }
  msg.oninput=fit;window.addEventListener('resize',fit);window.visualViewport?.addEventListener('resize',fit);fit();
@@ -209,16 +218,17 @@ window.ready=host=>queueMicrotask(()=>{
   if(e.key==='Escape' && thread && !menu.matches(':popover-open') && !e.isComposing)go();
  };
  let noticeTimer;
+ function lastReply(){return live?history.findLast(m=>!m.user)?.text:host.text(thread,host.count(thread)-1)}
  menu.onbeforetoggle=e=>{
   if(e.newState!=='open')return;
   notice.textContent='';
-  $('#copy').disabled=!host.text(thread,host.count(thread)-1);
+  $('#copy').disabled=!lastReply();
   $('#save span').textContent=thread?'Сохранить ветку':'Сохранить диалог';
  };
  $('#copy').onclick=async()=>{
   menu.hidePopover();
   try{
-   await navigator.clipboard.writeText(host.text(thread,host.count(thread)-1));
+   await navigator.clipboard.writeText(lastReply());
    notice.textContent='Ответ скопирован';
   }catch{notice.textContent='Не удалось скопировать ответ'}
   clearTimeout(noticeTimer);
@@ -226,7 +236,7 @@ window.ready=host=>queueMicrotask(()=>{
  };
  $('#save').onclick=()=>{
   menu.hidePopover();
-  const lines=Array.from({length:host.count(thread)},(_,i)=>
+  const lines=live?history.map(m=>`${m.user?'Вы':'Кодрик'}: ${m.text}`):Array.from({length:host.count(thread)},(_,i)=>
    `${host.user(thread,i)?'Вы':'Кодрик'}: ${host.text(thread,i)}`);
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/plain;charset=utf-8'}));
@@ -234,7 +244,7 @@ window.ready=host=>queueMicrotask(()=>{
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
  };
- $('#add').onclick=()=>$('#file').click();
+ if(!live)$('#add').onclick=()=>$('#file').click();
  $('#file').onchange=e=>{if(e.target.files.length){msg.value+=e.target.files[0].name;fit();msg.focus()}};
  function go(){
   offsets[+thread]=atBottom()?null:feed.scrollTop;
@@ -244,6 +254,52 @@ window.ready=host=>queueMicrotask(()=>{
   menu.hidePopover();notice.textContent='';fit();show();
  };
  msg.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!matchMedia('(pointer:coarse)').matches){e.preventDefault();form.requestSubmit()}};
+ if(live){
+  const connection=document.createElement('div');connection.setAttribute('role','status');
+  connection.style.cssText='text-align:center;color:var(--soft);font-size:14px';
+  form.before(connection);
+  function update(state){
+   const follow=atBottom();
+   history=state.messages;
+   rows.setAttribute('aria-busy',String(state.running));
+   history.forEach(({user,text},i)=>{
+    let row=rows.children[i];
+    if(!row||row.classList.contains('me')!==user){
+     const next=document.createElement(user?'div':'p');
+     if(user)next.className='me';
+     if(row)row.replaceWith(next);else rows.append(next);
+     row=next;
+    }
+    if(row.textContent!==text){
+     if(row.firstChild&&text.startsWith(row.textContent))row.firstChild.appendData(text.slice(row.textContent.length));
+     else row.textContent=text;
+    }
+   });
+   while(rows.children.length>history.length)rows.lastChild.remove();
+   readingRow=state.running&&rows.lastChild?.matches('p')?rows.lastChild:null;
+   status.hidden=true;
+   connection.textContent=state.error||(state.running?'Кодрик отвечает…':state.connected?'':'Подключение…');
+   msg.disabled=!state.connected;
+   more.disabled=!history.length;
+   if(follow)feed.scrollTop=feed.scrollHeight;
+   fit();
+  }
+  import('./transport.js').then(({connect})=>{
+   if(params.get('horizon')!=='1')throw new Error();
+   client=connect(params.get('id'),update);
+   window.addEventListener('pagehide',()=>client.close());
+   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+  }).catch(()=>{status.textContent='Не удалось открыть сессию. Проверьте ссылку.'});
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   const text=msg.value;
+   if(!client||msg.disabled||sending||!text.trim())return;
+   sending=true;fit();
+   try{if(await client.send(text)&&msg.value===text)msg.value=''}
+   finally{sending=false;fit()}
+  };
+  return;
+ }
  form.onsubmit=async e=>{
   e.preventDefault();if(!msg.value.trim())return;
   const source=thread,id=host.send(source,msg.value);add(id-1);add(id);feed.scrollTop=feed.scrollHeight;msg.value='';fit();msg.focus();
