@@ -23,6 +23,17 @@ window.ready=host=>queueMicrotask(()=>{
  // The GPUI canvas is decorative; only the browser composer accepts text.
  for(const mirror of document.querySelectorAll('body > textarea'))mirror.inert=true;
  surface.inert=true;
+ if(hosted)form.append(surface);
+ // Avoid Safari's focus zoom without resetting a manually enlarged page.
+ if(hosted && /iPhone/.test(navigator.userAgent)){
+  const viewport=$('meta[name=viewport]');
+  msg.addEventListener('focus',()=>{
+   if(window.visualViewport?.scale!==1)return;
+   const original=viewport.content;
+   viewport.content=original+',maximum-scale=1';
+   msg.addEventListener('blur',()=>{viewport.content=original},{once:true});
+  });
+ }
  // Some IMEs commit before the final Enter keydown (WebKit keyCode 229).
  let composing=false;
  document.addEventListener('compositionstart',()=>composing=true,true);
@@ -183,8 +194,13 @@ window.ready=host=>queueMicrotask(()=>{
     top=unified?form.getBoundingClientRect().top-75:pending?rect.bottom-69:rect.bottom+11;
    }
    visible=!!rect && !document.hidden && !anchor.matches('.me') && top>=bounds.top && top+48<=(unified?form.getBoundingClientRect().top:bounds.bottom);
-   surface.style.setProperty('--origin',`${left+21}px ${top+25}px`);
-   surface.style.clipPath=visible?`inset(${top+5}px ${innerWidth-left-43}px ${innerHeight-top-46}px ${left}px round 23px 20px 18px 19px / 25px 23px 17px 16px)`:'circle(0)';
+   if(hosted){
+    surface.hidden=!visible;
+    surface.style.clipPath='none';
+   }else{
+    surface.style.setProperty('--origin',`${left+21}px ${top+25}px`);
+    surface.style.clipPath=visible?`inset(${top+5}px ${innerWidth-left-43}px ${innerHeight-top-46}px ${left}px round 23px 20px 18px 19px / 25px 23px 17px 16px)`:'circle(0)';
+   }
    if(unified){
     const thinking=pending && visible;
     surface.classList.toggle('thinking',thinking);
@@ -277,6 +293,7 @@ window.ready=host=>queueMicrotask(()=>{
   const follow=atBottom();
   const vv=window.visualViewport;
   document.documentElement.style.setProperty('--usable',`${vv?.height??innerHeight}px`);
+  if(hosted)form.classList.toggle('keyboard-open',!!vv && vv.scale===1 && innerHeight-vv.height>100);
   app.style.setProperty('--pan',`${vv?.offsetTop??0}px`);
   msg.style.height='auto';msg.style.height=`${msg.scrollHeight}px`;
   if(follow)feed.scrollTop=feed.scrollHeight;

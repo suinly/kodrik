@@ -12,8 +12,8 @@ main{flex:1;overflow:auto;scrollbar-width:none;mask-image:linear-gradient(var(--
 @media(prefers-reduced-motion:no-preference){.branch{transition:color 160ms ease}}form{background:var(--bar);border:1px solid var(--edge);margin:16px auto 32px;padding:8px;border-radius:36px;backdrop-filter:blur(16px)}textarea{flex:1;padding:8px}textarea::placeholder{color:var(--soft)}#send{background:var(--text);color:var(--bg);padding:0 11px}#send:hover{background:var(--link)}#options{margin:0;inset:auto;color:inherit;box-shadow:0 12px 36px #0005;right:18px;top:66px;background:var(--bar);border:1px solid var(--edge);padding:10px;border-radius:22px;backdrop-filter:blur(24px)}#options button{width:100%;border-radius:13px;gap:12px}#options svg{width:18px;color:var(--soft)}
 @container(max-width:780px){header{padding:9px}nav{gap:0}#home{font-size:16px}article{font-size:16px;gap:22px}p{max-width:100%}form{width:calc(100% - 24px);margin:8px auto 16px;padding:5px;gap:0}}
 
-body{overflow:hidden}header,form{flex-shrink:0}body>canvas{position:fixed;inset:0;pointer-events:none;clip-path:circle(0);transform-origin:var(--origin);animation:breathe 3s ease-in-out infinite alternate;animation-play-state:paused}
-body>canvas.awake{animation-play-state:running}
+body{overflow:hidden}header,form{flex-shrink:0}:is(body,form)>canvas{position:fixed;inset:0;pointer-events:none;clip-path:circle(0);transform-origin:var(--origin);animation:breathe 3s ease-in-out infinite alternate;animation-play-state:paused}
+:is(body,form)>canvas.awake{animation-play-state:running}
 @keyframes breathe{from{transform:scale(.98,1.04) rotate(-3deg)}to{transform:scale(1.04,.96) rotate(3deg)}}
 
 #status{position:absolute;top:40%;width:100%;text-align:center}
@@ -32,6 +32,9 @@ article{padding-bottom:80px}p,.me{white-space:pre-wrap;overflow-wrap:anywhere}p{
 .unified [hidden]{display:none}.unified .hint{max-height:calc(var(--usable,100dvh) * .18);overflow:auto}.unified #status button{margin:auto;color:var(--link)}
 .unified #home{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 form{margin-bottom:max(16px,env(safe-area-inset-bottom))}
+[data-horizon] form{position:relative}
+[data-horizon] form>canvas{position:absolute;inset:-76px auto auto 7px;width:43px;height:50px}
+[data-horizon] form.keyboard-open{margin-bottom:6px}
 main:focus-visible{outline-offset:-3px}
 #activity,.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(pointer:coarse){button{min-height:44px;min-width:44px}}
@@ -86,7 +89,7 @@ main:focus-visible{outline-offset:-3px}
 @media(prefers-reduced-motion:no-preference){
 .thought i{animation:ponder 1.35s ease-in-out infinite}.thought i:nth-child(2){animation-delay:-1.19s}.thought i:last-child{animation-delay:-1.03s}
 @keyframes ponder{0%,100%{opacity:.42;transform:translateY(1px)}50%{opacity:1;transform:translateY(-3px)}}
-body>canvas.thinking{animation-name:breathe,sway;animation-duration:3s,1.9s}
+:is(body,form)>canvas.thinking{animation-name:breathe,sway;animation-duration:3s,1.9s}
 @keyframes sway{from{rotate:0deg}to{rotate:-5deg}}
 .unified [data-thinking],.unified [data-streaming]>.markdown{animation:appear .24s ease-out}
 @keyframes appear{from{opacity:0;translate:0 3px}to{opacity:1;translate:0 0}}

@@ -711,8 +711,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     quote.append(preview,cancel)
   }
   const clock=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'})
-  function enableReply(node,event,user){
-    const direction=user?-1:1
+  function enableReply(node,event){
     let start
     function reset(){
       start=null
@@ -727,28 +726,25 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     node.onpointerdown=ev=>{
       if(!ev.isPrimary || ev.button!==0 || ev.target.closest('button,a,pre,input,table'))return
-      const box=node.getBoundingClientRect()
-      const edge=user?box.right-ev.clientX:ev.clientX-box.left
-      if(edge>Math.min(32,box.width*.45))return
       start=ev
       if(ev.pointerType==='mouse')ev.preventDefault()
       if(node.hasPointerCapture(ev.pointerId)===false && ev.isTrusted)node.setPointerCapture(ev.pointerId)
     }
     node.onpointermove=ev=>{
       if(start?.pointerId!==ev.pointerId)return
-      const dx=direction*(ev.clientX-start.clientX),dy=Math.abs(ev.clientY-start.clientY)
-      if(dy>12 && dy>dx || dx< -8)return reset()
-      if(dx>4 && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+      const dx=ev.clientX-start.clientX,dy=Math.abs(ev.clientY-start.clientY)
+      if(dy>12 && dy>Math.abs(dx))return reset()
+      if(Math.abs(dx)>4 && !matchMedia('(prefers-reduced-motion: reduce)').matches){
         node.classList.add('dragging')
-        node.style.translate=`${direction*Math.min(48,dx*.7)}px 0`
+        node.style.translate=`${Math.max(-48,Math.min(48,dx*.7))}px 0`
       }
     }
     node.onpointercancel=node.onlostpointercapture=reset
     node.onpointerup=ev=>{
       if(start?.pointerId!==ev.pointerId)return
-      const dx=direction*(ev.clientX-start.clientX),dy=Math.abs(ev.clientY-start.clientY)
+      const dx=ev.clientX-start.clientX,dy=Math.abs(ev.clientY-start.clientY)
       reset()
-      if(dx>=56 && dx>2*dy)setReply(event)
+      if(Math.abs(dx)>=44 && Math.abs(dx)>2*dy)setReply(event)
     }
   }
   function row(e) {
@@ -774,7 +770,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     const copied = e.source==='telegram'
     if(copied) node.title = 'Из Telegram'
-    enableReply(node,e,user)
+    enableReply(node,e)
     if(actions.childElementCount)node.append(actions)
     if(Number.isFinite(e.created_at)){
       const date=new Date(e.created_at)

@@ -29,11 +29,10 @@ export function start(){
   ;['#cad3f5','#91d7e3','#8aadf4','#7dc4e4'].forEach((color,i)=>gradient.addColorStop(i/3,color))
   window.ready({place(left,top,dx,dy,open,visible,happy){
     const scale=Math.min(devicePixelRatio,2)
-    if(canvas.width!==Math.ceil(innerWidth*scale)||canvas.height!==Math.ceil(innerHeight*scale)){
-      canvas.width=Math.ceil(innerWidth*scale);canvas.height=Math.ceil(innerHeight*scale)
-      canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px'
+    if(canvas.width!==Math.ceil(43*scale)||canvas.height!==Math.ceil(50*scale)){
+      canvas.width=Math.ceil(43*scale);canvas.height=Math.ceil(50*scale)
     }
-    ctx.setTransform(scale,0,0,scale,left*scale,top*scale)
+    ctx.setTransform(scale,0,0,scale,0,0)
     ctx.clearRect(-2,0,48,50)
     ctx.fillStyle=gradient
     ctx.beginPath()

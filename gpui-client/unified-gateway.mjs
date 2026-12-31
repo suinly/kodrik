@@ -17,6 +17,7 @@ try {
   page.on('pageerror',e=>errors.push(e.message))
   let posts=0
   if(hosted){
+    if(process.argv.includes('--webkit'))await page.addInitScript(()=>Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'}))
     // Offline emulation may leave an already-open localhost socket alive.
     await page.addInitScript(()=>{
       const original=window.fetch
@@ -47,27 +48,6 @@ try {
   await page.goto(url)
   await page.getByText('Включить Горизонт').click()
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
-  if(hosted){
-    await msg.focus()
-    // Safari can scroll the document as well as pan the visual viewport on focus.
-    const bounds=await msg.evaluate(async input=>{
-      const vv=visualViewport, root=document.documentElement
-      root.style.minHeight='1200px'
-      Object.defineProperties(vv,{height:{value:410,configurable:true},offsetTop:{value:70,configurable:true}})
-      vv.dispatchEvent(new Event('resize'))
-      window.scrollTo(0,200)
-      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
-      const result=[scrollY,document.querySelector('#app').getBoundingClientRect().top,input.form.getBoundingClientRect().bottom]
-      window.scrollTo(0,0)
-      root.style.minHeight=''
-      delete vv.height; delete vv.offsetTop
-      vv.dispatchEvent(new Event('resize'))
-      return result
-    })
-    assert.equal(bounds[0],200)
-    assert.equal(bounds[1],70,'header stays in the visible viewport')
-    assert.ok(bounds[2]<=480 && bounds[2]>=420,'composer stays above keyboard')
-  }
   await msg.fill(text)
   let start,connected
   page.on('request',req=>{
@@ -96,12 +76,13 @@ try {
   const feed=page.locator('article')
   async function checkAvatar(){
     await page.waitForFunction(()=>{
-      const canvas=document.querySelector('body>canvas')
-      const [x,y]=canvas.style.getPropertyValue('--origin').split(' ').map(parseFloat)
+      const canvas=document.querySelector('form>canvas')
+      const avatar=canvas.getBoundingClientRect()
+      const x=avatar.left+avatar.width/2,y=avatar.top+avatar.height/2
       const box=document.querySelector('.speaker')?.getBoundingClientRect()
       const form=document.querySelector('form').getBoundingClientRect()
       const overlap=box?.bottom-(y-20)
-      return overlap>=6 && overlap<=10 && x>box.left && x<box.right && form.top-y-21>=24 && Math.abs(x-21-form.left-8)<1 && canvas.style.clipPath.startsWith('inset')
+      return overlap>=6 && overlap<=10 && x>box.left && x<box.right && form.top-y-21>=24 && Math.abs(x-21.5-form.left-8)<1 && !canvas.hidden
     },null,{timeout:1200})
   }
   const partial=feed.locator('.assistant[data-streaming]')
@@ -136,6 +117,49 @@ try {
     return feed.right-el.getBoundingClientRect().right>=feed.width*.13
   }),'assistant needs a right gutter')
   if(hosted) await checkAvatar()
+  if(hosted){
+    assert.ok(await msg.evaluate(input=>parseFloat(getComputedStyle(input).fontSize)>=16),'avoid iOS focus zoom')
+    if(process.argv.includes('--webkit')){
+      const scales=await msg.evaluate(input=>{
+        input.blur()
+        const meta=document.querySelector('meta[name=viewport]'), initial=meta.content
+        input.focus()
+        const limited=meta.content.includes('maximum-scale=1')
+        input.blur()
+        const restored=meta.content===initial
+        Object.defineProperty(visualViewport,'scale',{value:2,configurable:true})
+        input.focus()
+        const preserved=meta.content===initial
+        input.blur()
+        delete visualViewport.scale
+        return {limited,restored,preserved}
+      })
+      assert.deepEqual(scales,{limited:true,restored:true,preserved:true})
+    }
+    await msg.focus()
+    // Safari can scroll the document as well as pan the visual viewport on focus.
+    const bounds=await msg.evaluate(async input=>{
+      const vv=visualViewport, root=document.documentElement
+      root.style.minHeight='1200px'
+      Object.defineProperties(vv,{height:{value:410,configurable:true},offsetTop:{value:70,configurable:true}})
+      vv.dispatchEvent(new Event('resize'))
+      const canvas=document.querySelector('canvas')
+      const gap=()=>input.form.getBoundingClientRect().top-(canvas.getBoundingClientRect().top+canvas.getBoundingClientRect().height/2)
+      const first=gap()
+      window.scrollTo(0,200)
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+      const result=[scrollY,document.querySelector('#app').getBoundingClientRect().top,input.form.getBoundingClientRect().bottom,first,gap()]
+      window.scrollTo(0,0)
+      root.style.minHeight=''
+      delete vv.height; delete vv.offsetTop
+      vv.dispatchEvent(new Event('resize'))
+      return result
+    })
+    for(const gap of bounds.slice(3))assert.ok(Math.abs(gap-50)<3,`avatar gap: ${gap}`)
+    assert.equal(bounds[0],200)
+    assert.equal(bounds[1],70,'header stays in the visible viewport')
+    assert.ok(Math.abs(bounds[2]-474)<1,'composer stays above keyboard')
+  }
   if(hosted && !process.argv.includes('--webkit')) {
     const steps=await page.evaluate(()=>window.steps)
     assert.ok(steps.length>2 && steps.every(d=>Math.abs(d)<20),`stream frame shifts: ${steps}`)
@@ -155,14 +179,27 @@ try {
     }),'local message time in lower right')
   }
   if(hosted){
-    const box=await feed.locator('.me').boundingBox()
-    await page.mouse.move(box.x+box.width-6,box.y+14)
-    await page.mouse.down()
-    await page.mouse.move(box.x+box.width-86,box.y+14,{steps:5})
-    await page.mouse.up()
-    assert.ok((await page.locator('form').innerText()).includes(text))
-    await checkAvatar()
-    await page.getByRole('button',{name:'Убрать цитату'}).click()
+    const touch=process.argv.includes('--webkit')?null:await page.context().newCDPSession(page)
+    if(touch)await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
+    for(const [selector,dx,expected] of [['.assistant',-68,'Synthetic local response'],['.me',68,text]]){
+      const box=await feed.locator(selector).boundingBox()
+      const x=box.x+box.width/2,y=box.y+18
+      if(touch){
+        const send=(type,x)=>touch.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]})
+        await send('touchStart',x)
+        for(let i=1;i<=5;i++)await send('touchMove',x+dx*i/5)
+        await send('touchEnd')
+      }else{
+        await page.mouse.move(x,y)
+        await page.mouse.down()
+        await page.mouse.move(x+dx,y,{steps:5})
+        await page.mouse.up()
+      }
+      assert.ok((await page.locator('form').innerText()).includes(expected),`reply from center of ${selector}`)
+      await checkAvatar()
+      await page.getByRole('button',{name:'Убрать цитату'}).click()
+    }
+    if(touch)await touch.detach()
   }
   const messages=await feed.locator(':scope > [role="group"]').evaluateAll(rows=>
     rows.map(row=>row.firstChild.textContent.trim()))
@@ -183,12 +220,12 @@ try {
     await msg.fill('Stop this synthetic response')
     await checkAvatar()
     await page.evaluate(()=>{
-      const canvas=document.querySelector('body>canvas')
-      const origin=canvas.style.getPropertyValue('--origin')
+      const canvas=document.querySelector('form>canvas')
+      const center=()=>{const r=canvas.getBoundingClientRect();return r.top+r.height/2}
+      const origin=center()
       window.avatarMoved=false
       function sample(){
-        const style=getComputedStyle(canvas)
-        if(!style.clipPath.startsWith('inset') || canvas.style.getPropertyValue('--origin')!==origin || !['none','0px'].includes(style.translate))window.avatarMoved=true
+        if(canvas.hidden || Math.abs(center()-origin)>1)window.avatarMoved=true
         if(!document.querySelector('[data-streaming]'))requestAnimationFrame(sample)
       }
       sample()
