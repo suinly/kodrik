@@ -1264,13 +1264,12 @@ async fn dashboard_links_survive_owner_login_redirect() {
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        assert!(
-            response
-                .text()
-                .await
-                .unwrap()
-                .contains("id=\"kodrik-config\"")
-        );
+        let marker = if path == "app/chat" {
+            "data-horizon"
+        } else {
+            r#"id="kodrik-config""#
+        };
+        assert!(response.text().await.unwrap().contains(marker));
     }
 }
 
@@ -5503,7 +5502,7 @@ async fn horizon_reply_to_import() {
 #[tokio::test]
 async fn horizon_browser_login_and_assets() {
     let f = Fixture::new().await;
-    for path in ["horizon", "horizon/", "app/chat/"] {
+    for path in ["horizon", "horizon/"] {
         let response = f
             .client
             .get(format!("{}{path}", f.base))
@@ -5513,6 +5512,18 @@ async fn horizon_browser_login_and_assets() {
         assert_eq!(response.status(), 303);
         assert_eq!(response.headers()["location"], "/kodrik/app/chat");
     }
+    let canonical = f
+        .client
+        .get(format!("{}app/chat/", f.base))
+        .header("Cookie", &f.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(canonical.status(), 303);
+    assert_eq!(
+        canonical.headers()["location"],
+        format!("{}app/chat", f.base)
+    );
     let url = format!("{}app/chat", f.base);
     let login = f.client.get(&url).send().await.unwrap();
     assert_eq!(login.status(), 303);
@@ -5540,7 +5551,12 @@ async fn horizon_browser_login_and_assets() {
     assert!(html.contains("data-horizon"));
     assert!(html.contains("../horizon/start.js"));
     assert!(html.contains("../horizon/MedeoSansVariable.woff2"));
-    for path in ["app/legacy", "app/chat/test-session", "app/profile"] {
+    for path in [
+        "app/legacy",
+        "app/chat?browser_sidebar=1",
+        "app/chat/test-session",
+        "app/profile",
+    ] {
         let legacy = f
             .client
             .get(format!("{}{path}", f.base))

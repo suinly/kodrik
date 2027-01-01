@@ -772,7 +772,7 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
         .route("/app", get(app_redirect))
         .route("/app/", get(app_redirect))
         .route("/app/chat", get(index))
-        .route("/app/chat/", get(app_redirect))
+        .route("/app/chat/", get(index))
         .route("/app/legacy", get(index))
         .route("/app/legacy/", get(index))
         .route("/app/chat/{id}", get(index))
@@ -898,7 +898,19 @@ async fn index(
     headers: HeaderMap,
 ) -> Response {
     match state.authenticated(&headers).await {
+        Ok(true) if uri.path() == format!("{}app/chat/", state.settings.prefix()) => {
+            let mut url = state.settings.base_url.join("app/chat").unwrap();
+            url.set_query(uri.query());
+            Redirect::to(url.as_str()).into_response()
+        }
         Ok(true) if uri.path() == format!("{}app/chat", state.settings.prefix()) => {
+            // The Chrome side panel needs the classic client's iframe integration.
+            if uri
+                .query()
+                .is_some_and(|q| q.split('&').any(|pair| pair == "browser_sidebar=1"))
+            {
+                return super::chat_assets::index(state.settings.prefix());
+            }
             let html = include_str!("../../gpui-client/web/index.html")
                 .replacen("<html ", "<html data-horizon ", 1)
                 .replace("./start.js", "../horizon/start.js")
