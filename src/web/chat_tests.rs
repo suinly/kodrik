@@ -5582,6 +5582,25 @@ async fn horizon_reply_to_import() {
         .await
         .unwrap();
     assert!(view.to_string().contains("telegram note"));
+    // The parent is outside this page. Retrying must not duplicate the reply.
+    let feed: Value = f
+        .request(Method::GET, &format!("horizon/feed?after={event}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let events = feed["events"].as_array().unwrap();
+    assert_eq!(events[0]["id"], ack["message_id"]);
+    assert_eq!(events[0]["body"], "explain");
+    assert_eq!(
+        events[0]["reply"],
+        json!({"id":event,"kind":"assistant","body":"telegram note"})
+    );
+    assert_eq!(events.iter().filter(|e| e["kind"] == "user").count(), 1);
 }
 
 #[tokio::test]
