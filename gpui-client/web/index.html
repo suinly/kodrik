@@ -1,9 +1,42 @@
 <!doctype html><html lang="ru"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Кодрик / Горизонт — прототип</title>
 <style>
-:root{color-scheme:dark;--font:-apple-system,BlinkMacSystemFont,Arial,sans-serif;--bg:#161616;--text:#fafafa;--soft:#bbb;--link:#ccc;--bar:#252525;--box:#303030;--edge:#444;--zero:transparent}
+/* Medeo: DNFDEVS/medeo-font@de4c4f06cbc949ce2699b07545fc77fb5f8904cf; SIL OFL 1.1 in OFL.txt. */
+@font-face {
+  font-family: "Medeo Sans";
+  src: url("MedeoSansVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Medeo Sans";
+  src: url("MedeoSansVariable-Italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Medeo Mono";
+  src: url("MedeoMonoVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Medeo Mono";
+  src: url("MedeoMonoVariable-Italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root{color-scheme:dark;--font:"Medeo Sans",ui-sans-serif,system-ui,sans-serif;--bg:#161616;--text:#fafafa;--soft:#bbb;--link:#ccc;--bar:#252525;--box:#303030;--edge:#444;--zero:transparent}
 *{box-sizing:border-box}html,body{overflow-x:clip;margin:0}body{background:var(--bg);color:var(--text);font:17px/1.53 var(--font)}#app{background:var(--bg);height:100dvh;margin:auto;display:flex;flex-direction:column;position:relative;isolation:isolate;overflow:clip;container-type:inline-size}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 header,button,form,nav{display:flex;align-items:center;gap:7px}header{justify-content:space-between;padding:18px 26px}button,textarea{font:inherit;color:inherit;background:none;border:none;min-width:0}button{cursor:pointer;min-height:42px;padding:0 12px;border-radius:24px;font-size:14px}
-:is(#more,#add):hover{background:var(--edge)}
+:is(#more,#add,.round-action):hover{background:var(--edge)}
 :is(#more,#add,#send):active{transform:scale(.97)}
 :is(button,a):not(#more,#add,#send,:disabled,[aria-disabled=true]):is(:hover,:active,:focus-visible){--link:var(--text);color:color-mix(in srgb,var(--highlight) 75%,var(--text))}
 :root,.unified{--highlight:var(--link)}
@@ -22,8 +55,15 @@ textarea{resize:none;max-height:calc(var(--usable,100dvh) / 3 - 20px);padding:0 
 article{padding-bottom:80px}p,.me{white-space:pre-wrap;overflow-wrap:anywhere}p{min-height:1.53em}
 #notice{position:absolute;top:66px;right:18px;background:var(--bar);padding:8px 14px;border-radius:16px;font-size:14px}#notice:empty{display:none}#send:disabled{cursor:default}
 .phase{font-size:13px;color:var(--soft);display:block;line-height:24px}
+svg.branch-icon{width:14px;height:14px;vertical-align:-2px;flex:none;stroke-width:1.9}
+.approval .branch-icon{margin-right:5px}
 .branch .phase:before{content:'·';margin-right:7px}
-.branch{flex-wrap:wrap;row-gap:0;text-align:left;white-space:normal}
+.branch{flex-wrap:nowrap;text-align:left;white-space:nowrap}
+.branch-title{overflow:hidden;text-overflow:ellipsis}
+.branch[data-branch] span:last-child{flex:none}
+.approval{min-width:0;padding:9px 14px 14px;background:var(--bar);border:1px solid var(--edge);border-radius:16px;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap}
+.approval pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);border-radius:8px;padding:10px;margin:6px 0;font:13px/1.5 "Medeo Mono",ui-monospace,monospace}
+.approval button:disabled{opacity:.55;cursor:default}.approval summary{cursor:pointer;list-style:none}.approval summary::-webkit-details-marker{display:none}.approval[open] summary{margin-bottom:8px}.approval:not([open]){padding-bottom:9px}.approval [role=status]:not(:empty){margin-inline-start:8px;font-weight:600}
 .decision{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 .decision button{border:1px solid var(--edge);padding:0 18px;font-weight:500}
 .decision button:first-child:not(:only-child){color:var(--link)}
@@ -42,7 +82,11 @@ form>.blob-hit{pointer-events:none}
 }
 [data-horizon] form.keyboard-open{margin-bottom:2px}
 .unified form>button{align-self:flex-end}
-.unified form .new-message{position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);white-space:nowrap;z-index:1;margin:3px 0;padding:0 16px;min-height:36px;border:1px solid var(--edge);background:var(--bar);color:var(--text);font-weight:500;box-shadow:0 2px 8px #0001}
+.composer-notices{position:absolute;bottom:calc(100% + 6px);inset-inline:0;z-index:1;max-height:calc(var(--usable,100dvh) * .32);overflow:auto;pointer-events:none}
+.composer-notices>*{pointer-events:auto}
+.composer-notices>.hint:not(:empty){width:fit-content;max-width:100%;padding:4px 12px;gap:6px;border:1px solid var(--edge);border-radius:18px;background:var(--bg)}
+.composer-notices .hint .hint{width:100%;gap:6px}
+.unified form .new-message:not([hidden]){display:block;white-space:nowrap;margin:3px auto;padding:0 16px;min-height:36px;border:1px solid var(--edge);background:var(--bar);color:var(--text);font-weight:500;box-shadow:0 2px 8px #0001}
 .unified .previews:not(:empty){flex-wrap:nowrap;justify-content:flex-start;overflow:auto;gap:8px;padding-block:4px;scrollbar-width:none;max-height:88px}
 .previews button{flex:none}.previews .thumbnail{position:relative;padding:0;border-radius:15px}
 .thumbnail img{border-radius:inherit;object-fit:cover}
@@ -51,7 +95,26 @@ main:focus-visible{outline-offset:-3px}
 #activity,.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(pointer:coarse){button{min-height:44px;min-width:44px}}
 @media(forced-colors:active){form:focus-within{outline:2px solid Highlight}}
-.unified :is(article,form){width:min(670px,100% - 24px)}
+.unified :is(header,article,form){width:min(670px,100% - 24px)}
+.unified header{margin-inline:auto;padding-inline:0}
+.unified #home:disabled{padding-inline:0 2px;border-radius:0;font:600 26px/1.2 var(--font);letter-spacing:-.045em;opacity:1;cursor:default}
+@media(forced-colors:none){
+ .unified #home:disabled{background:linear-gradient(155deg,#b6dcff 18%,#679ff1 84%);background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
+ @media(prefers-color-scheme:light){.unified #home:disabled{background-image:linear-gradient(155deg,#317dd3 18%,#214d9e 84%)}}
+}
+.unified :is(#more,.round-action){justify-content:center;width:42px;height:42px;flex:none;border-radius:50%;padding:0}
+.unified #options{transform-origin:top right}
+@media(prefers-reduced-motion:no-preference){
+ .unified :is(#more,.round-action,#options button,dialog button){transition:background-color .16s ease}
+ .unified :is(#options,dialog){transition:opacity .18s ease,transform .2s ease,display .2s allow-discrete,overlay .2s allow-discrete}
+ .unified dialog::backdrop{transition:opacity .18s ease,display .2s allow-discrete,overlay .2s allow-discrete}
+ .unified :is(#options:not(:popover-open),dialog:not([open])){opacity:0;transform:translateY(-6px) scale(.98);pointer-events:none}
+ .unified dialog:not([open])::backdrop{opacity:0;pointer-events:none}
+ @starting-style{
+  .unified :is(#options:popover-open,dialog[open]){opacity:0;transform:translateY(-6px) scale(.98)}
+  .unified dialog[open]::backdrop{opacity:0}
+ }
+}
 .unified article{gap:9px;padding-bottom:18px}
 .unified article:has(.speaker){padding-bottom:54px}.unified form{margin-top:8px;padding-inline:5px}
 .unified:has(article .speaker) .hint:not(:empty):not(.hint .hint){padding-inline-start:52px}
@@ -82,12 +145,13 @@ main:focus-visible{outline-offset:-3px}
 .markdown .code-block{margin:.7em 0;overflow:hidden;border:1px solid var(--edge);border-radius:12px;background:var(--bar)}
 .markdown .code-block button{margin-left:auto;font-size:13px;color:var(--link);padding:6px 12px;user-select:none}
 .markdown .code-block pre{border:0;margin:0;padding-top:0}
-.markdown code,.markdown pre{background:var(--bar);border-radius:5px;padding:.13em .3em;font: .9em/1.5 ui-monospace,monospace}
+.markdown code,.markdown pre{background:var(--bar);border-radius:5px;padding:.13em .3em;font: .9em/1.5 "Medeo Mono",ui-monospace,monospace}
 .markdown pre,.markdown table{display:block;overflow-x:auto}.markdown pre{white-space:pre;padding:12px;border:1px solid var(--edge);border-radius:12px}.markdown pre code{font:inherit;background:none;padding:0}
 .markdown table{border-collapse:collapse}.markdown :is(th,td){border:1px solid var(--edge);padding:5px 10px;text-align:left}.markdown a{color:var(--link);text-decoration:underline}
 .markdown > :first-child{margin-top:0}.markdown > :last-child{margin-bottom:0}
 .unified .assistant{align-self:flex-start;max-width:86%;min-width:0;background:var(--bar);border-radius:23px;padding:11px 16px}
 [data-horizon] main{mask-image:linear-gradient(transparent,var(--text) 16px,var(--text) var(--fade-start,calc(100% - 16px)),transparent var(--fade-end,100%))}
+.thread-pane .approval:has(.decision) ~ .assistant[data-thinking]:not(:has(.steps>*)){display:none}
 .unified .assistant[data-thinking]{min-width:min(90px,100%)}
 .unified article .actions{justify-content:flex-start;margin-inline:-6px}
 .unified article .actions button{padding-inline:6px}
@@ -133,12 +197,24 @@ main:focus-visible{outline-offset:-3px}
 .thread-pane .thread-send{width:43px;justify-content:center;padding:0;background:var(--text);color:var(--bg)}
 .thread-pane.keyboard-open form{margin-bottom:2px}
 @media(min-width:1000px){
- #app:has(+.thread-pane:not([hidden])){width:min(50%,720px);right:50%;left:auto}
- .thread-pane{position:fixed;left:50%;right:auto;width:min(50%,720px);height:var(--usable,100dvh);border-left:1px solid var(--edge)}
+ /* Keep the 670px conversation and both 12px gutters at desktop scale. */
+ .unified{--split:max(50%,694px);--shift:min(50vw - 347px,360px)}
+ #app:has(+.thread-pane:not([hidden])){container-type:normal;width:min(var(--split),720px);right:calc(100% - var(--split));left:auto}
+ .thread-pane{position:fixed;left:var(--split);right:auto;width:min(100% - var(--split),720px);height:var(--usable,100dvh);border-left:1px solid var(--edge)}
+ @media(prefers-reduced-motion:no-preference){
+  #app:has(+.thread-pane:not([hidden])),.thread-pane:not([hidden]){animation:chat-left .26s cubic-bezier(.22,.75,.25,1)}
+  .thread-pane:not([hidden]){animation-name:branch-in}
+  #app:has(+.thread-pane.closing){animation:chat-center .24s ease-in-out forwards}
+  .thread-pane.closing{animation:branch-out .24s ease-in-out forwards}
+  @keyframes chat-center{to{transform:translateX(var(--shift))}}
+  @keyframes branch-out{to{transform:translateX(var(--shift));opacity:0}}
+  @keyframes chat-left{from{transform:translateX(var(--shift))}}
+  @keyframes branch-in{from{transform:translateX(var(--shift));opacity:0}}
+ }
 }
 @media(max-width:999px){
  .thread-pane{position:fixed;top:var(--pan,0px);height:var(--usable,100dvh);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
- @media(prefers-reduced-motion:no-preference){.thread-pane{animation:slide-in .23s ease-out}@keyframes slide-in{from{transform:translateX(100%)}}}
+ @media(prefers-reduced-motion:no-preference){.thread-pane{animation:slide-in .23s ease-out}.thread-pane.closing{animation:slide-out .2s ease-in forwards}@keyframes slide-out{to{transform:translateX(100%)}}@keyframes slide-in{from{transform:translateX(100%)}}}
 }
 .unified article>.day{align-self:center;text-align:center;color:var(--soft);font-size:13px}
 .unified article .actions{align-items:flex-end;margin-right:0}

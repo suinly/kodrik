@@ -1109,3 +1109,138 @@ async fn slow_command_approval_delivery_does_not_block_stop_or_shutdown() {
         .unwrap()
         .unwrap();
 }
+
+async fn seed_horizon_approval(
+    store: &SqliteSessionStore,
+    request: &'static str,
+    telegram: bool,
+) -> crate::agent::command_audit::CommandApproval {
+    use crate::agent::{
+        inbox::{BusyMode, SubmissionRequest},
+        run_state::{Checkpoint, RunPhase},
+    };
+    let id = if request == "task" { "branch" } else { "main" };
+    // Prior Telegram history would authorize even web-origin calls on the legacy path.
+    let approval = seed_approval_from(store, id, "telegram:test:42", "rm private").await;
+    let mut input = IncomingMessage::new(InterfaceId("web".into()), id, "request");
+    input.request_id = request.into();
+    let submission = store
+        .submit(SubmissionRequest::new(&SessionId::new(id), input, BusyMode::FollowUp))
+        .await
+        .unwrap();
+    let (mut run, session) = store.load_run(&approval.run_id).await.unwrap().unwrap();
+    run.submission_ids.push(submission.id);
+    let mut checkpoint = Checkpoint::new(store, &SessionId::new(id), &session);
+    checkpoint.record = run;
+    checkpoint
+        .save(&session, RunPhase::NeedTool { call_id: approval.call_id.clone() }, None)
+        .await
+        .unwrap();
+    store.with_connection(move |db| {
+        db.execute_batch("CREATE TABLE horizon_timeline(singleton INTEGER,id TEXT UNIQUE,enrolled_at INTEGER);
+            INSERT INTO horizon_timeline VALUES(1,'owner',1000);")?;
+        db.execute_batch(include_str!("../web/horizon.sql"))?;
+        db.execute_batch(include_str!("../web/horizon_link.sql"))?;
+        db.execute_batch("INSERT INTO horizon_link VALUES('telegram:test:42:42');
+            INSERT INTO horizon_routes VALUES('owner','','main'),('owner','thread','branch');")?;
+        let origin = if telegram {r#"{"telegram":"telegram:test:42:42","text":"hi"}"#} else {r#"{"text":"web"}"#};
+        db.execute("INSERT INTO horizon_requests VALUES('parent','main',?1,'m','o',NULL)", [origin])?;
+        if request != "parent" {
+            db.execute_batch(r#"CREATE TABLE horizon_returns(task TEXT PRIMARY KEY, parent TEXT NOT NULL, reply TEXT UNIQUE);
+                INSERT INTO horizon_returns VALUES('task','parent','reply');
+                INSERT INTO horizon_requests VALUES('task','branch','{"task":"assignment"}','tm','to','ta');
+                INSERT INTO horizon_requests VALUES('reply','main','{"telegram":"telegram:test:42:42"}','rm','ro',NULL);"#)?;
+        }
+        Ok(())
+    }).await.unwrap();
+    approval
+}
+
+#[tokio::test]
+async fn horizon_web_approval_never_uses_telegram_history_or_forged_callbacks() {
+    for request in ["parent", "task", "reply"] {
+        let (_dir, mut gateway, store, sent, menus, _) = setup_with_model(vec![], Arc::new(NoModel)).await;
+        gateway.approval_recipient = Some(command("").session_id());
+        let approval = seed_horizon_approval(&store, request, false).await;
+        gateway.show_command_approvals(&mut Default::default()).await.unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+        for action in ["a", "r", "s"] {
+            let callback = picker_action(&format!("ca:{action}:{}", approval.id), action);
+            assert!(gateway.handle_command_approval(&callback).await.is_err());
+        }
+        assert!(menus.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn horizon_telegram_approval_is_private_one_shot_even_with_web_presence() {
+    for request in ["parent", "task", "reply"] {
+        let (_dir, mut gateway, store, sent, menus, _) = setup_with_model(vec![], Arc::new(NoModel)).await;
+        let approval = seed_horizon_approval(&store, request, true).await;
+        store.with_connection(|db| {
+            db.execute("INSERT INTO web_push_presence SELECT 'browser',session_id,session_id,?1 FROM horizon_routes", [chrono::Utc::now().timestamp()])?;
+            Ok(())
+        }).await.unwrap();
+        let callback = picker_action(&format!("ca:a:{}", approval.id), "approve");
+        assert!(gateway.handle_command_approval(&callback).await.is_err());
+        gateway.approval_recipient = Some(command("").session_id());
+        let mut shown = Default::default();
+        gateway.show_command_approvals(&mut shown).await.unwrap();
+        assert_eq!(sent.lock().unwrap()[0].0, "42");
+        let buttons = menus.lock().unwrap()[0].2.clone();
+        assert_eq!(buttons.len(), 1);
+        assert_eq!(buttons[0].len(), 2);
+        assert_eq!(buttons[0][0].data, format!("ca:a:{}", approval.id));
+        assert_eq!(buttons[0][1].data, format!("ca:r:{}", approval.id));
+        let mut foreign = callback.clone();
+        foreign.source.conversation_id = "7".into();
+        assert!(gateway.handle_command_approval(&foreign).await.is_err());
+        foreign = callback.clone();
+        foreign.telegram_sender_id = Some(7);
+        assert!(gateway.handle_command_approval(&foreign).await.is_err());
+        let all = picker_action(&format!("ca:s:{}", approval.id), "all");
+        assert!(gateway.handle_command_approval(&all).await.is_err());
+        gateway.handle_command_approval(&callback).await.unwrap();
+        assert!(gateway.handle_command_approval(&callback).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn horizon_telegram_approval_rechecks_parent_link_and_enrollment() {
+    let (_dir, mut gateway, store, _, menus, _) = setup_with_model(vec![], Arc::new(NoModel)).await;
+    gateway.approval_recipient = Some(command("").session_id());
+    let approval = seed_horizon_approval(&store, "task", true).await;
+    let callback = picker_action(&format!("ca:r:{}", approval.id), "deny");
+    for sql in [
+        "UPDATE horizon_link SET recipient='telegram:test:42:7'",
+        "UPDATE horizon_link SET recipient='telegram:test:42:42'; UPDATE horizon_timeline SET enrolled_at=-1",
+        "UPDATE horizon_timeline SET enrolled_at=1; UPDATE horizon_returns SET parent='missing'",
+        "UPDATE horizon_returns SET parent='parent'; UPDATE horizon_requests SET input='invalid' WHERE request_id='parent'",
+        r#"UPDATE horizon_requests SET input='{"telegram":"telegram:other:42:42"}' WHERE request_id='parent'"#,
+    ] {
+        store.with_connection(move |db| Ok(db.execute_batch(sql)?)).await.unwrap();
+        gateway.show_command_approvals(&mut Default::default()).await.unwrap();
+        assert!(gateway.handle_command_approval(&callback).await.is_err());
+    }
+    assert!(menus.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn horizon_telegram_approval_web_decisions_replace_buttons_with_status() {
+    for approve in [true, false] {
+        let (_dir, mut gateway, store, _, menus, _) = setup_with_model(vec![], Arc::new(NoModel)).await;
+        gateway.approval_recipient = Some(command("").session_id());
+        let approval = seed_horizon_approval(&store, "task", true).await;
+        let mut shown = Default::default();
+        gateway.show_command_approvals(&mut shown).await.unwrap();
+        store.decide_command_approval("branch", &approval.id, approve).await.unwrap();
+        gateway.show_command_approvals(&mut shown).await.unwrap();
+        assert!(shown.is_empty());
+        let stale = picker_action(&format!("ca:r:{}", approval.id), "stale");
+        assert!(gateway.handle_command_approval(&stale).await.is_err());
+        let menus = menus.lock().unwrap();
+        assert_eq!(menus.len(), 2);
+        assert!(menus[1].0 && menus[1].2.is_empty());
+        assert_eq!(menus[1].1, if approve {"Действие разрешено один раз."} else {"Действие отклонено."});
+    }
+}

@@ -71,6 +71,7 @@ async fn terminal_recovery_fixture() {
         tui.draw(&mut app).unwrap();
         event::read().unwrap();
         app.approval = Some(crate::agent::command_audit::CommandApproval {
+            created_at: None,
             id: "request".into(),
             run_id: "run".into(),
             call_id: "call".into(),

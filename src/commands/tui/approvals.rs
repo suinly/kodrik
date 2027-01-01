@@ -507,6 +507,7 @@ mod tests {
     fn approval_display_shows_readable_shell_and_escapes_terminal_controls() {
         let mut app = App::default();
         let mut approval = CommandApproval {
+            created_at: None,
             id: "request".into(),
             run_id: "run".into(),
             call_id: "call".into(),
@@ -552,6 +553,7 @@ mod tests {
     fn approval_picker_can_disable_checks_for_the_displayed_owner() {
         let mut app = App {
             approval: Some(CommandApproval {
+                created_at: None,
                 id: "request".into(),
                 run_id: "run".into(),
                 call_id: "call".into(),
@@ -768,6 +770,7 @@ mod tests {
     fn approval_picker_rejects_on_escape_and_ignores_repeated_enter() {
         let mut app = App {
             approval: Some(CommandApproval {
+                created_at: None,
                 id: "request".into(),
                 run_id: "run".into(),
                 call_id: "call".into(),

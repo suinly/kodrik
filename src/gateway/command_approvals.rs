@@ -102,28 +102,156 @@ async fn approval_sessions(store: &SqliteSessionStore) -> anyhow::Result<Vec<Ses
     Ok(sessions)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApprovalRoute {
+    Legacy,
+    Horizon,
+}
+
+#[derive(Clone)]
+pub(super) struct ShownApproval {
+    conversation: SessionId,
+    message: MessageId,
+    attempted: std::time::Instant,
+    route: ApprovalRoute,
+}
+
+fn horizon_session(db: &rusqlite::Connection, session: &str) -> anyhow::Result<bool> {
+    // Even a partially missing journal must not fall through to Telegram history.
+    for table in ["horizon_routes", "horizon_requests"] {
+        if db.table_exists(None, table)?
+            && db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE session_id=?1)"),
+                [session],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+// A linked chat, session history or later steering alone is not proof of
+// origin. Every submission must resolve to the same private admission.
+fn horizon_run_allowed(
+    db: &rusqlite::Connection,
+    audit: &str,
+    run: &str,
+    session: &str,
+    recipient: &str,
+) -> anyhow::Result<bool> {
+    let mut stmt = db.prepare(
+        "SELECT q.request_id,q.input,h.timeline_id,h.target
+         FROM command_audits a JOIN runs r ON r.id=a.run_id AND r.session_id=a.session_id
+         JOIN horizon_routes h ON h.session_id=r.session_id
+         JOIN horizon_timeline t ON t.id=h.timeline_id AND t.singleton=1 AND t.enrolled_at>=0
+         JOIN horizon_link l ON l.recipient=?4
+         JOIN json_each(r.payload,'$.submission_ids') j
+         LEFT JOIN submissions s ON s.id=j.value AND s.run_id=r.id
+             AND s.conversation_id=r.conversation_id AND s.session_id=r.session_id
+         LEFT JOIN horizon_requests q ON q.request_id=s.request_id AND q.session_id=h.session_id
+         WHERE a.id=?1 AND r.id=?2 AND r.session_id=?3 AND r.conversation_id=?3
+             AND r.terminal=0 AND h.target NOT LIKE 'deleted:%'
+             AND json_type(r.payload,'$.submission_ids')='array'",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![audit, run, session, recipient])?;
+    let mut found = false;
+    while let Some(row) = rows.next()? {
+        let Some(request) = row.get::<_, Option<String>>(0)? else {
+            return Ok(false);
+        };
+        let Ok(input) = serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(1)?) else {
+            return Ok(false);
+        };
+        let timeline: String = row.get(2)?;
+        let target: String = row.get(3)?;
+        let task = input["task"].is_string();
+        let direct = input["telegram"].as_str() == Some(recipient);
+        if task {
+            if target.is_empty() || input.get("telegram").is_some() {
+                return Ok(false);
+            }
+        } else if !target.is_empty() || !direct {
+            return Ok(false);
+        }
+        // Delegations carry only {task}. Completion turns copy the recipient,
+        // but must agree with their parent whenever a return edge exists.
+        let mut inherited = false;
+        if db.table_exists(None, "horizon_returns")? {
+            let mut parents = db.prepare(
+                "SELECT r.task=?1, h.session_id,
+                    CASE WHEN json_valid(p.input) THEN json_extract(p.input,'$.telegram') END
+                 FROM horizon_returns r
+                 LEFT JOIN horizon_requests p ON p.request_id=r.parent
+                 LEFT JOIN horizon_routes h ON h.session_id=p.session_id AND h.timeline_id=?2 AND h.target=''
+                 WHERE r.task=?1 OR r.reply=?1",
+            )?;
+            let mut parents = parents.query([&request, &timeline])?;
+            while let Some(parent) = parents.next()? {
+                let source: Option<String> = parent.get(1)?;
+                if inherited
+                    || parent.get::<_, bool>(0)? != task
+                    || source.is_none()
+                    || (!task && source.as_deref() != Some(session))
+                    || parent.get::<_, Option<String>>(2)?.as_deref() != Some(recipient)
+                {
+                    return Ok(false);
+                }
+                inherited = true;
+            }
+        }
+        if task && !inherited {
+            return Ok(false);
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+fn decision_notice(language: Language, approve: bool) -> &'static str {
+    if approve {
+        language.pick("Tool call allowed once.", "Действие разрешено один раз.")
+    } else {
+        language.pick("Tool call rejected.", "Действие отклонено.")
+    }
+}
+
 impl GatewayRunner {
-    async fn approval_recipient_allowed(
+    async fn approval_route(
         &self,
         store: &SqliteSessionStore,
         conversation: &SessionId,
         session: &Session,
-        _approval: &CommandApproval,
-    ) -> anyhow::Result<bool> {
-        if session.id() == conversation {
-            return Ok(true);
-        }
-        let (session, conversation) = (
-            session.id().as_str().to_owned(),
-            conversation.as_str().to_owned(),
-        );
+        approval: &CommandApproval,
+    ) -> anyhow::Result<Option<ApprovalRoute>> {
+        let owner = self.approval_recipient.as_ref() == Some(conversation);
+        let session = session.id().as_str().to_owned();
+        let conversation = conversation.as_str().to_owned();
+        let run = approval.run_id.clone();
+        let audit = approval.id.clone();
         store
             .with_connection(move |db| {
-                Ok(db.query_row(
+                let tx = db.transaction()?;
+                if !horizon_session(&tx, &session)? {
+                    let allowed = session == conversation || tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1 AND conversation_id=?2)",
-                    rusqlite::params![session, conversation],
-                    |row| row.get(0),
-                )?)
+                    rusqlite::params![session, conversation], |row| row.get::<_,bool>(0),
+                )?;
+                    return Ok(allowed.then_some(ApprovalRoute::Legacy));
+                }
+                if !owner
+                    || !tx.table_exists(None, "horizon_link")?
+                    || !tx.table_exists(None, "horizon_timeline")?
+                    || !tx.table_exists(None, "horizon_routes")?
+                    || !tx.table_exists(None, "horizon_requests")?
+                {
+                    return Ok(None);
+                }
+                let (_, chat) = conversation.rsplit_once(':').context("Invalid recipient")?;
+                let recipient = format!("{conversation}:{chat}");
+                let allowed = horizon_run_allowed(&tx, &audit, &run, &session, &recipient)?;
+                Ok(allowed.then_some(ApprovalRoute::Horizon))
             })
             .await
     }
@@ -238,6 +366,15 @@ impl GatewayRunner {
                 "read-only" => CommandAuditMode::ReadOnly,
                 _ => unreachable!(),
             };
+            if mode == CommandAuditMode::Trusted {
+                let id = session.as_str().to_owned();
+                anyhow::ensure!(
+                    !store
+                        .with_connection(move |db| horizon_session(db, &id))
+                        .await?,
+                    "Horizon requires one-shot approval"
+                );
+            }
             store.set_command_audit_mode(session.as_str(), mode).await?;
         }
         let mode = store.command_audit_mode(session.as_str()).await?;
@@ -265,7 +402,7 @@ impl GatewayRunner {
 
     pub(super) async fn show_command_approvals(
         &self,
-        shown: &mut HashMap<(String, String), (SessionId, MessageId, std::time::Instant)>,
+        shown: &mut HashMap<(String, String), ShownApproval>,
     ) -> anyhow::Result<()> {
         let mut jobs: Vec<_> = if let Some(runners) = &self.chat_runners {
             runners
@@ -283,7 +420,7 @@ impl GatewayRunner {
         if let Some(recipient) = &self.approval_recipient {
             jobs.push((recipient.clone(), self.runner_for(recipient)?.clone()));
         }
-        for (conversation, _, _) in shown.values() {
+        for ShownApproval { conversation, .. } in shown.values() {
             jobs.push((conversation.clone(), self.runner_for(conversation)?.clone()));
         }
         jobs.sort_by_key(|(id, _)| {
@@ -334,19 +471,19 @@ impl GatewayRunner {
                     .pending_command_approvals(session.id().as_str())
                     .await?
                 {
-                    if !self
-                        .approval_recipient_allowed(&store, &conversation, &session, &approval)
+                    let Some(route) = self
+                        .approval_route(&store, &conversation, &session, &approval)
                         .await?
-                    {
+                    else {
                         continue;
-                    }
+                    };
                     let key = (store_key.clone(), approval.id.clone());
                     pending.insert(key.clone());
                     if shown.contains_key(&key) || remaining == 0 {
                         continue;
                     }
                     let source = session.id().as_str().to_owned();
-                    let visible = store.with_connection(move |db| {
+                    let visible = route == ApprovalRoute::Legacy && store.with_connection(move |db| {
                         let branches: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_chat_branches')", [], |row| row.get(0))?;
                         let root = if branches {
                             db.query_row("SELECT coalesce((SELECT root_id FROM web_chat_branches WHERE session_id=?1),?1)", [&source], |row| row.get::<_,String>(0))?
@@ -362,8 +499,11 @@ impl GatewayRunner {
                     let context = self
                         .approval_context(&store, &session, &approval, language)
                         .await?;
-                    let (text, buttons) =
+                    let (text, mut buttons) =
                         approval_view(&approval, session.id().as_str(), language, &context);
+                    if route == ApprovalRoute::Horizon {
+                        buttons.truncate(1);
+                    }
                     match tokio::time::timeout(
                         Duration::from_secs(5),
                         interface.send_buttons(chat, &text, &buttons),
@@ -371,8 +511,15 @@ impl GatewayRunner {
                     .await
                     {
                         Ok(Ok(id)) => {
-                            shown
-                                .insert(key, (conversation.clone(), id, std::time::Instant::now()));
+                            shown.insert(
+                                key,
+                                ShownApproval {
+                                    conversation: conversation.clone(),
+                                    message: id,
+                                    attempted: std::time::Instant::now(),
+                                    route,
+                                },
+                            );
                         }
                         Ok(Err(error)) => warn!("Could not send command approval: {error:#}"),
                         Err(_) => warn!("Sending command approval timed out"),
@@ -386,8 +533,17 @@ impl GatewayRunner {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         // Oldest attempts first so refused deletions cannot starve other messages.
-        stale.sort_by_key(|(_, (_, _, attempted))| *attempted);
-        for (key, (conversation, id, _)) in stale.into_iter().take(5) {
+        stale.sort_by_key(|(_, value)| value.attempted);
+        for (
+            key,
+            ShownApproval {
+                conversation,
+                message: id,
+                route,
+                ..
+            },
+        ) in stale.into_iter().take(5)
+        {
             let Some((interface_id, chat)) = conversation.as_str().rsplit_once(':') else {
                 continue;
             };
@@ -396,13 +552,43 @@ impl GatewayRunner {
             }) else {
                 continue;
             };
-            shown.get_mut(&key).unwrap().2 = std::time::Instant::now();
-            match tokio::time::timeout(Duration::from_secs(5), interface.delete(chat, &id)).await {
+            shown.get_mut(&key).unwrap().attempted = std::time::Instant::now();
+            let mut notice = None;
+            if route == ApprovalRoute::Horizon {
+                let message = IncomingMessage::new(interface.id(), chat, "");
+                if !self.private_owner_chat(&message) || !self.allows_message(&message)? {
+                    continue;
+                }
+                let Some(store) = self.runner_for(&conversation)?.sqlite_store() else {
+                    continue;
+                };
+                let audit = key.1.clone();
+                let decision: Option<String> = store.with_connection(move |db| {
+                    Ok(db.query_row("SELECT (SELECT json_extract(payload,'$.decision') FROM command_audits WHERE id=?1)", [audit], |row| row.get(0))?)
+                }).await?;
+                let language = interface.language(chat);
+                notice = Some(match decision.as_deref() {
+                    Some("Approved") => decision_notice(language, true),
+                    Some("Denied") => decision_notice(language, false),
+                    _ => language.pick(
+                        "Approval no longer available.",
+                        "Подтверждение больше недоступно.",
+                    ),
+                });
+            }
+            let cleanup = async {
+                if let Some(text) = notice {
+                    interface.edit_buttons(chat, &id, text, &[]).await
+                } else {
+                    interface.delete(chat, &id).await
+                }
+            };
+            match tokio::time::timeout(Duration::from_secs(5), cleanup).await {
                 Ok(Ok(())) => {
                     shown.remove(&key);
                 }
-                Ok(Err(error)) => warn!("Could not delete command approval: {error:#}"),
-                Err(_) => warn!("Deleting command approval timed out"),
+                Ok(Err(error)) => warn!("Could not update command approval: {error:#}"),
+                Err(_) => warn!("Updating command approval timed out"),
             }
         }
         Ok(())
@@ -500,11 +686,23 @@ impl GatewayRunner {
             .iter()
             .find(|approval| approval.id == *id)
             .context("Command approval unavailable")?;
-        anyhow::ensure!(
-            self.approval_recipient_allowed(&store, &conversation, &session, approval)
-                .await?,
-            "Private store binding required"
-        );
+        let route = self
+            .approval_route(&store, &conversation, &session, approval)
+            .await?
+            .context("Private store binding required")?;
+        if route == ApprovalRoute::Horizon {
+            anyhow::ensure!(
+                *action != "s"
+                    && message.webhook.is_none()
+                    && !message.from_tui
+                    && message.telegram_group.is_none()
+                    && message.guest_user_id.is_none()
+                    && message
+                        .telegram_sender_id
+                        .is_none_or(|sender| sender.to_string() == message.source.conversation_id),
+                "Private one-shot approval required"
+            );
+        }
         anyhow::ensure!(
             !approval_view(
                 approval,
@@ -529,11 +727,7 @@ impl GatewayRunner {
         store
             .decide_command_approval(session.id().as_str(), id, approve)
             .await?;
-        Ok(if approve {
-            language.pick("Tool call allowed once.", "Действие разрешено один раз.")
-        } else {
-            language.pick("Tool call rejected.", "Действие отклонено.")
-        })
+        Ok(decision_notice(language, approve))
     }
 }
 
@@ -544,6 +738,7 @@ mod tests {
     #[test]
     fn command_approval_menus_show_all_arguments_or_have_no_actions() {
         let mut approval = CommandApproval {
+            created_at: None,
             id: "request".into(),
             run_id: "run".into(),
             call_id: "call".into(),

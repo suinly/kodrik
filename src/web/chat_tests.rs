@@ -5527,6 +5527,17 @@ async fn horizon_browser_login_and_assets() {
             .contains("script-src 'self';")
     );
     assert!(page.text().await.unwrap().contains("data-horizon"));
+    for (file, mime) in [
+        ("logo.svg", "image/svg+xml"),
+        ("logo-dark.svg", "image/svg+xml"),
+        ("MedeoSansVariable.woff2", "font/woff2"),
+        ("MedeoMonoVariable.woff2", "font/woff2"),
+        ("apple-touch-icon.png", "image/png"),
+    ] {
+        let response = f.client.get(format!("{url}{file}")).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], mime);
+    }
     for file in ["start.js", "portable.js", "transport.js", "horizon.js"] {
         let response = f.client.get(format!("{url}{file}")).send().await.unwrap();
         assert_eq!(response.status(), 200);

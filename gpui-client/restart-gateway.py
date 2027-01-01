@@ -24,7 +24,7 @@ class Model(BaseHTTPRequestHandler):
         # Title generation also uses this endpoint. Count only the marked turn.
         messages = json.dumps(payload['messages'])
         if not stream and 'criteria' in messages and 'branch_restart' in messages:
-            verdict = {'choices': [{'id': 'branch_restart', 'choice': 'safe'}]}
+            verdict = {'choices': [{'id': 'branch_restart', 'choice': 'destructive'}]}
             reply = {'role': 'assistant', 'content': json.dumps(verdict)}
             self.wfile.write(json.dumps({'choices': [{'index': 0, 'message': reply, 'finish_reason': 'stop'}]}).encode())
             return
@@ -198,6 +198,17 @@ base_url = "{origin}/"
         task = {'request_id':str(uuid.uuid4()), 'text':'Delegate restart'}
         ack = api('horizon/messages', task)
         feed = 'horizon/feed'
+        page = wait_for(feed, lambda p: any(r.get('approval_required') for r in p['active_runs']))
+        run, = page['active_runs']
+        approval, = run['approvals']
+        check(abs(time.time()*1000 - approval['created_at']) < 60000, approval)
+        check(approval['tool_name'] == 'create_thread' and approval['run_id'] == run['run_id'], approval)
+        check(json.loads(approval['arguments_json'])['task'] == 'Restart turn', approval)
+        path = CHAT + 'sessions/' + run['session_id'] + '/command-approvals/' + approval['id']
+        for approve, status in [(True, 204), (False, 409)]:
+            with upstream('POST', path, json.dumps({'approve': approve}).encode()) as response:
+                check(response.status == status, (response.status, response.read()))
+        check({'id': approval['id'], 'approve': True} in api(feed)['approval_decisions'], approval)
         page = wait_for(feed, lambda p: attempts == [True] and any(e['body'] == 'Checking now' for e in p['events']))
         branch, = [e['thread_id'] for e in page['events'] if e['kind']=='accepted']
         worker, = [r for r in page['active_runs'] if r['thread_id'] == branch]
@@ -208,6 +219,10 @@ base_url = "{origin}/"
     with gateway():
         page = wait_for(feed, lambda p: any(e['body']=='Reviewed result' for e in p['events']))
         check(api('horizon/messages', task)['message_id']==ack['message_id'], page)
+        restored, = page['approval_history']
+        check(restored['approval']['id'] == approval['id'] and restored['approve'] is True, restored)
+        check(restored['approval']['arguments_json'] == approval['arguments_json'], restored)
+        check(not api(feed + '?thread=' + branch)['approval_history'], branch)
         events = api(feed)['events']
         check([e['thread_id'] for e in events if e['kind']=='accepted']==[branch], events)
         result, = [e for e in events if e['body']=='Reviewed result']

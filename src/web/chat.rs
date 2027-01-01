@@ -852,22 +852,35 @@ async fn horizon_redirect(State(state): State<WebState>) -> Redirect {
 }
 
 async fn horizon_asset(Path(file): Path<String>) -> Response {
+    macro_rules! asset {
+        ($name:literal) => {
+            include_bytes!(concat!("../../gpui-client/web/", $name)).as_slice()
+        };
+    }
     let source = match file.as_str() {
-        "start.js" => include_str!("../../gpui-client/web/start.js"),
-        "horizon.js" => include_str!("../../gpui-client/web/horizon.js"),
-        "marked.js" => include_str!("../../gpui-client/web/marked.js"),
-        "portable.js" => include_str!("../../gpui-client/web/portable.js"),
-        "transport.js" => include_str!("../../gpui-client/web/transport.js"),
+        "start.js" => asset!("start.js"),
+        "horizon.js" => asset!("horizon.js"),
+        "marked.js" => asset!("marked.js"),
+        "portable.js" => asset!("portable.js"),
+        "transport.js" => asset!("transport.js"),
+        "MedeoMonoVariable-Italic.woff2" => asset!("MedeoMonoVariable-Italic.woff2"),
+        "MedeoMonoVariable.woff2" => asset!("MedeoMonoVariable.woff2"),
+        "MedeoSansVariable-Italic.woff2" => asset!("MedeoSansVariable-Italic.woff2"),
+        "MedeoSansVariable.woff2" => asset!("MedeoSansVariable.woff2"),
+        "OFL.txt" => asset!("OFL.txt"),
+        "apple-touch-icon.png" => asset!("apple-touch-icon.png"),
+        "logo-dark.svg" => asset!("logo-dark.svg"),
+        "logo.svg" => asset!("logo.svg"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
-        source,
-    )
-        .into_response()
+    let mime = match file.rsplit('.').next() {
+        Some("woff2") => "font/woff2",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "text/javascript; charset=utf-8",
+    };
+    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], source).into_response()
 }
 
 async fn app_redirect(State(state): State<WebState>) -> Redirect {
@@ -883,7 +896,7 @@ async fn index(
         Ok(true) if uri.path() == format!("{}horizon/", state.settings.prefix()) => {
             let html = include_str!("../../gpui-client/web/index.html")
                 .replacen("<html ", "<html data-horizon ", 1)
-                .replace("<title>Кодрик / Горизонт — прототип</title>", "<title>Горизонт · Кодрик</title><link rel=apple-touch-icon href=../chat/apple-touch-icon.png>");
+                .replace("<title>Кодрик / Горизонт — прототип</title>", "<title>Горизонт · Кодрик</title><link rel=apple-touch-icon href=apple-touch-icon.png>");
             ([(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"), (header::CACHE_CONTROL, "no-store")], axum::response::Html(html)).into_response()
         }
         Ok(true) => super::chat_assets::index(state.settings.prefix()),

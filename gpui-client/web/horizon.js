@@ -129,7 +129,7 @@ function button(label, action) {
   return node
 }
 function view(id, title) {
-  return {id, title, journal:new Journal(), cursor:null, nodes:new Map(), files:[], limit:80, loaded:false}
+  return {id, title, journal:new Journal(), cursor:null, nodes:new Map(), approvals:new Map(), files:[], limit:80, loaded:false}
 }
 
 export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position,project,panel}) {
@@ -140,7 +140,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   const main = view(null,'Кодрик'), views = new Map([[null,main]])
   let current = main, timeline, closed = false, timer, generation = 0
   const lifetime = new AbortController()
-  const search = button('Поиск',openSearch)
+  if(!panel) home.textContent = 'kodrik'
+  const search = button('',openSearch)
+  search.className='round-action'
+  search.setAttribute('aria-label','Поиск')
+  search.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>'
   more?.before(search)
   search.hidden = home.disabled = true
   const dialog = element('dialog'), query = element('input'), results = element('div'), count = element('div')
@@ -149,51 +153,28 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   query.setAttribute('aria-label',query.placeholder)
   dialog.setAttribute('aria-label','Поиск сообщений')
   count.setAttribute('role','status')
-  dialog.append(query,button('Закрыть',()=>dialog.close()),count,results)
+  dialog.append(query,count,results)
+  dialog.setAttribute('closedby','any')
+  if(!('closedBy' in dialog)) dialog.onclick=e=>{
+    const r=dialog.getBoundingClientRect()
+    if(e.target===dialog && (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom)) dialog.close()
+  }
   document.body.append(dialog)
   const menu = more?.popoverTargetElement
-  const legacy = element('a','Открыть обычный чат')
-  legacy.href = '../app/chat'
-  legacy.style.cssText = 'display:block;padding:10px 12px;color:var(--link)'
-  if(menu) menu.append(legacy)
+  const legacy = new URL('../app/chat',location.href)
   if(more) more.disabled = false
   if(menu) menu.querySelector('#save').disabled = true
-  const settings = element('div'), confirmDisable = element('dialog')
-  const disable = button('Отключить Горизонт',()=>{
-    if(menu) menu.hidePopover()
-    disableError.textContent = ''
-    confirmDisable.showModal()
-  })
-  const disableError = element('div'), cancel = button('Отмена',()=>confirmDisable.close())
-  const accept = button('Отключить и вернуться в чат',async()=>{
-    if(closed || accept.disabled) return
-    accept.disabled = cancel.disabled = true
-    disableError.textContent = 'Отключение…'
-    try {
-      await api('',{method:'DELETE'},{expected:204,discard:true})
-    } catch {
-      if(!closed) {
-        accept.disabled = cancel.disabled = false
-        disableError.textContent = 'Не удалось отключить Горизонт. Попробуйте снова.'
-        accept.focus()
-      }
-      return
+  if(menu) {
+    const align=()=>{
+      const rect=more.getBoundingClientRect()
+      menu.style.right=`${innerWidth-rect.right}px`
+      menu.style.top=`${rect.bottom+6}px`
     }
-    close()
-    status.hidden = false
-    status.textContent = 'Горизонт отключён. Возврат в обычный чат…'
-    location.replace(legacy.href)
-  })
-  disableError.setAttribute('role','status')
-  confirmDisable.setAttribute('aria-label','Отключить Горизонт?')
-  confirmDisable.oncancel = e=>{if(accept.disabled) e.preventDefault()}
-  confirmDisable.append(element('strong','Отключить Горизонт?'),
-    element('p','Личный чат владельца в Telegram больше не будет использовать контекст Горизонта. История сохранится. Неотправленные черновики будут потеряны.'),
-    disableError,cancel,accept)
-  document.body.append(confirmDisable)
+    menu.addEventListener('beforetoggle',e=>{if(e.newState==='open') align()})
+    window.addEventListener('resize',()=>{if(menu.matches(':popover-open')) align()},{signal:lifetime.signal})
+  }
   if(menu) menu.style.maxWidth = 'calc(100vw - 36px)'
   if(menu) menu.style.maxHeight = 'calc(100dvh - 80px)'
-  if(menu) menu.append(settings)
   function hint() {
     const node = element('div')
     node.className = 'hint'
@@ -215,7 +196,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   })
   unread.hidden = true
   unread.className='new-message'
-  form.append(unread)
+  const notices = element('div')
+  notices.className = 'composer-notices'
+  notices.append(unread,connection,deliveries,readError)
+  form.append(notices)
   let runs = [], state, offline = false, reading = false, lastRead, doneTimer, alertedThrough = 0
   let emotion = 'neutral'
   function cue(value) {
@@ -226,7 +210,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   function signal(done=false) {
     const next = closed || offline || deliveries.querySelector('[data-failed]') ? 'error'
-      : questions.childElementCount || approvals.childElementCount ? 'question'
+      : questions.childElementCount || fallback.childElementCount || [...current.approvals.values()].some(c=>c.pending) ? 'question'
       : stream || runs.some(run=>run.thread_id===current.id) || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
     if(next==='idle' && state==='done' && doneTimer) return
     if((next!=='working' && next!=='done') || stopping.has(stream?.id) || (state==='done' && next==='working')) cue('neutral')
@@ -280,6 +264,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     stream = {session,id,controller,node,pending:!id,apply}
     node.className = 'assistant speaker'
     node.dataset.thinking = ''
+    if(current.id) addBranchAuthor(node,{author:'worker'})
     const text = element('div'), actions = element('div')
     actions.className = 'actions'
     text.className = 'thought'
@@ -361,7 +346,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     for(const link of rows.querySelectorAll('[data-branch]')) {
       const id=link.dataset.branch
       const run=runs.find(r=>r.thread_id===id)
-      const status=run?.approval_required ? 'Нужно подтверждение'
+      const status=(run?.approval_required || run?.approvals?.length) ? 'Нужно подтверждение'
         : v.questions?.some(q=>q.thread_id===id) ? 'Ждёт ответа'
         : run ? 'В работе' : views.get(id)?.outcome
       const text=status?' · '+status:''
@@ -376,7 +361,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     unread.hidden = !n
   }
   async function markRead() {
-    if(panel || root.inert || closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || confirmDisable.open || unread.hidden) return
+    if(panel || root.inert || closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || unread.hidden) return
     const id = main.lastID, node = main.nodes.get(id)
     if(!node?.isConnected || id===lastRead || node.getBoundingClientRect().top>=feed.getBoundingClientRect().bottom) return
     reading = true
@@ -392,11 +377,13 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(main.lastID!==id) markRead()
     }
   }
-  document.addEventListener('visibilitychange',markRead)
+  const listen = {signal:lifetime.signal}
+  document.addEventListener('visibilitychange',markRead,listen)
   feed.addEventListener('scroll',markRead)
   dialog.addEventListener('close',markRead)
   const picker = root.querySelector('input[type=file]'), send = form.querySelector('#send,.thread-send')
   const attach = button('＋',()=>picker.click())
+  attach.className='round-action'
   attach.setAttribute('aria-label','Прикрепить файлы')
   quote.className='quote'
   form.prepend(quote,attach)
@@ -411,7 +398,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   form.onpaste = e=>{
     if(e.clipboardData.files.length) {e.preventDefault();addFiles(e.clipboardData.files)}
   }
-  document.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files')) e.preventDefault()})
+  document.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files')) e.preventDefault()},listen)
   root.addEventListener('drop',e=>{
     if(e.dataTransfer.files.length) {e.preventDefault();addFiles(e.dataTransfer.files)}
   })
@@ -457,8 +444,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   const layout = fit
   fit = ()=>{layout();syncSend()}
   msg.addEventListener('input',syncSend)
-  window.addEventListener('resize',syncSend)
-  window.visualViewport?.addEventListener('resize',syncSend)
+  window.addEventListener('resize',syncSend,listen)
+  window.visualViewport?.addEventListener('resize',syncSend,listen)
   syncSend()
   const sentPhotos = new Map()
   const isPhoto = file=>/^image\/(jpeg|png|gif|webp)$/.test(file.type)
@@ -486,21 +473,146 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     })
     fit()
   }
-  const approvals = hint()
-  function showApprovals(snapshot) {
-    const pending = snapshot.filter(r=>r.approval_required && uuid.test(r.session_id))
-    const key = JSON.stringify(pending)
-    if(approvals.dataset.key===key) return
-    approvals.dataset.key = key
-    approvals.replaceChildren()
-    for(const run of pending) {
-      const link = element('a','Требуется подтверждение: '+(run.title||'Кодрик'))
-      link.href = legacy.href+'/'+run.session_id
-      link.target = '_blank'
-      link.rel = 'noopener'
-      link.style.color = 'var(--link)'
-      approvals.append(link)
+  // Main and the independently polling branch pane share one lock and verdict per ID.
+  const decisions = panel?.decisions ?? new Map(), fallback = hint()
+  notices.append(fallback)
+  function updateDecision(entry, changes) {
+    Object.assign(entry,changes)
+    for(const refresh of entry.listeners) refresh()
+  }
+  function messageTime(timestamp) {
+    const date=new Date(timestamp)
+    const time=element('time',clock.format(date))
+    time.dateTime=date.toISOString()
+    time.title=date.toLocaleString('ru-RU')
+    return time
+  }
+  function branchIcon() {
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+    svg.setAttribute('class','branch-icon')
+    svg.setAttribute('viewBox','0 0 24 24')
+    svg.setAttribute('aria-hidden','true')
+    svg.innerHTML='<path d="M6 8v8m0 0c0-6 12-2 12-8"/><circle cx="6" cy="5" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="6" cy="19" r="3"/>'
+    return svg
+  }
+  function approvalCard(v,run,a,entry) {
+    const node = element('details'), controls = element('div'), note = element('span')
+    const summary = element('summary')
+    node.open = true
+    const card = {node,seq:v.high,pending:true,run:run.run_id,call:a.call_id}
+    node.className = 'approval'
+    const heading=element('strong','Подтверждение команды')
+    if(run.thread_id) {
+      const title=run.title||views.get(run.thread_id)?.title||'Ветка'
+      heading.prepend(branchIcon(),title+' · ')
     }
+    summary.append(heading,note)
+    if(Number.isFinite(a.created_at)) summary.append(messageTime(a.created_at))
+    node.append(summary)
+    if(a.description_ru || a.description) node.append(element('div',a.description_ru || a.description))
+    if(a.reason) node.append(element('div',a.reason))
+    if(a.target) {
+      const {label,tool_kind,project_root,environment} = a.target
+      node.append(element('div','Устройство: '+[label,tool_kind,project_root,environment?.connection_id,environment?.generation].filter(Boolean).join(' · ')))
+    }
+    if(a.workdir) node.append(element('div','Рабочая папка: '+a.workdir))
+    node.append(element('div',a.tool_name || 'exec_command'))
+    // Non-shell cmd is a legacy copy of the arguments and target. Never parse large IDs.
+    node.append(element('pre',typeof a.arguments_json==='string' && a.arguments_json.trim()?a.arguments_json:a.cmd))
+    const yes = button('Разрешить',()=>decide(true)), no = button('Отклонить',()=>decide(false))
+    controls.className = 'decision'
+    controls.append(yes,no)
+    note.setAttribute('role','status')
+    node.append(controls)
+    function refresh() {
+      if(entry.approve!==undefined && !card.resolved) {
+        card.resolved = true
+        node.open = false
+      }
+      card.pending = entry.approve===undefined && !entry.expired
+      yes.disabled = no.disabled = entry.busy || !card.pending
+      if(!card.pending) controls.remove()
+      note.textContent = entry.approve!==undefined ? (entry.approve?'Разрешено':'Отклонено')
+        : entry.expired ? 'Запрос больше не активен' : entry.busy ? 'Отправка…' : entry.error || ''
+      if(!closed && current===v) signal()
+    }
+    card.connect = ()=>{entry.listeners.add(refresh);refresh()}
+    card.disconnect = ()=>entry.listeners.delete(refresh)
+    card.connect()
+    async function decide(approve) {
+      if(closed || current!==v || !card.pending || entry.busy) return
+      updateDecision(entry,{busy:true,error:''})
+      try {
+        await api(`/sessions/${run.session_id}/command-approvals/${a.id}`,{
+          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({approve})
+        },{root:chatRoot,expected:204,discard:true})
+        updateDecision(entry,{approve,busy:false})
+      } catch(error) {
+        if(error.status===409) updateDecision(entry,{expired:true,busy:false})
+        else updateDecision(entry,{busy:false,error:'Не удалось отправить решение. Попробуйте снова.'})
+      }
+      if(!closed && current===v) poll()
+    }
+    return card
+  }
+  function showApprovals(v,latest=[],historyCards=[]) {
+    let added = false
+    for(const run of historyCards) {
+      const {approval:a,approve,seq}=run
+      if(!uuid.test(a?.id) || typeof approve!=='boolean' || !Number.isSafeInteger(seq) ||
+        (v.id && run.thread_id!==v.id) || (a.run_id && a.run_id!==run.run_id)) continue
+      const entry=decisions.get(a.id)??{listeners:new Set()}
+      decisions.set(a.id,entry)
+      if(entry.approve!==approve) updateDecision(entry,{approve})
+      if(v.approvals.has(a.id)) continue
+      const card=approvalCard(v,run,a,entry)
+      card.seq=seq
+      v.approvals.set(a.id,card)
+      added=true
+    }
+    for(const {id,approve} of latest) {
+      if(!uuid.test(id) || typeof approve!=='boolean') continue
+      const entry = decisions.get(id)
+      if(!entry) decisions.set(id,{approve,listeners:new Set()})
+      else if(entry.approve!==approve) updateDecision(entry,{approve})
+    }
+    const active = new Set(), missing = []
+    for(const run of v.runs) {
+      if(v.id && run.thread_id!==v.id) continue
+      const items = Array.isArray(run.approvals)?run.approvals:[]
+      let incomplete = run.approval_required && !items.length
+      for(const a of items) {
+        if(!uuid.test(run.session_id) || !uuid.test(a?.id) || (a.run_id && a.run_id!==run.run_id) ||
+          !(typeof a.arguments_json==='string' && a.arguments_json.trim() || typeof a.cmd==='string' && a.cmd.trim())) {
+          incomplete = true
+          continue
+        }
+        active.add(a.id)
+        if(v.approvals.has(a.id)) continue
+        const entry = decisions.get(a.id) ?? {listeners:new Set()}
+        decisions.set(a.id,entry)
+        v.approvals.set(a.id,approvalCard(v,run,a,entry))
+        added = true
+      }
+      if(incomplete) missing.push([run.session_id,run.title])
+    }
+    for(const [id,card] of v.approvals) {
+      if(card.pending && !active.has(id)) updateDecision(decisions.get(id),{expired:true})
+    }
+    const key = JSON.stringify(missing)
+    if(fallback.dataset.key!==key) {
+      fallback.dataset.key = key
+      fallback.replaceChildren()
+      for(const [session,title] of missing) {
+        const link = element('a','Требуется подтверждение: '+(title||'Кодрик'))
+        link.href = uuid.test(session)?legacy.href+'/'+session:legacy.href
+        link.target = '_blank'
+        link.rel = 'noopener'
+        link.style.color = 'var(--link)'
+        fallback.append(link)
+      }
+    }
+    return added
   }
   const questions = hint(), cards = new Map(), resolved = new Set()
   questions.style.maxHeight = '30dvh'
@@ -569,6 +681,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(closed) return
     closed = true
     side?.close()
+    for(const card of current.approvals.values()) card.disconnect()
+    if(!panel) decisions.clear()
     clearTimeout(timer)
     observe(null)
     lifetime.abort()
@@ -578,25 +692,24 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     older.hidden = true
     for(const v of views.values()) v.files = []
     dialog.close()
-    confirmDisable.close()
+    if(panel) dialog.remove()
     if(menu) menu.hidePopover()
     query.value = ''
     results.replaceChildren()
     cards.clear()
-    for (const node of [approvals,questions,rows,connection,deliveries,quote,attachments,announcement,readError]) node.replaceChildren()
+    for (const node of [fallback,questions,rows,connection,deliveries,quote,attachments,announcement,readError]) node.replaceChildren()
     msg.value = ''
     search.hidden = msg.disabled = home.disabled = true
-    home.textContent = 'Кодрик'
+    home.textContent = 'kodrik'
     project([],false)
     if(more) more.disabled = false
     if(menu) menu.querySelector('#save').disabled = true
     home.setAttribute('aria-label','Кодрик')
     feed.setAttribute('aria-label','Диалог')
-    settings.replaceChildren()
     fit()
   }
-  window.addEventListener('pagehide',close)
-  window.addEventListener('pageshow',e=>{if(e.persisted) location.reload()})
+  window.addEventListener('pagehide',close,listen)
+  if(!panel) window.addEventListener('pageshow',e=>{if(e.persisted) location.reload()})
   async function api(path='', options={}, {expected,discard,root=base}={}) {
     try {
       const response = await request(root+path,{...options,signal:AbortSignal.any([lifetime.signal,AbortSignal.timeout(15000)])})
@@ -626,7 +739,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       }
       if(!uuid.test(id)) throw Error()
       timeline = id
-      settings.append(disable)
       status.hidden = true
       search.hidden = false
       navigate(main)
@@ -640,7 +752,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   async function load(v) {
     let cursor = v.cursor, reset = false, snapshot
-    const pending = [], cursors = new Set()
+    const pending = [], historyCards = [], cursors = new Set()
     for (;;) {
       const params = new URLSearchParams()
       if(v.id) params.set('thread',v.id)
@@ -658,10 +770,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         }
         reset = true
         cursor = null
-        pending.length = 0
+        pending.length = historyCards.length = 0
         cursors.clear()
         continue
       }
+      for(const item of page.approval_history??[]) historyCards.push(item)
       for(const event of page.events) {
         const {id,thread_id:t,seq,body,kind} = event
         if(!uuid.test(id) || !Number.isSafeInteger(seq) || typeof body!=='string' || (t!=null&&!uuid.test(t)) || (v.id && t!==v.id)) throw Error()
@@ -715,7 +828,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(stream?.hold>performance.now() && !answered && (!active || active.run_id===stream.id)) {
       stream.controller.abort()
     } else if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until || answered) observe(active)
-    showApprovals(v.runs)
+    const approvalsAdded = showApprovals(v,snapshot.approval_decisions,historyCards)
     showRuns(v.runs)
     const stepsChanged = v.id && JSON.stringify(v.liveSteps)!==JSON.stringify(snapshot.live_steps)
     v.liveSteps=snapshot.live_steps??[]
@@ -726,7 +839,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       announcement.textContent = follow ? alert.body : 'Новое сообщение'
     }
     alertedThrough = Math.max(alertedThrough,v.high)
-    if(stepsChanged || pending.length || reset || v.today!==new Date().toDateString()) render(v,false,follow)
+    if(approvalsAdded || stepsChanged || pending.length || reset || v.today!==new Date().toDateString()) render(v,false,follow)
     else if(follow) feed.scrollTop = feed.scrollHeight
     if(!pending.length && !reset) updateBranchLinks(v)
     offline = false
@@ -736,6 +849,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     requestAnimationFrame(markRead)
   }
   async function poll() {
+    if(closed || (panel && current===main)) return
     clearTimeout(timer)
     const v = current, ticket = ++generation
     try {
@@ -760,13 +874,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     timer = setTimeout(poll,stream?.hold>performance.now() && !offline ? 400 : 2500)
   }
-  window.addEventListener('online',()=>{if(!closed && timeline) poll()})
+  window.addEventListener('online',()=>{if(timeline) poll()},listen)
   function authorRole(e) {
     if(['kodrik','worker','user'].includes(e.author)) return e.author
     return e.kind==='user'?'user':'kodrik'
   }
   function authorName(e) {
     return {kodrik:'Кодрик',worker:'Сабагент',user:'Вы'}[authorRole(e)]
+  }
+  function addBranchAuthor(node,event) {
+    const label = element('strong',authorName(event))
+    label.className = 'branch-author'
+    node.prepend(label)
   }
   function setReply(event) {
     current.journal.compose(msg.value,event?.id)
@@ -898,7 +1017,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     actions.className = 'actions'
     for(const branch of e.links??(e.thread_id?[e]:[])) {
       const target = views.get(branch.thread_id)
-      const link = button('⑂ '+target.title,()=>navigate(target,branch.id))
+      const link = button('',()=>navigate(target,branch.id))
+      const title=element('span',target.title)
+      title.className='branch-title'
+      link.append(branchIcon(),title)
       link.className = 'branch'
       link.dataset.branch=branch.thread_id
       link.append(element('span'))
@@ -946,24 +1068,16 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     node.setAttribute('role','group')
     node.setAttribute('aria-label',authorName(e))
     if(current.id && e.steps) showSteps(node,e.steps)
-    if(e.source==='telegram') node.title = 'Из Telegram'
     if(e.reply){
       const quote=element('div')
       quote.className='history-quote'
       quote.append(element('strong',authorName(e.reply)),element('span',e.reply.body))
       node.prepend(quote)
     }
-    if(current.id && e.author) {
-      const label = element('strong',authorName(e))
-      label.className = 'branch-author'
-      node.prepend(label)
-    }
+    if(current.id && e.author) addBranchAuthor(node,e)
     if(!e.before) enableReply(node,e)
     if(Number.isFinite(e.created_at)){
-      const date=new Date(e.created_at)
-      const time=element('time',clock.format(date))
-      time.dateTime=date.toISOString()
-      time.title=date.toLocaleString('ru-RU')
+      const time=messageTime(e.created_at)
       if(e.source==='telegram') {
         const ns='http://www.w3.org/2000/svg'
         const plane=document.createElementNS(ns,'svg')
@@ -974,7 +1088,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         path.setAttribute('d','M1 7.3 14.1 2c.7-.3 1 .1.9.8l-2.2 10.5c-.1.7-.6.9-1.2.5L7 10.4l5-5.2-6.7 4.2L1 8.1q-.9-.4 0-.8')
         plane.append(path)
         time.prepend(plane)
-        time.title='Telegram · '+time.title
       }
       node.append(time)
     }
@@ -991,26 +1104,38 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   older.style.margin = 'auto'
   rows.before(older)
   // Journal outcomes arrive last. Keep earlier work above intervening messages.
+  function withApprovals(all) {
+    // Approval cards are boundaries within a run, not just between journal events.
+    const boundaries=[...current.approvals].map(([id,card])=>({id:'approval:'+id,card}))
+    return [...all,...boundaries].sort((a,b)=>(a.card?.seq??a.seq)-(b.card?.seq??b.seq))
+  }
   function splitWork(all,liveSteps) {
     const result=[]
+    const timeline=withApprovals(all)
     function split(steps,owner) {
       let start=0
-      for(const event of all) {
+      for(const event of timeline) {
         if(event===owner || start===steps.length) break
         let end=start
-        while(end<steps.length && steps[end].at<event.created_at) end++
+        const card=event.card
+        if(card) {
+          if(steps[start].run_id!==card.run) continue
+          end=steps.findIndex(s=>s.toolCallId===card.call)
+          // Pending calls may not have been appended to history yet.
+          if(end<0) end=steps.length
+        } else while(end<steps.length && steps[end].at<event.created_at) end++
         if(end>start) {
           result.push({id:`work:${owner?.id??'live'}:${event.id}`,kind:'progress',author:'worker',
             created_at:steps[start].at,body:'',steps:steps.slice(start,end),before:event.id})
           start=end
         }
+        if(card?.pending && !owner) return []
       }
       return steps.slice(start)
     }
     for(const e of all) if(e.steps) e.steps=split(e.steps,e)
     if(stream) showSteps(stream.node,split(liveSteps,null),true)
-    if(!result.length) return all
-    return all.flatMap(e=>[...result.filter(part=>part.before===e.id),e])
+    return timeline.flatMap(e=>[...result.filter(part=>part.before===e.id),e])
   }
   function render(v, restore=false, follow=atBottom()) {
     let all = v.journal.matches('').map(JSON.parse)
@@ -1028,8 +1153,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         if(v.target===e.id) v.target=answer.id
         return false
       })
+      all=withApprovals(all)
     }
-    v.lastID = all.at(-1)?.id
+    v.lastID = all.findLast(e=>!e.card)?.id
     const index = v.target ? all.findIndex(e=>e.id===v.target) : -1
     if(index>=0) v.limit = Math.max(v.limit,all.length-index)
     // Retain the reading anchor when a live page arrives above the fold.
@@ -1041,7 +1167,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     older.hidden = events.length===all.length
     const visible = new Set(events.map(e=>e.id))
     for(const [id,node] of v.nodes) if(!visible.has(id)) {node.remove();v.nodes.delete(id)}
-    const speaker = events.findLast(e=>authorRole(e)!=='user')
+    const speaker = events.findLast(e=>!e.card && authorRole(e)!=='user')
     v.speaker = speaker?.id
     if(restore || !v.nodes.size) rows.replaceChildren()
     const today=new Date(), yesterday=new Date(today)
@@ -1050,6 +1176,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const dividers=new Map([...rows.querySelectorAll(':scope > .day')].map(d=>[d.dataset.first,d]))
     let previous, i=0
     for(const e of events) {
+      if(e.card) {
+        if(rows.children[i]!==e.card.node) rows.insertBefore(e.card.node,rows.children[i]||null)
+        i++
+        continue
+      }
       if(Number.isFinite(e.created_at)) {
         const date=new Date(e.created_at), day=date.toDateString()
         if(day!==previous) {
@@ -1073,10 +1204,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(rows.children[i]!==node) rows.insertBefore(node,rows.children[i]||null)
       i++
     }
+    for(const [id,card] of v.approvals) if(!visible.has('approval:'+id)) card.node.remove()
     for(const divider of dividers.values()) divider.remove()
     if(stream && rows.lastElementChild!==stream.node) rows.append(stream.node)
     updateBranchLinks(v)
-    project(all.map(e=>({user:authorRole(e)==='user',text:e.body})),!!v.id)
+    project(all.filter(e=>!e.card).map(e=>({user:authorRole(e)==='user',text:e.body})),!!v.id)
     if(more) more.disabled = false
     if(menu) menu.querySelector('#save').disabled = !events.length
     const target = v.nodes.get(v.target)
@@ -1127,8 +1259,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const v = key && [...views.values()].find(view=>view.historyKey===key)
     if(v) navigate(v,undefined,true)
     else if(side?.visible()) {
-      togglePane(()=>side.hide())
-      if(main.target) render(main)
+      side.dismiss(()=>{
+        togglePane(()=>side.hide())
+        if(main.target) render(main)
+      })
     }
     if(jumpOnReturn && current===main) unread.click()
     jumpOnReturn = false
@@ -1136,7 +1270,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   function navigate(v,target,restoring=false) {
     if(closed || !v) return
     if(!panel && v.id) {
-      side ??= createPane(root,()=>backToMain(),timeline)
+      side ??= createPane(root,()=>backToMain(),timeline,decisions)
       if(!restoring) {
         v.historyKey ??= crypto.randomUUID()
         const state={...history.state,horizonView:v.historyKey}
@@ -1152,14 +1286,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       current.offset = feed.scrollTop
       current.anchor = rows.contains(document.activeElement)?document.activeElement:null
     }
+    for(const card of current.approvals.values()) card.disconnect()
+    fallback.replaceChildren()
+    delete fallback.dataset.key
     questions.replaceChildren()
     cue('neutral')
     observe(null)
     current = v
+    for(const card of current.approvals.values()) card.connect()
     showRuns(v.runs)
     v.target = target
     home.disabled = !v.id
-    home.textContent = v.id?'‹ '+v.title:'Кодрик'
+    home.textContent = v.id?'‹ '+v.title:'kodrik'
     home.setAttribute('aria-label',v.id?'Назад к диалогу: '+v.title:'Кодрик')
     feed.setAttribute('aria-label',v.id?v.title:'Диалог')
     msg.placeholder = v.id?'Ответить в ветке':'Написать Кодрику'
@@ -1176,7 +1314,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   home.onclick = ()=>backToMain()
   if(!panel) document.onkeydown = e=>{
-    if(e.isComposing || confirmDisable.open || dialog.open || document.querySelector(':popover-open')) return
+    if(e.isComposing || dialog.open || document.querySelector(':popover-open')) return
     if(e.key!=='Escape' || e.repeat || e.defaultPrevented) return
     if(side?.visible()) return side.escape()
     if(current.replyEvent) setReply(null)
@@ -1306,6 +1444,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         clearTimeout(timer)
         generation++
         observe(null)
+        for(const card of current.approvals.values()) card.disconnect()
         current=main
         msg.value=''
         rows.replaceChildren()
@@ -1317,7 +1456,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
 }
 
 // Keep the main session mounted: opening a branch must not interrupt its stream or input.
-function createPane(app,back,timeline) {
+function createPane(app,back,timeline,decisions) {
   const pane=element('section'), header=element('header'), home=button('',back)
   pane.className='thread-pane'
   pane.hidden=true
@@ -1333,13 +1472,17 @@ function createPane(app,back,timeline) {
   form.append(msg,send)
   feed.tabIndex=0
   feed.append(rows)
-  header.append(home,button('Закрыть',back))
+  const cross=button('',back)
+  cross.className='round-action'
+  cross.setAttribute('aria-label','Закрыть ветку')
+  cross.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+  header.append(home,cross)
   pane.append(header,feed,status,form,picker)
   app.after(pane)
   const narrow=matchMedia('(max-width:999px)')
   function layout() {
-    app.inert=!pane.hidden && narrow.matches
-    pane.classList.toggle('keyboard-open',!!visualViewport && innerHeight-visualViewport.height>100)
+    app.inert=!pane.hidden && !pane.inert && narrow.matches
+    if(window.visualViewport?.scale===1) pane.classList.toggle('keyboard-open',innerHeight-visualViewport.height>100)
     msg.style.height='auto'
     msg.style.height=msg.scrollHeight+'px'
   }
@@ -1353,21 +1496,45 @@ function createPane(app,back,timeline) {
   window.visualViewport?.addEventListener('resize',layout)
   const controller=mount({msg,form,home,feed,rows,status,more:null,fit:layout,
     atBottom:()=>feed.scrollHeight-feed.scrollTop-feed.clientHeight<48,
-    position:()=>{},project:()=>{},panel:{back,timeline}})
-  let anchor
-  return {...controller,visible:()=>!pane.hidden,
+    position:()=>{},project:()=>{},panel:{back,timeline,decisions}})
+  let anchor, exit
+  return {...controller,visible:()=>!pane.hidden && !exit,
+    dismiss(finish) {
+      app.inert=false
+      if(pane.contains(document.activeElement) && anchor?.isConnected) anchor.focus({preventScroll:true})
+      pane.inert=true
+      pane.setAttribute('aria-hidden','true')
+      pane.classList.add('closing')
+      const animation=pane.getAnimations().find(a=>['branch-out','slide-out'].includes(a.animationName))
+      if(!animation) return finish()
+      exit=animation
+      const done=()=>{if(exit===animation) finish()}
+      animation.finished.then(done,done)
+    },
     open(v,target) {
+      exit=null
+      pane.inert=false
+      pane.removeAttribute('aria-hidden')
+      pane.classList.remove('closing')
       if(pane.hidden) anchor=document.activeElement
       pane.hidden=false
       layout()
       controller.open(v,target)
     },
     hide() {
+      exit=null
       controller.hide()
       pane.hidden=true
+      pane.classList.remove('closing')
       layout()
-      if(anchor?.isConnected)anchor.focus({preventScroll:true})
     },
-    close(){controller.close();pane.remove();app.inert=false}
+    close(){
+      exit=null
+      window.removeEventListener('resize',layout)
+      window.visualViewport?.removeEventListener('resize',layout)
+      controller.close()
+      pane.remove()
+      app.inert=false
+    }
   }
 }

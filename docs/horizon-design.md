@@ -37,7 +37,7 @@ Answer conversational requests directly. Every delegation, including an explicit
 
 **4. Proactive notifications**
 
-- [x] In-app notices for outcomes and important changes, question cards and approval links to the original authenticated chat. Streaming tokens do not generate notices.
+- [x] In-app notices for outcomes and important changes, question cards and one-shot approval cards in the thread and main feed. Only verified private Telegram-origin tasks also offer Telegram buttons. Both channels resolve the same audit ID; a stale decision cannot grant permission. Streaming tokens do not generate notices.
 - [x] Clear the banner on a zero unread count and skip new-message banners for Telegram events.
 - [x] Verify one read acknowledgement, shared counters and independent drafts across two isolated browser contexts on one Gateway.
 - [ ] Synchronize read state across devices and prevent duplicate alerts across web and linked Telegram. Keep replies on the originating channel.

@@ -320,6 +320,8 @@ pub(super) async fn wait_for_decision(
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct CommandApproval {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
     pub id: String,
     pub run_id: String,
     pub call_id: String,
@@ -1304,6 +1306,7 @@ impl SqliteSessionStore {
                     read_only_safe,
                     push_queued: false,
                     approval: CommandApproval {
+                        created_at: Some(chrono::Utc::now().timestamp_millis()),
                         id: uuid::Uuid::new_v4().to_string(),
                         run_id: run.id.clone(),
                         call_id: call.call_id.clone(),

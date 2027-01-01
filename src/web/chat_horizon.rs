@@ -199,7 +199,7 @@ fn branch_steps(
     if !db.table_exists(None, "runs")? || !db.table_exists(None, "submissions")? {
         return Ok(live);
     }
-    let mut stmt=db.prepare("SELECT h.session_id,q.outcome_id,r.terminal,json_extract(r.payload,'$.history_start'),json_extract(r.payload,'$.history_len')
+    let mut stmt=db.prepare("SELECT h.session_id,q.outcome_id,r.terminal,json_extract(r.payload,'$.history_start'),json_extract(r.payload,'$.history_len'),r.id
         FROM horizon_routes h JOIN horizon_requests q USING(session_id)
         JOIN submissions s ON s.request_id=q.request_id AND s.conversation_id=h.session_id
         JOIN runs r ON r.id=s.run_id AND r.session_id=h.session_id AND r.conversation_id=h.session_id
@@ -231,6 +231,7 @@ fn branch_steps(
         if end > history.messages().len() {
             continue;
         }
+        let run: String = row.get(5)?;
         let mut steps = Vec::new();
         for mut message in crate::web::chat_stream::project_history_range(history, start, end, true)
         {
@@ -250,6 +251,7 @@ fn branch_steps(
                     {
                         part["at"] = json!(time.timestamp_millis());
                     }
+                    part["run_id"] = json!(run);
                     steps.push(part);
                 }
             }
@@ -284,7 +286,9 @@ fn page(
         } else if query.after.is_some() {
             Err(StatusCode::CONFLICT)
         } else {
-            Ok(json!({"events":[],"has_more":false,"cursor":null}))
+            Ok(
+                json!({"events":[],"has_more":false,"cursor":null,"approval_history":[],"approval_decisions":[]}),
+            )
         });
     }
     let scope = if let Some(id) = &thread {
@@ -471,9 +475,18 @@ fn page(
         .into_iter()
         .map(|(_, q)| q)
         .collect::<Vec<_>>();
-    Ok(Ok(
-        json!({"events":events,"live_steps":live_steps,"has_more":more,"cursor":cursor,"questions":questions,"active_runs":super::horizon_control::active_runs(db,&space)?,"unread":unread(db,&space)?}),
-    ))
+    // Clients keep the final snapshot across pages and empty incremental polls.
+    let through = events
+        .last()
+        .and_then(|e| e["seq"].as_i64())
+        .unwrap_or(start);
+    let (decisions, history) =
+        super::horizon_control::reviewed_calls(db, &space, thread.as_deref(), through)?;
+    Ok(Ok(json!({
+        "events":events, "live_steps":live_steps, "has_more":more, "cursor":cursor,
+        "questions":questions, "active_runs":super::horizon_control::feed_runs(db,&space,thread.as_deref())?,
+        "approval_decisions":decisions, "approval_history":history, "unread":unread(db,&space)?
+    })))
 }
 
 pub(super) async fn feed(
@@ -482,7 +495,11 @@ pub(super) async fn feed(
 ) -> Result<Json<Value>, Response> {
     let chat = state.chat().map_err(IntoResponse::into_response)?;
     chat.sessions
-        .with_connection(move |db| page(db, query, 50))
+        .with_connection(move |db| {
+            // Read pending actions and decisions from the same snapshot.
+            let tx = db.transaction()?;
+            page(&tx, query, 50)
+        })
         .await
         .map_err(internal)?
         .map(Json)

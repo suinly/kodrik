@@ -349,6 +349,7 @@ mod tests {
         app.status = Status::Working;
         reporter.update(&app);
         app.approval = Some(crate::agent::command_audit::CommandApproval {
+            created_at: None,
             id: "approval".into(),
             run_id: "run".into(),
             call_id: "call".into(),
