@@ -16,6 +16,35 @@ const ACTIVE: &str = "SELECT t.id AS thread_id,r.id AS run_id,t.title,h.timeline
         WHERE b.run_id=r.id AND b.conversation_id=h.session_id AND m.session_id=h.session_id
         AND NOT (h.target='' AND EXISTS(SELECT 1 FROM horizon_events e WHERE e.id=m.message_id AND e.thread_id IS NOT NULL)))";
 
+pub(super) fn typing_session(db: &Connection, recipient: &str) -> anyhow::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    // A worker can inherit Telegram delivery metadata. Only the main run speaks for Kodrik.
+    let sql = format!("{ACTIVE} AND h.target='' AND EXISTS (
+        SELECT 1 FROM submissions s JOIN horizon_requests q ON q.request_id=s.request_id
+        WHERE s.run_id=r.id AND q.session_id=h.session_id AND json_extract(q.input,'$.telegram')=?1)
+        AND (json_extract(r.payload,'$.phase')='NeedModel' OR json_type(r.payload,'$.phase.NeedTool') IS NOT NULL
+          OR (json_type(r.payload,'$.phase.ExecutingTool') IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM tool_executions x WHERE x.run_id=r.id
+            AND x.call_id=json_extract(r.payload,'$.phase.ExecutingTool.call_id')
+            AND json_extract(x.payload,'$.call.name')='wait_agent')))");
+    let Some((session, run)) = db
+        .query_row(&sql, [recipient], |row| {
+            Ok((row.get::<_, String>(4)?, row.get::<_, String>(1)?))
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    if db.table_exists(None, "command_audits")?
+        && crate::agent::command_audit::pending(db, &session)?
+            .iter()
+            .any(|a| a.run_id == run)
+    {
+        return Ok(None);
+    }
+    Ok(Some(session))
+}
+
 pub(crate) fn active_runs(db: &Connection, space: &str) -> anyhow::Result<Value> {
     runs_for(db, space, None)
 }

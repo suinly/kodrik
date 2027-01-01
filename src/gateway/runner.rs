@@ -210,6 +210,35 @@ impl GatewayRunner {
     pub async fn run(&self) -> anyhow::Result<()> {
         let mut gateway = self.clone();
         let mut background = tokio::task::JoinSet::new();
+        if let Some(web) = self.horizon_chat.clone()
+            && let Some((name, chat)) = web.horizon_destination()
+            && let Some(interface) = self.interfaces.iter().find(|i| i.id().0 == name).cloned()
+        {
+            background.spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    match web.telegram_typing().await {
+                        Ok(true) if interface.allows_recipient(&chat) => {
+                            let next = tokio::time::Instant::now() + Duration::from_secs(4);
+                            if let Ok(Err(err)) = tokio::time::timeout(
+                                Duration::from_secs(3),
+                                interface.typing(&chat),
+                            )
+                            .await
+                            {
+                                warn!("Failed to send Horizon typing status: {err}");
+                            }
+                            tokio::time::sleep_until(next - Duration::from_millis(300)).await;
+                        }
+                        Err(err) => {
+                            warn!("Could not check Horizon typing status: {err}");
+                            tokio::time::sleep(Duration::from_secs(4)).await;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
         for reminders in &self.reminders {
             let reminders = reminders.clone();
             let interfaces = self.interfaces.clone();

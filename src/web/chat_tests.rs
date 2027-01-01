@@ -5599,3 +5599,75 @@ async fn horizon_browser_login_and_assets() {
         404
     );
 }
+
+#[tokio::test]
+async fn horizon_typing_tracks_only_active_telegram_main() {
+    use crate::gateway::{IncomingMessage, InterfaceId};
+    use reqwest::Method;
+    let root = tempfile::tempdir().unwrap();
+    let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
+    f.request(Method::POST, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut msg = IncomingMessage::new(InterfaceId("telegram:main".into()), "42", "wait");
+    msg.telegram_sender_id = Some(42);
+    let session = f.owner.telegram_input(&msg).await.unwrap().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !f.owner.telegram_typing().await.unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Telegram main did not start typing");
+    assert!(f.owner.stop_telegram_main().await.unwrap());
+    f.idle(&session).await;
+    assert!(!f.owner.telegram_typing().await.unwrap());
+    for branch in [false, true] {
+        let ack: Value = f
+            .request(Method::POST, "horizon/messages")
+            .json(&json!({"text":"wait","request_id":uuid::Uuid::new_v4(),"new_thread":branch}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id = ack["session_id"].as_str().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            loop {
+                let feed: Value = f
+                    .request(Method::GET, "horizon/feed")
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if feed["active_runs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["session_id"] == id)
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!f.owner.telegram_typing().await.unwrap());
+        f.request(Method::POST, &format!("sessions/{id}/stop"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        f.idle(id).await;
+    }
+}

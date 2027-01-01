@@ -1250,6 +1250,28 @@ impl super::Chat {
         Ok(())
     }
 
+    pub(crate) async fn telegram_typing(&self) -> anyhow::Result<bool> {
+        let Some(key) = self.link_key() else {
+            return Ok(false);
+        };
+        if self.runs.lock().await.is_empty() {
+            return Ok(false);
+        }
+        let session = self
+            .sessions
+            .with_connection(move |db| {
+                if !linked(db, &key)? {
+                    return Ok(None);
+                }
+                super::horizon_control::typing_session(db, &key)
+            })
+            .await?;
+        let Some(session) = session else {
+            return Ok(false);
+        };
+        Ok(self.runs.lock().await.contains(&session))
+    }
+
     pub(crate) async fn stop_telegram_main(&self) -> anyhow::Result<bool> {
         let Some(id) = self
             .sessions
