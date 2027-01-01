@@ -4,7 +4,7 @@ import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {openPreview} from './preview.mjs'
 
-test('unified opt-in, web questions, pagination, thread search, drafts and explicit retry', async t=>{
+test('automatic enrollment, web questions, pagination, thread search, drafts and explicit retry', async t=>{
   const id = ()=>crypto.randomUUID(), timeline_id=id(), thread=id()
   let enrolled=false, denied=false
   let empty=false
@@ -57,9 +57,9 @@ test('unified opt-in, web questions, pagination, thread search, drafts and expli
   await page.setViewportSize({width:375,height:760})
   const click=name=>page.getByRole('button',{name}).click()
   await click('Открыть единый диалог')
-  await page.getByText('Включить Горизонт').waitFor()
-  assert.equal(enrolled,false)
-  await click('Включить Горизонт')
+  await page.locator('#msg:enabled').waitFor()
+  assert.equal(enrolled,true)
+  assert.equal(await page.getByText('Включить Горизонт').count(),0)
   await page.locator('article').getByRole('button',{name:'Открыть ветку: Board'}).waitFor()
   assert.ok(await page.locator('article .branch').first().evaluate(link=>{
     const title=link.querySelector('.branch-title')
@@ -691,9 +691,6 @@ test('private Telegram shares context without toggles, replies stay on web, menu
     await page.keyboard.press('Escape')
   }
   await click('Открыть единый диалог')
-  await page.getByText(/Telegram автоматически используют общий контекст/).waitFor()
-  assert.ok(await page.getByText(/Вопросы из веб-чата в Telegram не пересылаются/).isVisible())
-  await click('Включить Горизонт')
   await page.getByText(/^Private answer/).waitFor()
   await checkMenu()
   await page.reload()

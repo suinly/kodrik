@@ -232,6 +232,8 @@ test('warm sidebar, version and history navigation swap only to the latest autho
   assert.ok(frames.length>0);
   assert.ok(frames.every(([text,loading])=>!loading && ['Transcript one','Transcript three','Transcript branch'].includes(text)),JSON.stringify(frames));
   assert.deepEqual(runs,['branch','two','three','missing','one','branch']);
+  await page.getByRole('button',{name:'New conversation',exact:true}).click();
+  await expect(page).toHaveURL('https://kodrik.test/nested/app/legacy');
 });
 
 test('model pickers share pending and recent catalogs across remounts, without caching failures', async t => {

@@ -2,7 +2,7 @@
 
 30 December 2026 · Web-first GPUI design and implementation brief
 
-The interaction model and Blob placement are approved. The delivery sequence, data contracts, rollout and technology checks below are engineering proposals, not existing APIs or claims of platform support. This replaces the earlier desktop-first, sidebar-based GPUI proposal for this project. It does not change the running [web client](web-chat.md).
+The interaction model and Blob placement are approved. The delivery sequence, data contracts, rollout and technology checks below are engineering proposals, not existing APIs or claims of platform support. This replaces the earlier desktop-first, sidebar-based GPUI proposal for this project. Horizon is now the default at `/app/chat`; the [classic web client](web-chat.md) remains available at `/app/legacy`.
 
 ## Current plan · 1 January 2027
 
@@ -15,7 +15,7 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 - [x] Milestone 2: opt-in timeline, thread links, parallel tasks and private owner Telegram integration implemented. Cross-channel acceptance is still open under item 5.
 - [x] Milestone 3 features in place: search, attachment uploads, system light/dark appearance, streaming Markdown, quotes, mouse selection and touch replies.
 - [x] Blob: pointer reactions, sleep/wake, reduced motion, expression transitions and phrase replay for completed and stopped replies. Stopping keeps visible text until history catches up.
-- [ ] Milestone 3 daily-use acceptance and release review. Keep Horizon opt-in.
+- [ ] Milestone 3 daily-use acceptance and release review.
 
 ### Remaining work in priority order
 
@@ -172,4 +172,4 @@ These are proposed milestones, not a requirement to port all of Nuxt. Keep the c
 
 **3. Daily-use candidate.** Add attachments, search, proactive notifications, light/dark appearance and the full Blob lifecycle. Verify long histories, narrow screens, reduced motion, keyboard-only navigation, visible errors, contrast, safe fallback and offline recovery. Test generated themes separately before enabling them. Preserve legacy access to unsupported pages, forms and tools; never display fake working controls. No separate admin console, native packages, Live audio or full Nuxt component parity in the first web release.
 
-**Release gate:** opt-in users can complete the opening scenario without switching sessions. Disabling the preview restores the existing UI and routing without erasing any new messages or thread history. Do not make it the default until history access, rollback, notification policy and the supported browser matrix are reviewed. Exact crate names, storage layout, transport encoding and motion timing are implementation choices.
+**Release gate:** opt-in users can complete the opening scenario without switching sessions. Disabling the preview restores the existing UI and routing without erasing any new messages or thread history. The default route now automatically enrolls users; opening the classic dashboard does not disable Horizon. Exact crate names, storage layout, transport encoding and motion timing are implementation choices.

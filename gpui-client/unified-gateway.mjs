@@ -8,7 +8,7 @@ assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/)
 assert.match(port,/^\d+$/)
 const token=readFileSync(0,'utf8')
 const hosted=process.argv.includes('--hosted')
-const url=origin+(hosted?'/horizon':'/?horizon=unified')
+const url=origin+(hosted?'/app/chat':'/?horizon=unified')
 const engine=process.argv.includes('--firefox')?firefox:process.argv.includes('--webkit')?webkit:chromium
 const browser=await engine.launch(engine===chromium?{channel:'chrome'}:{})
 console.log(engine.name(),browser.version())
@@ -106,10 +106,9 @@ async function run(){
     await route.fulfill({response})
   })
   await page.goto(url)
-  await page.getByText('Включить Горизонт').click()
+  await page.locator('#msg:enabled').waitFor()
   const msg=page.locator('#msg'), text='Synthetic Horizon greeting'
   if(hosted){
-    await page.locator('#msg:enabled').waitFor()
     if(process.argv.includes('--read-sync')){
       await checkReadSync(page,msg,errors)
       return assert.deepEqual(errors,[])
@@ -734,7 +733,7 @@ async function run(){
   await page.keyboard.press('Escape')
   assert.equal(await page.evaluate(async()=> (await fetch('/api/chat/horizon',{method:'DELETE'})).status),204)
   await page.goto(url)
-  await page.getByText('Включить Горизонт').click()
+  await page.locator('#msg:enabled').waitFor()
   await feed.getByText(/Synthetic local response/).first().waitFor()
   assert.equal(await feed.locator(':scope > [role="group"]').count(),2)
   assert.equal(posts,1)

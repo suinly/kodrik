@@ -1,5 +1,7 @@
 # Web chat
 
+`/app/chat` opens Horizon and automatically connects the signed-in user on first visit. `/horizon/` redirects there. For the classic Nuxt dashboard described below, use `/app/legacy`. Existing `/app/chat/{id}` links still open their original sessions.
+
 The agent discovers available Nuxt UI components through `ui_components` and
 renders them using `show_ui` and MDC. These components inherit the chat theme.
 Inputs, tabs and overlays keep local state; charts use Nuxt UI's UChart.
@@ -63,7 +65,7 @@ Open `http://127.0.0.1:8080/app/chat`. For remote access use HTTPS through a rev
 proxy, following [Web pages](web-pages.md#reverse-proxy). With a configured
 prefix such as `/kodrik/`, the chat is at `/kodrik/app/chat`.
 
-Dashboard sections use `/app/chat`, `/app/pages`, `/app/webhooks` and `/app/profile`. A selected
+Dashboard sections use `/app/legacy`, `/app/pages`, `/app/webhooks` and `/app/profile`. A selected
 object appends its session ID, page slug or webhook ID to the section path.
 Old `/chat/` links with selection query parameters redirect to these paths.
 

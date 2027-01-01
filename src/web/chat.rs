@@ -766,13 +766,15 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
         .route("/chat", get(chat_redirect))
         .route("/chat/", get(chat_redirect))
         .route("/chat/{*path}", get(asset))
-        .route("/horizon", get(horizon_redirect))
-        .route("/horizon/", get(index))
+        .route("/horizon", get(app_redirect))
+        .route("/horizon/", get(app_redirect))
         .route("/horizon/{file}", get(horizon_asset))
         .route("/app", get(app_redirect))
         .route("/app/", get(app_redirect))
         .route("/app/chat", get(index))
-        .route("/app/chat/", get(index))
+        .route("/app/chat/", get(app_redirect))
+        .route("/app/legacy", get(index))
+        .route("/app/legacy/", get(index))
         .route("/app/chat/{id}", get(index))
         .route("/app/pages", get(index))
         .route("/app/pages/", get(index))
@@ -847,10 +849,6 @@ async fn chat_redirect(State(state): State<WebState>, OriginalUri(uri): Original
     Redirect::to(url.path())
 }
 
-async fn horizon_redirect(State(state): State<WebState>) -> Redirect {
-    Redirect::to(&format!("{}horizon/", state.settings.prefix()))
-}
-
 async fn horizon_asset(Path(file): Path<String>) -> Response {
     macro_rules! asset {
         ($name:literal) => {
@@ -880,7 +878,14 @@ async fn horizon_asset(Path(file): Path<String>) -> Response {
         Some("txt") => "text/plain; charset=utf-8",
         _ => "text/javascript; charset=utf-8",
     };
-    ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], source).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        source,
+    )
+        .into_response()
 }
 
 async fn app_redirect(State(state): State<WebState>) -> Redirect {
@@ -893,10 +898,12 @@ async fn index(
     headers: HeaderMap,
 ) -> Response {
     match state.authenticated(&headers).await {
-        Ok(true) if uri.path() == format!("{}horizon/", state.settings.prefix()) => {
+        Ok(true) if uri.path() == format!("{}app/chat", state.settings.prefix()) => {
             let html = include_str!("../../gpui-client/web/index.html")
                 .replacen("<html ", "<html data-horizon ", 1)
-                .replace("<title>Кодрик / Горизонт — прототип</title>", "<title>Горизонт · Кодрик</title><link rel=apple-touch-icon href=apple-touch-icon.png>");
+                .replace("./start.js", "../horizon/start.js")
+                .replace(r#"url("Medeo"#, r#"url("../horizon/Medeo"#)
+                .replace("<title>Кодрик / Горизонт — прототип</title>", "<title>Горизонт · Кодрик</title><link rel=apple-touch-icon href=../horizon/apple-touch-icon.png><link rel=manifest href=../chat/manifest.webmanifest>");
             ([(header::CONTENT_SECURITY_POLICY, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"), (header::CACHE_CONTROL, "no-store")], axum::response::Html(html)).into_response()
         }
         Ok(true) => super::chat_assets::index(state.settings.prefix()),

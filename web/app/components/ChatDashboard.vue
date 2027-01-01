@@ -49,6 +49,7 @@ watch(desktop, value => { if(value) menu.value=false })
 type Section = 'chat'|'pages'|'webhooks'|'wakeups'|'profile'|'settings'|'users'
 function readLocation():{section:Section;id:string|null} {
   const [section,id]=window.location.pathname.slice(base.pathname.length).split('/').slice(1)
+  if(section==='legacy') return {section:'chat',id:null}
   return {section:section==='pages' || section==='webhooks' || section==='wakeups' || section==='profile' || section==='settings' || section==='users'?section:'chat',id:id?decodeURIComponent(id):null}
 }
 const section = ref<Section>(readLocation().section)
@@ -221,7 +222,7 @@ watch([search,showEvents,unreadOnly],()=>{
 })
 onBeforeUnmount(()=>{disposed=true;clearTimeout(searchTimer);listRevision++;beginNavigation()})
 const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))
-const chatUrl = new URL('app/chat', base).pathname
+const chatUrl = new URL('app/legacy', base).pathname
 const browserSidebar = new URLSearchParams(window.location.search).get('browser_sidebar')==='1'
 const readingRoom = computed(() => section.value === 'chat' && !browserSidebar)
 const readingHistory = computed(() => !browserSidebar && (section.value === 'chat' || showEvents.value))
@@ -267,7 +268,8 @@ function writeLocation(push=false) {
   const event=showEvents.value && selected.value?.webhook ? selected.value : null
   const id=event?.id ?? (section.value==='users'?usersAccount.value:section.value==='wakeups'?wakeups.selected:section.value==='chat'?selected.value?.id:section.value==='pages'?selectedPage.value?.slug:section.value==='webhooks' && !showEvents.value?webhooks.selected:null)
   const url=new URL(window.location.href)
-  url.pathname=new URL(`app/${event?'chat':section.value}${id?`/${encodeURIComponent(id)}`:''}`,base).pathname
+  url.pathname=section.value==='chat' && !id ? chatUrl
+    : new URL(`app/${event?'chat':section.value}${id?`/${encodeURIComponent(id)}`:''}`,base).pathname
   url.search=showEvents.value && !event?'?view=events':''
   if(browserSidebar) url.searchParams.set('browser_sidebar','1')
   url.hash=''

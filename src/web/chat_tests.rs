@@ -1696,7 +1696,7 @@ async fn chat_nuxt_assets_use_configured_prefix_and_script_nonce() {
     let f = Fixture::new().await;
     let response = f
         .client
-        .get(format!("{}app/chat", f.base))
+        .get(format!("{}app/legacy", f.base))
         .header("Cookie", &f.cookie)
         .send()
         .await
@@ -5503,14 +5503,24 @@ async fn horizon_reply_to_import() {
 #[tokio::test]
 async fn horizon_browser_login_and_assets() {
     let f = Fixture::new().await;
-    let url = format!("{}horizon/", f.base);
+    for path in ["horizon", "horizon/", "app/chat/"] {
+        let response = f
+            .client
+            .get(format!("{}{path}", f.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 303);
+        assert_eq!(response.headers()["location"], "/kodrik/app/chat");
+    }
+    let url = format!("{}app/chat", f.base);
     let login = f.client.get(&url).send().await.unwrap();
     assert_eq!(login.status(), 303);
     assert!(
         login.headers()["location"]
             .to_str()
             .unwrap()
-            .ends_with("/kodrik/auth/login?return_to=%2Fkodrik%2Fhorizon%2F")
+            .ends_with("/kodrik/auth/login?return_to=%2Fkodrik%2Fapp%2Fchat")
     );
     let page = f
         .client
@@ -5526,7 +5536,22 @@ async fn horizon_browser_login_and_assets() {
             .unwrap()
             .contains("script-src 'self';")
     );
-    assert!(page.text().await.unwrap().contains("data-horizon"));
+    let html = page.text().await.unwrap();
+    assert!(html.contains("data-horizon"));
+    assert!(html.contains("../horizon/start.js"));
+    assert!(html.contains("../horizon/MedeoSansVariable.woff2"));
+    for path in ["app/legacy", "app/chat/test-session", "app/profile"] {
+        let legacy = f
+            .client
+            .get(format!("{}{path}", f.base))
+            .header("Cookie", &f.cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy.status(), 200);
+        assert!(legacy.text().await.unwrap().contains("/kodrik/chat/_nuxt/"));
+    }
+    let url = format!("{}horizon/", f.base);
     for (file, mime) in [
         ("logo.svg", "image/svg+xml"),
         ("logo-dark.svg", "image/svg+xml"),

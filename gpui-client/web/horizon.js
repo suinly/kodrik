@@ -605,7 +605,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       fallback.replaceChildren()
       for(const [session,title] of missing) {
         const link = element('a','Требуется подтверждение: '+(title||'Кодрик'))
-        link.href = uuid.test(session)?legacy.href+'/'+session:legacy.href
+        link.href = uuid.test(session)?legacy.href+'/'+session:new URL('../app/legacy',location.href).href
         link.target = '_blank'
         link.rel = 'noopener'
         link.style.color = 'var(--link)'
@@ -726,17 +726,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       throw error
     }
   }
-  async function start(enroll=false) {
+  async function start() {
     status.textContent = 'Подключение…'
     try {
-      const {timeline_id:id} = await api('',{method:enroll?'POST':'GET'})
-      if(id===null && !enroll) {
-        status.replaceChildren('Новая лента без переноса старых диалогов. ',
-          'После включения Горизонта основной чат и личный чат владельца в привязанном Telegram автоматически используют общий контекст. ',
-          'Кодрик отвечает только там, где вы написали. Вопросы из веб-чата в Telegram не пересылаются. ',
-          button('Включить Горизонт',()=>start(true)))
-        return
-      }
+      let {timeline_id:id} = await api()
+      if(id===null) id=(await api('',{method:'POST'})).timeline_id
       if(!uuid.test(id)) throw Error()
       timeline = id
       status.hidden = true
