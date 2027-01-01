@@ -666,6 +666,10 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
                     post(horizon_control::stop),
                 )
                 .route("/api/chat/horizon/questions/{id}", post(horizon::answer))
+                .layer(DefaultBodyLimit::max(48 * 1024)),
+        )
+        .merge(
+            Router::new()
                 .route("/api/chat/agent-profiles", get(agent_profiles::list))
                 .route(
                     "/api/chat/agent-profiles/{id}",

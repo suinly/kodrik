@@ -909,19 +909,40 @@ async fn user_login_scopes_chat_storage_and_reads_telegram_history() {
                 .get(format!("{base}api/chat/{path}"))
                 .header("Cookie", cookie)
         };
-        assert_eq!(request("horizon").send().await.unwrap().status(), 403);
-        assert_eq!(request("horizon/feed").send().await.unwrap().status(), 403);
         assert_eq!(
-            client
-                .post(format!("{base}api/chat/horizon"))
-                .header("Cookie", cookie)
-                .header("Origin", base.trim_end_matches('/'))
-                .send()
-                .await
-                .unwrap()
-                .status(),
+            request("agent-profiles").send().await.unwrap().status(),
             403
         );
+        let status = request("horizon").send().await.unwrap();
+        assert_eq!(status.status(), 200);
+        assert_eq!(
+            status.json::<Value>().await.unwrap(),
+            json!({"timeline_id":null})
+        );
+        let enrolled: Value = client
+            .post(format!("{base}api/chat/horizon"))
+            .header("Cookie", cookie)
+            .header("Origin", base.trim_end_matches('/'))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(enrolled["timeline_id"].is_string());
+        assert!(enrolled.get("telegram_available").is_none());
+        let feed: Value = request("horizon/feed")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(feed["events"], json!([]));
         let response = request("sessions").send().await.unwrap();
         assert_eq!(response.status(), 200);
         let list: Value = response.json().await.unwrap();
