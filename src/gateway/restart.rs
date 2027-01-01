@@ -23,6 +23,8 @@ struct RestartRequest {
     version: u8,
     request_id: String,
     target_pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    web_request: Option<String>,
     created_at: String,
 }
 
@@ -59,6 +61,14 @@ impl RestartCoordinator {
     }
 
     pub(crate) fn request(&self, target_pid: u32) -> anyhow::Result<()> {
+        self.request_for(target_pid, None)
+    }
+
+    pub(crate) fn request_for(
+        &self,
+        target_pid: u32,
+        web_request: Option<String>,
+    ) -> anyhow::Result<()> {
         ensure!(target_pid > 0, "Gateway PID must be positive");
         let _guard = self.state.lock().unwrap();
         fs::create_dir_all(&self.directory)?;
@@ -70,6 +80,7 @@ impl RestartCoordinator {
             version: VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
             target_pid,
+            web_request,
             created_at: Utc::now().to_rfc3339(),
         };
         write_new(&self.directory.join(REQUEST_FILE), &request)
@@ -82,6 +93,14 @@ impl RestartCoordinator {
         message_id: &MessageId,
         original_text: &str,
     ) -> anyhow::Result<bool> {
+        self.finish(None, Some((source, message_id, original_text)))
+    }
+
+    pub(crate) fn finish(
+        &self,
+        web_request: Option<&str>,
+        delivery: Option<(&MessageSource, &MessageId, &str)>,
+    ) -> anyhow::Result<bool> {
         let _guard = self.state.lock().unwrap();
         let Some(request) = read_optional::<RestartRequest>(&self.directory.join(REQUEST_FILE))?
         else {
@@ -91,10 +110,17 @@ impl RestartCoordinator {
             request.version == VERSION,
             "Unsupported restart request version"
         );
-        if request.target_pid != std::process::id() {
+        if request.target_pid != std::process::id() || request.web_request.as_deref() != web_request
+        {
             return Ok(false);
         }
 
+        // Browser replies are durable; there is no external message to confirm.
+        let Some((source, message_id, original_text)) = delivery else {
+            fs::remove_file(self.directory.join(REQUEST_FILE))?;
+            self.shutdown.send_replace(true);
+            return Ok(true);
+        };
         let receipt_path = self.directory.join(RECEIPT_FILE);
         let receipt = RestartReceipt {
             version: VERSION,
@@ -281,6 +307,7 @@ mod tests {
                 version: VERSION,
                 request_id: "request".into(),
                 target_pid: old_pid,
+                web_request: None,
                 created_at: Utc::now().to_rfc3339(),
             },
         )
@@ -330,6 +357,7 @@ mod tests {
         let restart = RestartCoordinator::new(directory.path().into());
 
         restart.request(std::process::id()).unwrap();
+        assert!(!restart.finish(Some("other"), None).unwrap());
         assert!(restart.request(std::process::id()).is_err());
         assert!(directory.path().join("restart-request.json").exists());
     }

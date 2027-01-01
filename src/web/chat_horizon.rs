@@ -1220,6 +1220,24 @@ impl super::Chat {
         Ok(Some(ack["session_id"].as_str().unwrap().to_owned()))
     }
 
+    pub(super) async fn finish_browser_restart(
+        &self,
+        restart: &crate::gateway::restart::RestartCoordinator,
+        request: String,
+    ) -> anyhow::Result<()> {
+        let browser=self.sessions.with_connection(move |db|{
+            if db.table_exists(None,"horizon_requests")? && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM horizon_requests q JOIN horizon_routes r USING(session_id)
+                 WHERE q.request_id=?1 AND r.target='' AND json_extract(q.input,'$.telegram') IS NOT NULL)",
+                [&request],|r|r.get::<_,bool>(0))? {return Ok(None)}
+            Ok(Some(request))
+        }).await?;
+        if let Some(id) = browser {
+            restart.finish(Some(&id), None)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn publish_telegram_replies<F, Fut>(&self, send: F) -> anyhow::Result<()>
     where
         F: Fn(String) -> Fut,
@@ -1232,20 +1250,32 @@ impl super::Chat {
         let rows=self.sessions.with_connection(move|db|{
             let Some(space)=timeline(db)? else{return Ok(vec![])};
             db.execute_batch("CREATE TABLE IF NOT EXISTS horizon_sent(event TEXT PRIMARY KEY, message TEXT NOT NULL)")?;
-            let mut stmt=db.prepare("SELECT e.id,e.body FROM horizon_requests q JOIN horizon_events e ON q.outcome_id=e.id
+            let mut stmt=db.prepare("SELECT e.id,e.body,q.request_id FROM horizon_requests q JOIN horizon_events e ON q.outcome_id=e.id
                 WHERE e.timeline_id=?1 AND e.thread_id IS NULL AND e.kind='assistant'
                 AND CASE WHEN json_valid(q.input) THEN json_extract(q.input,'$.telegram') END=?2
                 AND NOT EXISTS(SELECT 1 FROM horizon_sent WHERE event=e.id) ORDER BY e.seq LIMIT 16")?;
-            Ok(stmt.query_map(rusqlite::params![space,key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?)
+            Ok(stmt.query_map(rusqlite::params![space,key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<Result<Vec<_>,_>>()?)
         }).await?;
-        for (event, body) in rows {
-            let message = send(body).await?;
+        for (event, body, request) in rows {
+            let message = send(body.clone()).await?;
+            let sent = message.0.clone();
             self.sessions
                 .with_connection(move |db| {
-                    db.execute("INSERT INTO horizon_sent VALUES(?1,?2)", [event, message.0])?;
+                    db.execute("INSERT INTO horizon_sent VALUES(?1,?2)", [event, sent])?;
                     Ok(())
                 })
                 .await?;
+            if let Some(restart) = &self.restart
+                && let Some((interface, conversation_id)) = self.horizon_destination()
+            {
+                let source = crate::gateway::MessageSource {
+                    interface: crate::gateway::InterfaceId(interface),
+                    conversation_id,
+                };
+                if restart.finish(Some(&request), Some((&source, &message, &body)))? {
+                    break;
+                }
+            }
         }
         Ok(())
     }

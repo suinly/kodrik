@@ -48,6 +48,7 @@ mod forms;
 mod horizon;
 #[path = "horizon_control.rs"]
 pub(crate) mod horizon_control;
+tokio::task_local! {pub(crate) static WEB_REQUEST: String;}
 tokio::task_local! {pub(crate) static HORIZON_CHAT: Chat;}
 #[path = "chat_management.rs"]
 mod management;
@@ -83,6 +84,7 @@ pub(crate) struct Chat {
     sessions: Arc<SqliteSessionStore>,
     runs: Arc<Mutex<HashSet<String>>>,
     horizon_link: Arc<Mutex<()>>,
+    pub(crate) restart: Option<Arc<crate::gateway::restart::RestartCoordinator>>,
     pub(crate) telegram_ready: Arc<tokio::sync::Notify>,
     workers_done: Arc<tokio::sync::Notify>,
     title_jobs: Arc<Mutex<HashSet<String>>>,
@@ -126,6 +128,7 @@ impl Chat {
             sessions,
             runs: Default::default(),
             horizon_link: Default::default(),
+            restart: None,
             telegram_ready: Default::default(),
             workers_done: Default::default(),
             title_jobs: Default::default(),
@@ -326,14 +329,16 @@ impl Chat {
                     let result = async {
                         while let Some(next) = self.runner.next_input(&id).await? {
                             let request = next.request_id.clone();
-                            if let Err(error) = self
-                                .runner
-                                .run_with_cancel(
-                                    id.clone(),
-                                    next,
-                                    Some(progress.clone()),
-                                    None,
-                                    None,
+                            if let Err(error) = WEB_REQUEST
+                                .scope(
+                                    request.clone(),
+                                    self.runner.run_with_cancel(
+                                        id.clone(),
+                                        next,
+                                        Some(progress.clone()),
+                                        None,
+                                        None,
+                                    ),
                                 )
                                 .await
                             {
@@ -343,6 +348,12 @@ impl Chat {
                                 }
                                 failed_input = Some(request);
                                 return Err(error);
+                            }
+                            if let Some(restart) = &self.restart
+                                && let Err(error) =
+                                    self.finish_browser_restart(restart, request).await
+                            {
+                                log::warn!("Cannot finish browser restart: {error:#}");
                             }
                             self.telegram_ready.notify_one();
                             horizon::return_results(self).await;

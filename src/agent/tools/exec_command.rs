@@ -214,6 +214,9 @@ pub(crate) async fn run(
         command
     };
     command.kill_on_drop(true);
+    if let Ok(request) = crate::web::chat::WEB_REQUEST.try_with(Clone::clone) {
+        command.env("KODRIK_WEB_REQUEST", request);
+    }
     if let Some(home) = std::env::var_os("HOME") {
         let local_bin = std::path::PathBuf::from(home).join(".local/bin");
         if local_bin.is_dir() {

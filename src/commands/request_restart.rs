@@ -9,7 +9,11 @@ use crate::{config, gateway::restart::RestartCoordinator};
 
 pub fn run(pid: u32) -> anyhow::Result<()> {
     validate_pid(pid)?;
-    RestartCoordinator::new(config::data_dir()?).request(pid)
+    let restart = RestartCoordinator::new(config::data_dir()?);
+    match std::env::var("KODRIK_WEB_REQUEST") {
+        Ok(request) => restart.request_for(pid, Some(request)),
+        Err(_) => restart.request(pid),
+    }
 }
 
 fn validate_pid(pid: u32) -> anyhow::Result<()> {

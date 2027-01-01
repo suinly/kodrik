@@ -1347,6 +1347,9 @@ impl Fixture {
                 .unwrap();
         }
         let sessions = SqliteSessionStore::open(root.join("owner-sessions")).unwrap();
+        owner.restart = Some(Arc::new(crate::gateway::restart::RestartCoordinator::new(
+            root.to_owned(),
+        )));
         let mut app = super::server::router_with_resources(
             settings,
             root,
@@ -5697,4 +5700,86 @@ async fn horizon_typing_tracks_only_active_telegram_main() {
             .unwrap();
         f.idle(id).await;
     }
+}
+
+#[tokio::test]
+async fn horizon_restart_without_telegram() {
+    let f = Fixture::new().await;
+    f.request(reqwest::Method::POST, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let restart = f.owner.restart.as_ref().unwrap();
+    let mut shutdown = restart.subscribe();
+    let request = uuid::Uuid::new_v4();
+    restart
+        .request_for(std::process::id(), Some(request.to_string()))
+        .unwrap();
+    assert!(!restart.finish(Some("unrelated"), None).unwrap());
+    assert!(!*shutdown.borrow());
+    let ack: Value = f
+        .request(reqwest::Method::POST, "horizon/messages")
+        .json(&json!({"text":"from browser","request_id":request}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    f.idle(ack["session_id"].as_str().unwrap()).await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), shutdown.changed())
+        .await
+        .expect("browser reply did not complete restart")
+        .unwrap();
+    assert!(restart.receipt().unwrap().is_none());
+    assert!(!f.data.path().join("restart-request.json").exists());
+}
+
+#[tokio::test]
+async fn horizon_restart_waits_for_telegram_delivery() {
+    use crate::gateway::{IncomingMessage, InterfaceId};
+    let root = tempfile::tempdir().unwrap();
+    let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
+    f.request(reqwest::Method::POST, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let restart = f.owner.restart.as_ref().unwrap();
+    let shutdown = restart.subscribe();
+
+    let mut msg = IncomingMessage::new(InterfaceId("telegram:main".into()), "42", "from phone");
+    msg.telegram_sender_id = Some(42);
+    let session = f.owner.telegram_input(&msg).await.unwrap().unwrap();
+    let request: String = f
+        .sessions
+        .with_connection(|db| {
+            Ok(db.query_row("SELECT request_id FROM horizon_requests", [], |r| r.get(0))?)
+        })
+        .await
+        .unwrap();
+    restart
+        .request_for(std::process::id(), Some(request))
+        .unwrap();
+    f.idle(&session).await;
+    assert!(
+        f.owner
+            .publish_telegram_replies(|_| async { anyhow::bail!("offline") })
+            .await
+            .is_err()
+    );
+    assert!(!*shutdown.borrow());
+    f.owner
+        .publish_telegram_replies(|_| async { Ok(crate::MessageId("55".into())) })
+        .await
+        .unwrap();
+    assert!(*shutdown.borrow());
+    let receipt = restart.receipt().unwrap().unwrap();
+    assert_eq!(receipt.message_id, "55");
+    assert_eq!(receipt.conversation_id, "42");
 }

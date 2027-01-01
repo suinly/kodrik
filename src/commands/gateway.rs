@@ -25,6 +25,10 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
     }
     let control = crate::web::gateway_control::GatewayControl::new();
     let users = std::sync::Arc::new(crate::users::UserSpaces::new(config, &data, app.clone()));
+    let restart = std::sync::Arc::new(crate::gateway::restart::RestartCoordinator::new(
+        data.clone(),
+    ));
+    let mut requested = restart.subscribe();
     let mut web_chat = None;
     let web_server = match crate::web::Settings::from_config(&config.web)? {
         Some(settings) => {
@@ -38,13 +42,14 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
                 listener.local_addr()?,
                 settings.base_url
             );
-            let chat = crate::web::chat::Chat::new(&app.agent_runner, &data)
+            let mut chat = crate::web::chat::Chat::new(&app.agent_runner, &data)
                 .await?
                 .with_event_stream_limit(config.web.max_event_streams_per_user)?
                 .with_datasets(app.datasets.clone())
                 .with_users(users.clone())
                 .with_push(settings.clone(), crate::web::auth::AuthStore::new(&data))
                 .await?;
+            chat.restart = Some(restart.clone());
             chat.recover_users().await?;
             web_chat = Some(chat.clone());
             Some((
@@ -65,9 +70,6 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
         }
         None => None,
     };
-    let restart = std::sync::Arc::new(crate::gateway::restart::RestartCoordinator::new(
-        data.clone(),
-    ));
 
     let proactive_recipient = config
         .companion
@@ -126,6 +128,11 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
     tokio::pin!(work);
     let outcome = tokio::select! {
         result=&mut work=>{result.map(|_| false)},
+        // The service supervisor starts the upgraded binary. Web-only mode has no gateway loop.
+        Ok(_)=requested.wait_for(|ready| *ready), if config.gateway.is_empty()=>{
+            app.agent_runner.suspend();
+            work.await.map(|_| false)
+        },
         _=control.wait()=>{
             log::info!("Suspending gateway for web-requested restart");
             app.agent_runner.suspend();
