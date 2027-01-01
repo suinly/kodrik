@@ -115,6 +115,7 @@ async function run(){
       return assert.deepEqual(errors,[])
     }
     if(process.argv.includes('--branch')){
+      await msg.fill('Main draft')
       await page.getByRole('button',{name:'Действия с перепиской'}).click()
       await page.getByRole('button',{name:'Новая ветка',exact:true}).click({timeout:1500})
       await page.getByPlaceholder('Первое сообщение в ветке').fill('Привет из ветки')
@@ -122,6 +123,13 @@ async function run(){
       await page.getByRole('button',{name:/Назад к диалогу: Привет из ветки/}).waitFor({timeout:2000})
       await page.locator('article .me').filter({hasText:'Привет из ветки'}).waitFor()
       await page.locator('article .assistant').filter({hasText:'Synthetic local response'}).first().waitFor()
+      await msg.fill('Thread draft')
+      await page.goBack()
+      await page.getByPlaceholder('Написать Кодрику').waitFor({timeout:2000})
+      assert.equal(await msg.inputValue(),'Main draft')
+      await page.goForward()
+      await page.getByPlaceholder('Ответить в ветке').waitFor({timeout:2000})
+      assert.equal(await msg.inputValue(),'Thread draft')
       await page.getByRole('button',{name:/Назад к диалогу/}).click()
       await page.getByRole('button',{name:/Открыть ветку: Привет из ветки/}).first().waitFor()
       assert.equal(posts,1)

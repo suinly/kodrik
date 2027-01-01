@@ -36,7 +36,8 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 
 - [x] Run synthetic routing and projection tests for: concurrent tasks, unrelated input, resuming an old thread, ambiguous replies and feed filtering.
 - [ ] Verify web ↔ private Telegram handoff, duplicate and expired responses, access boundaries, link revocation and unaffected TUI/group behavior.
-- [ ] Restart the Gateway during work; verify recovery without duplicate actions, Back navigation, drafts and reversible enrollment.
+- [x] Verify browser Back/Forward between the main conversation and a thread with independent drafts in the same tab.
+- [ ] Restart the Gateway during work; verify recovery without duplicate actions and reversible enrollment.
 - [x] Run hosted chat and read sync in Chromium, Firefox and WebKit.
 - [ ] Test physical iPhone Safari with keyboard and IME. Check narrow screens, keyboard-only use, contrast, reduced motion, visible errors, offline recovery and legacy fallback.
 

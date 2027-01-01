@@ -262,7 +262,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   rows.setAttribute('aria-live','off') // Announce new events only, not history or search jumps.
   attachments.classList.add('previews')
   const unread = button('Новое сообщение ↓',()=>{
-    if(current.id) navigate(main)
+    if(current.id) return backToMain(true)
     feed.scrollTop=feed.scrollHeight
     feed.focus({preventScroll:true})
     markRead()
@@ -1023,10 +1023,34 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     } else if(follow) feed.scrollTop = feed.scrollHeight
     position()
   }
-  function navigate(v,target) {
+  // Keep drafts, thread IDs and message text out of browser history.
+  let returning = false, jumpOnReturn = false
+  function backToMain(jump=false,target) {
+    if(returning || !current.id) return
+    returning = true
+    main.target = target
+    jumpOnReturn = jump
+    history.back()
+  }
+  window.addEventListener('popstate',event=>{
+    returning = false
+    const key = event.state?.horizonView
+    const v = key && [...views.values()].find(view=>view.historyKey===key)
+    navigate(v||main,v?undefined:main.target,true)
+    if(jumpOnReturn && current===main) unread.click()
+    jumpOnReturn = false
+  },{signal:lifetime.signal})
+  function navigate(v,target,restoring=false) {
     if(closed || !v) return
     current.journal.compose(msg.value,current.journal.reply())
     if(current!==v) {
+      if(!restoring) {
+        if(!v.id) return backToMain(false,target)
+        v.historyKey ??= crypto.randomUUID()
+        const state = {...history.state,horizonView:v.historyKey}
+        if(current.id) history.replaceState(state,'')
+        else history.pushState(state,'')
+      }
       current.offset = feed.scrollTop
       current.anchor = rows.contains(document.activeElement)?document.activeElement:null
     }
@@ -1052,12 +1076,12 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     render(v,true)
     poll()
   }
-  home.onclick = ()=>navigate(main)
+  home.onclick = ()=>backToMain()
   document.onkeydown = e=>{
     if(e.isComposing || confirmDisable.open || choice.open || dialog.open || document.querySelector(':popover-open')) return
     if(e.key!=='Escape' || e.repeat || e.defaultPrevented) return
     if(current.replyEvent) setReply(null)
-    else if(current.id) navigate(main)
+    else if(current.id) backToMain()
   }
   async function deliver(payload,files,node) {
     const origin = current

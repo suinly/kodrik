@@ -262,6 +262,12 @@ isolation and reversible enrollment. Firefox revision 1555 failed before navigat
 Restart during model streaming recovered the original run with one visible answer;
 the model was called twice. This does not prove exactly-once external actions.
 
+2027-01-01: Adding `--branch` to the hosted commands above verified explicit
+thread creation, browser Back/Forward with independent in-memory drafts, and
+return via the header without another submission in Chromium 159, WebKit 27.2
+and Firefox 157. The client suite also verifies focus on a main-feed search
+result selected from a thread. Drafts are not persisted across reloads.
+
 2027-01-01: Chromium 159.0.8154.113, Firefox 157.0 and WebKit 27.2 passed both
 hosted scenarios. On this Mac the temporary `CFFIXED_USER_HOME` above resolved
 Firefox startup. Append `--read-sync` to each hosted command for the second test:
