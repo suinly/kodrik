@@ -225,3 +225,62 @@ async fn horizon_stale_telegram_reply_after_web_answer_cannot_resume_another_que
         "{after}"
     );
 }
+
+#[tokio::test]
+async fn horizon_reserved_main() {
+    let f = Fixture::configured(None, "127.0.0.1:0").await;
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let (thread, session) = start(&f).await;
+        let run = wait_run(&f, &thread).await;
+        held.push((thread, session, run));
+    }
+    let queued = json!({"request_id":Uuid::new_v4(),"text":"queued task","new_thread":true});
+    let fourth = post(&f, "horizon/messages", queued.clone()).await;
+    let main = post(
+        &f,
+        "horizon/messages",
+        json!({"request_id":Uuid::new_v4(),"text":"да"}),
+    )
+    .await;
+    assert!(main["thread_id"].is_null());
+    f.idle(main["session_id"].as_str().unwrap()).await;
+    let page = feed(&f).await;
+    let events = page["events"].as_array().unwrap();
+    assert!(
+        events.iter().any(|e| e["thread_id"].is_null()
+            && e["kind"] == "assistant"
+            && !e["body"].as_str().unwrap().is_empty()),
+        "{page}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["thread_id"] == fourth["thread_id"] && e["kind"] == "outcome")
+    );
+    for (thread, _, run) in &held {
+        assert!(
+            page["active_runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["thread_id"] == *thread && r["run_id"] == *run)
+        );
+    }
+    for (thread, session, run) in held {
+        assert_eq!(stop(&f, &thread, &run).await, 202);
+        f.idle(&session).await;
+    }
+    f.idle(fourth["session_id"].as_str().unwrap()).await;
+    let replay = post(&f, "horizon/messages", queued).await;
+    assert_eq!(replay["message_id"], fourth["message_id"]);
+    assert_eq!(
+        feed(&f).await["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["thread_id"] == fourth["thread_id"] && e["kind"] == "outcome")
+            .count(),
+        1
+    );
+}

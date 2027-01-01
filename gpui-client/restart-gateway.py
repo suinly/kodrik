@@ -22,11 +22,32 @@ class Model(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
         self.end_headers()
         # Title generation also uses this endpoint. Count only the marked turn.
-        marked = 'Restart turn' in json.dumps(payload['messages'])
+        messages = json.dumps(payload['messages'])
+        if not stream and 'criteria' in messages and 'branch_restart' in messages:
+            verdict = {'choices': [{'id': 'branch_restart', 'choice': 'safe'}]}
+            reply = {'role': 'assistant', 'content': json.dumps(verdict)}
+            self.wfile.write(json.dumps({'choices': [{'index': 0, 'message': reply, 'finish_reason': 'stop'}]}).encode())
+            return
+        if 'Delegate restart' in messages and 'Horizon worker' not in messages and 'branch_restart' not in messages and any(
+                t.get('function', {}).get('name') == 'create_thread' for t in payload.get('tools', [])):
+            args = {'title':'Restart check', 'task':'Restart turn', 'message':'Checking now'}
+            call = {'index':0, 'id':'branch_restart', 'type':'function',
+                    'function':{'name':'create_thread', 'arguments':json.dumps(args)}}
+            delta = {'role':'assistant', 'tool_calls':[call]}
+            data = json.dumps({'choices':[{'index':0,'delta':delta,'finish_reason':'tool_calls'}]}).encode()
+            self.wfile.write(b'data: ' + data + b'\n\ndata: [DONE]\n\n')
+            return
+        review = 'Internal Horizon completion' in messages and 'Recovered reply' in messages
+        marked = any(m.get('role') == 'user' and m.get('content') == 'Restart turn'
+                     for m in payload['messages']) or ('Horizon worker' in messages and 'Restart turn' in messages)
         if marked:
             attempts.append(bool(stream))
         interrupt = marked and len(attempts) == 1
         text = 'Recovered reply' if marked else 'Seed reply'
+        if 'Weather check' in messages:
+            text = 'Sunny'
+        if review:
+            text = 'Reviewed result'
         if interrupt:
             text = 'Interrupted fragment'
         if not stream:
@@ -171,3 +192,26 @@ base_url = "{origin}/"
         check(len(attempts) == 2, attempts)
         print(f"PASS: SIGKILL during {live['phase']}, same run Completed, history intact, "
               f"one final reply, same-ID replay deduplicated; model attempts (stream): {attempts}")
+
+        attempts.clear()
+        api('horizon', {})
+        task = {'request_id':str(uuid.uuid4()), 'text':'Delegate restart'}
+        ack = api('horizon/messages', task)
+        feed = 'horizon/feed'
+        page = wait_for(feed, lambda p: attempts == [True] and any(e['body'] == 'Checking now' for e in p['events']))
+        branch, = [e['thread_id'] for e in page['events'] if e['kind']=='accepted']
+        worker, = [r for r in page['active_runs'] if r['thread_id'] == branch]
+        api('horizon/messages', {'request_id': str(uuid.uuid4()), 'text': 'Weather check'})
+        page = wait_for(feed, lambda p: any(e['body'] == 'Sunny' and e['thread_id'] is None for e in p['events']))
+        check(worker in page['active_runs'] and attempts == [True], page)
+
+    with gateway():
+        page = wait_for(feed, lambda p: any(e['body']=='Reviewed result' for e in p['events']))
+        check(api('horizon/messages', task)['message_id']==ack['message_id'], page)
+        events = api(feed)['events']
+        check([e['thread_id'] for e in events if e['kind']=='accepted']==[branch], events)
+        result, = [e for e in events if e['body']=='Reviewed result']
+        check(result['reply']['id']==ack['message_id'], result)
+        check([link['thread_id'] for link in result['links']] == [branch], result)
+        check(len(attempts) == 2, attempts)
+        print('PASS: worker restart, one branch and one reviewed reply to the original request')

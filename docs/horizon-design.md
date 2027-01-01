@@ -8,7 +8,7 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 
 **Next: responsive conversation, then finish cross-device notifications and acceptance.** Work in this order: **3 → 3a → 4 → 5 → 1 → 2**. These numbers refer to the remaining work below, not the original delivery milestones. Both background projects, including experiments, are deferred until items 3, 3a, 4 and 5 are complete.
 
-### Delivery status through `1211d41`
+### Delivery status through `8b4449e`
 
 - [x] Milestone 0: isolated hybrid browser preview. Remaining browser and device checks are in item 5.
 - [x] Milestone 1: authenticated test Gateway, history, streaming, targeted stop, reconnect and retry handling.
@@ -25,14 +25,15 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 - [x] Verify file chips, PNG preview and removal, and retry after a failed multipart request. Hosted Chromium also checks PNG decoding under the Gateway CSP.
 - [x] Check pagination, search jumps, reading position after image reflow and return via the unread button at 375×760. Repeat on other engines in item 5.
 
-**3a. Responsive conversation — approved design, not yet implemented**
+**3a. Responsive conversation — implemented, acceptance in progress**
 
 Answer conversational requests directly. Every delegation, including an explicit request to use a subagent for a trivial action, creates a visible branch immediately. Keep worker output in the branch. Once the acknowledgement and worker outcome are durable, Kodrik replies to the original request in main. There is no elapsed-time threshold.
 
-- [ ] Acknowledge durable admission promptly with one named link. Stay in main. Reserve foreground capacity even under load.
+- [x] Acknowledge durable admission promptly with one named link. Stay in main. Reserve foreground capacity even under load.
 - [ ] Run independent tasks concurrently. Keep details in threads; surface questions, material changes and concise results in main.
 - [ ] Support status, amendments and cancellation conversationally; clarify ambiguous targets.
-- [ ] Prove that a second question is answered while the first task is still blocked, including after an unexpectedly slow lookup. Local implementation plan: `docs/superpowers/plans/2027-01-01-horizon-responsive.md`.
+- [x] Verify that main answers while three branches are blocked and a fourth is queued (`horizon_reserved_main`).
+- [ ] Verify foreground responsiveness after an unexpectedly slow lookup. Local implementation plan: `docs/superpowers/plans/2027-01-01-horizon-responsive.md`.
 
 **4. Proactive notifications**
 
@@ -46,7 +47,8 @@ Answer conversational requests directly. Every delegation, including an explicit
 - [x] Run synthetic routing and projection tests for: concurrent tasks, unrelated input, resuming an old thread, ambiguous replies and feed filtering.
 - [ ] Verify shared main context and channel-local delivery for web and private owner Telegram, duplicate and expired responses, access boundaries, link revocation and unaffected TUI/group behavior.
 - [x] Verify browser Back/Forward between the main conversation and a thread with independent drafts in the same tab.
-- [ ] Restart the Gateway during work; verify recovery without duplicate actions and reversible enrollment.
+- [x] Restart the sandbox Gateway during generation in main and in a delegated branch. Verify one branch and one reviewed reply linked to the original request after replay (`gpui-client/restart-gateway.py`).
+- [ ] Verify recovery around external side effects. A retried model call is not proof of exactly-once tool execution.
 - [x] Run hosted chat and read sync in Chromium, Firefox and WebKit.
 - [ ] Test physical iPhone Safari with keyboard and IME. Check narrow screens, keyboard-only use, contrast, reduced motion, visible errors, offline recovery and legacy fallback.
 
