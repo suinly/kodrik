@@ -79,7 +79,13 @@ pub(crate) fn checkpoint(
                 )
                 .optional()?
                 .unwrap_or(false);
-            if suppress_push {
+            // Horizon submits Telegram input through the web worker.
+            if suppress_push || (db.table_exists(None, "horizon_requests")? && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM submissions s JOIN horizon_requests h
+                 ON h.request_id=s.request_id AND h.session_id=s.conversation_id
+                 WHERE s.id=?1 AND CASE WHEN json_valid(h.input) THEN json_extract(h.input,'$.telegram') END IS NOT NULL)",
+                [id], |r| r.get::<_,bool>(0),
+            )?) {
                 return Ok(());
             }
         }

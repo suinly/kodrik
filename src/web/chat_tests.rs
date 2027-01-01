@@ -5217,6 +5217,25 @@ async fn horizon_telegram_shares_main_and_delivers_only_origin() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    f.sessions
+        .with_connection(|db| {
+            db.execute(
+                "INSERT INTO web_push_subscriptions VALUES('device','hash','{}','ru')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let pushes = || {
+        f.sessions.with_connection(|db| {
+            Ok(
+                db.query_row("SELECT count(*) FROM web_push_queue", [], |r| {
+                    r.get::<_, i64>(0)
+                })?,
+            )
+        })
+    };
     let mut msg = IncomingMessage::new(InterfaceId("telegram:main".into()), "42", "from phone");
     msg.telegram_sender_id = Some(7);
     assert!(f.owner.telegram_input(&msg).await.unwrap().is_none());
@@ -5226,6 +5245,11 @@ async fn horizon_telegram_shares_main_and_delivers_only_origin() {
     msg.is_group = false;
     let session = f.owner.telegram_input(&msg).await.unwrap().unwrap();
     f.idle(&session).await;
+    assert_eq!(
+        pushes().await.unwrap(),
+        0,
+        "Telegram reply duplicated to Web Push"
+    );
     assert_eq!(
         f.owner.telegram_input(&msg).await.unwrap().unwrap(),
         session
@@ -5242,6 +5266,9 @@ async fn horizon_telegram_shares_main_and_delivers_only_origin() {
             .unwrap();
         assert_eq!(ack["session_id"], session);
         f.idle(&session).await;
+        if text == "from browser" {
+            assert_eq!(pushes().await.unwrap(), 1);
+        }
     }
     let page: Value = f
         .request(Method::GET, "horizon/feed")

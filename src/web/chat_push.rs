@@ -323,10 +323,14 @@ impl Chat {
                 WHERE q.event_id=?1 AND q.endpoint=?2 AND s.session_hash=?3",
                 params![event,endpoint,hash],|r|r.get(0)).optional()?;
             let Some(root) = root else { return Ok(None); };
-            Ok(Some(db.prepare("SELECT DISTINCT session_hash FROM web_push_presence WHERE session_id=?1 AND updated_at>?2")?
-                .query_map(params![root,now.max(chrono::Utc::now().timestamp())-45],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?))
+            // The service worker opens /app/chat without an id for Horizon.
+            let horizon = db.table_exists(None,"horizon_routes")? && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM horizon_routes WHERE session_id=?1)",
+                [&root], |r| r.get::<_,bool>(0))?;
+            Ok(Some((horizon,db.prepare("SELECT DISTINCT session_hash FROM web_push_presence WHERE session_id=?1 AND updated_at>?2")?
+                .query_map(params![root,now.max(chrono::Utc::now().timestamp())-45],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?)))
         }).await?;
-        let Some(viewers) = viewers else {
+        let Some((horizon, viewers)) = viewers else {
             return Ok(());
         };
         let auth = push.auth.clone();
@@ -356,8 +360,7 @@ impl Chat {
             return self.finish_push(row).await;
         }
         let subscription: Subscription = serde_json::from_slice(&row.subscription)?;
-        let mut payload =
-            json!({"session_id":row.session,"event_id":row.event,"locale":row.locale});
+        let mut payload = json!({"session_id":(!horizon).then_some(&row.session),"event_id":row.event,"locale":row.locale});
         if let Some(context) = approval_context {
             payload["approval_context"] = context;
         }

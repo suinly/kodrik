@@ -411,6 +411,25 @@ async fn sender_encrypts_generic_payload_retries_temporarily_and_removes_expired
         json!({"session_id":"personal","event_id":"one","locale":"ru"})
     );
     drop(received_guard);
+    chat.sessions
+        .with_connection(|db| {
+            db.execute_batch(
+                "CREATE TABLE horizon_routes(timeline_id TEXT,target TEXT,session_id TEXT UNIQUE);
+        INSERT INTO horizon_routes VALUES('timeline','','personal');",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    seed(&chat, &token, &endpoint, "horizon", now + 60).await;
+    chat.push_tick(now + 60).await.unwrap();
+    let body = received.lock().await[2].1.to_vec();
+    let payload =
+        web_push_native::decrypt(body, &secret, &Auth::clone_from_slice(&[8; 16])).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),
+        json!({"session_id":null,"event_id":"horizon","locale":"ru"})
+    );
     seed(&chat, &token, &endpoint, "two", now + 61).await;
     status.store(410, std::sync::atomic::Ordering::Relaxed);
     chat.push_tick(now + 61).await.unwrap();

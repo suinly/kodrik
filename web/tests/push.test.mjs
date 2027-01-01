@@ -81,3 +81,10 @@ test('malformed push still shows a generic notification; click cannot leave the 
   }
   assert.deepEqual(w.opened,Array(3).fill('https://example.com/kodrik/app/chat'))
 })
+
+test('Horizon notifications open the new chat without a legacy session id',async()=>{
+  const w=await worker()
+  await w.fire('push',{data:{json:()=>({session_id:null,event_id:'reply'})}})
+  await w.fire('notificationclick',{notification:{close(){},data:w.shown[0][1].data}})
+  assert.deepEqual(w.opened,['https://example.com/kodrik/app/chat'])
+})
