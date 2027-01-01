@@ -4,18 +4,18 @@ import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {openPreview} from './preview.mjs'
 
-test('unified opt-in, private Telegram questions, pagination, thread search, drafts and explicit retry', async t=>{
+test('unified opt-in, web questions, pagination, thread search, drafts and explicit retry', async t=>{
   const id = ()=>crypto.randomUUID(), timeline_id=id(), thread=id()
   let enrolled=false, denied=false
-  let available=true, enabled=false, empty=false
-  const preferences=[]
+  let empty=false
   const writes=[], errors=[], answers=[]
   const question={id:id(),thread_id:thread,thread_title:'Board',prompt:'Which plan?',options:['Alpha','Beta']}
   const another={...question,id:id(),prompt:'Any notes?',options:[]}
   let questions=[]
   const event=(seq,body,kind,thread_id=null)=>({seq,id:id(),body,kind,thread_id,thread_title:thread_id?'Board':null,created_at:seq})
-  const branch=event(2,'Accepted','accepted',thread)
-  const feed=[event(1,'Welcome','assistant'),branch], detail=[branch,event(3,'Secret progress','progress',thread)]
+  const welcome=event(1,'Welcome','assistant')
+  const branch={...event(2,'Accepted','accepted',thread),parent_answer:welcome.id}
+  const feed=[welcome,branch], detail=[branch,event(3,'Secret progress','progress',thread)]
   const server=createServer(async(req,res)=>{
     const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
     const json=data=>res.end(JSON.stringify(data))
@@ -31,15 +31,7 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
       case '/api/chat/sessions':return json([])
       case '/api/chat/horizon':
         if(req.method==='POST') enrolled=true
-        return json({timeline_id:enrolled?timeline_id:null,telegram_available:enrolled&&available,telegram_questions:enabled})
-      case '/api/chat/horizon/telegram':{
-        let data='';for await(const chunk of req)data+=chunk
-        const payload=JSON.parse(data)
-        preferences.push([req.method,payload])
-        if(preferences.length===2){res.statusCode=503;return res.end()}
-        enabled=payload.enabled
-        return json({telegram_questions:enabled})
-      }
+        return json({timeline_id:enrolled?timeline_id:null})
       case '/api/chat/horizon/feed':{
         const source=empty?[]:q.get('thread')===thread?detail:feed
         const i=source.findIndex(e=>e.id===q.get('after'))+1
@@ -68,51 +60,40 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
   await page.getByText('Включить Горизонт').waitFor()
   assert.equal(enrolled,false)
   await click('Включить Горизонт')
-  await page.locator('article').getByText(/Accepted/).waitFor()
+  await page.locator('article').getByRole('button',{name:'Открыть ветку: Board'}).waitFor()
   const actions='Действия с перепиской'
-  const toggle=page.getByRole('switch',{name:/Вопросы в Telegram/})
   await click(actions)
-  assert.equal(await toggle.getAttribute('aria-checked'),'false')
-  assert.deepEqual(preferences,[])
+  assert.equal(await page.locator('#options').getByText('Новая ветка',{exact:true}).count(),0)
   assert.equal(await page.locator('#options').evaluate(n=>n.getBoundingClientRect().left>=0 && n.scrollWidth<=n.clientWidth),true)
-  await toggle.press('Space')
-  await page.getByRole('switch',{checked:true}).waitFor()
   empty=true
   await page.reload()
   await click(actions)
-  assert.equal(await toggle.getAttribute('aria-checked'),'true')
-  await toggle.click()
-  await page.getByText(/Не удалось изменить/).waitFor()
-  assert.equal(await toggle.getAttribute('aria-checked'),'true')
-  await toggle.click()
-  await page.getByRole('switch',{checked:false}).waitFor()
-  assert.deepEqual(preferences,[['PUT',{enabled:true}],['PUT',{enabled:false}],['PUT',{enabled:false}]])
-  available=empty=false
+  await page.getByRole('button',{name:'Отключить Горизонт'}).waitFor()
+  empty=false
   await page.reload()
-  await page.locator('article').getByText(/Accepted/).waitFor()
+  await page.locator('article').getByRole('button',{name:'Открыть ветку: Board'}).waitFor()
   await click(actions)
-  assert.equal(await toggle.count(),0)
   await page.keyboard.press('Escape')
   const msg=page.locator('#msg')
   await msg.fill('draft')
   await click('Поиск')
   await page.getByRole('searchbox').fill('secret')
   await click(/Board · Secret/)
-  await msg.fill('thread draft')
+  const threadMsg=page.locator('.thread-pane textarea')
+  await threadMsg.fill('thread draft')
   await page.goBack()
   await page.getByPlaceholder('Написать Кодрику').waitFor({timeout:1500})
   assert.equal(await msg.inputValue(),'draft')
   await page.goForward()
   await page.getByPlaceholder('Ответить в ветке').waitFor({timeout:1500})
-  assert.equal(await msg.inputValue(),'thread draft')
+  assert.equal(await threadMsg.inputValue(),'thread draft')
+  await click(/Назад/)
   await click('Поиск')
   await page.getByRole('searchbox').fill('Welcome')
   await click(/Welcome/)
   await page.locator('article [role=group]:focus').filter({hasText:'Welcome'}).waitFor({timeout:1500})
   assert.equal(await msg.inputValue(),'draft')
-  assert.doesNotMatch(await page.locator('article').innerText(),/Secret/)
-  await click(/Открыть ветку/)
-  assert.equal(await msg.inputValue(),'thread draft')
+  assert.doesNotMatch(await page.locator('#app article').innerText(),/Secret/)
   {
     const name=/Поиск/
     const action=page.getByRole('button',{name}).first()
@@ -127,19 +108,21 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
     assert.equal(after.backgroundColor,before.backgroundColor)
     assert.notEqual(after.color,before.color)
   }
+  await click(/Открыть ветку/)
+  assert.equal(await threadMsg.inputValue(),'thread draft')
   const progressRow=page.locator('article [role=group]').filter({hasText:'Secret progress'})
   await progressRow.press('Enter')
   const cancelReply=page.getByRole('button',{name:'Убрать цитату'})
   await cancelReply.waitFor({timeout:2000})
-  await msg.dispatchEvent('compositionstart')
-  await msg.press('Escape')
-  await msg.dispatchEvent('compositionend')
+  await threadMsg.dispatchEvent('compositionstart')
+  await threadMsg.press('Escape')
+  await threadMsg.dispatchEvent('compositionend')
   assert.ok(await cancelReply.isVisible())
-  await msg.press('Escape')
+  await threadMsg.press('Escape')
   assert.ok(await progressRow.isVisible(),'Escape should cancel the quote before leaving the thread')
   assert.ok(!await cancelReply.isVisible())
-  assert.equal(await msg.inputValue(),'thread draft')
-  assert.ok(await msg.evaluate(el=>el===document.activeElement))
+  assert.equal(await threadMsg.inputValue(),'thread draft')
+  assert.ok(await threadMsg.evaluate(el=>el===document.activeElement))
   await progressRow.hover()
   assert.equal(await progressRow.getByRole('button',{name:/Ответить/}).count(),0)
   const {x,y}=await progressRow.boundingBox()
@@ -151,14 +134,14 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
   assert.ok(!await cancelReply.isVisible())
   await progressRow.press('Enter')
   assert.ok(await page.locator("form").getByText("Secret progress").isVisible())
-  await msg.press('Enter')
+  await threadMsg.press('Enter')
   await click('Повторить отправку')
   await page.locator('article').getByText(/Received/).waitFor()
   assert.equal(writes.length,2)
   assert.deepEqual(writes[0],writes[1])
   assert.equal(writes[0].thread,thread)
   assert.equal(writes[0].reply_to,detail[1].id)
-  await msg.fill('keep this')
+  await threadMsg.fill('keep this')
   questions=[question,another]
   const input=page.getByRole('textbox',{name:'Which plan?'})
   await input.fill('custom')
@@ -177,11 +160,11 @@ test('unified opt-in, private Telegram questions, pagination, thread search, dra
   questions.push({...question,id:id(),prompt:'Still open?'})
   await page.getByText('Still open?').waitFor()
   assert.equal(await input.count()+await notes.count(),0)
-  assert.equal(await msg.inputValue(),'keep this')
+  assert.equal(await threadMsg.inputValue(),'keep this')
   assert.deepEqual(answers,[['POST',question.id,{kind:'choice',index:1}],['POST',another.id,{kind:'text',text:'some notes'}]])
   denied=true
   await page.getByText(/Доступ закрыт/).waitFor()
-  assert.equal(await page.locator('article').innerText(),'')
+  assert.equal(await page.locator('#app article').innerText(),'')
   assert.equal(await page.getByText('Still open?').count(),0)
   assert.deepEqual(errors,[])
 })
@@ -190,7 +173,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   const id = ()=>crypto.randomUUID(), timeline_id=id()
   const tasks=['Board','Weather'].map(title=>({thread_id:id(),run_id:id(),title}))
   const events=Array.from({length:220},(_,i)=>({id:id(),seq:i+1,kind:'assistant',body:`History ${i}`}))
-  const branch={id:id(),seq:221,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
+  const branch={id:id(),seq:221,parent_answer:events.at(-1).id,thread_id:tasks[0].thread_id,thread_title:'Board',kind:'accepted',body:'Started'}
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
   const photo=`/api/chat/sessions/${id()}/attachments/3/tool_images/0`
   Object.assign(events[211],{kind:'user',body:'Sunset\n📷 Изображение',images:['..'+photo,'https://example.org'+photo],caption:'Sunset'})
@@ -268,6 +251,8 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   }
   const initialRead=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
   await click('Открыть единый диалог')
+  await page.getByRole('button',{name:'Открыть ветку: Board'}).waitFor()
+  await page.locator('#app main').evaluate(n=>n.scrollTop=n.scrollHeight)
   await initialRead
   assert.equal(await page.locator('article h2').count(),1)
   assert.equal(await page.locator('article h2 [data-emotion=worried]').count(),1)
@@ -297,8 +282,8 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
     return row.getBoundingClientRect().top-before
   })
   assert.ok(Math.abs(shift)<2,`reading position shifted by ${shift}px`)
-  await page.locator('main').evaluate(el=>el.scrollTop=el.scrollHeight)
-  assert.deepEqual(reads,[{event_id:branch.id}])
+  await page.locator('#app main').evaluate(el=>el.scrollTop=el.scrollHeight)
+  assert.deepEqual(reads,[{event_id:branch.parent_answer}])
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   assert.ok(await rows.count()<=100)
   await click('Загрузить более ранние сообщения')
@@ -325,12 +310,12 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await click('Убрать: remove.txt')
   await msg.fill('continue')
   await click('Открыть ветку: Board')
-  assert.equal(await page.getByText('Убрать: one.txt').count(),0)
-  await msg.fill('local draft')
+  assert.equal(await page.locator('.thread-pane').getByText('Убрать: one.txt').count(),0)
+  await page.locator('.thread-pane textarea').fill('local draft')
   await click(/Назад/)
   assert.equal(await msg.inputValue(),'continue')
   await page.getByText('Убрать: one.txt').waitFor()
-  await page.getByText('Остановить: Weather').waitFor()
+  assert.equal(await page.getByRole('button',{name:'Открыть ветку: Board'}).getAttribute('aria-description'),'В работе')
   await msg.press('Enter')
   await click('Отмена')
   assert.equal(writes.length,0)
@@ -352,8 +337,13 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   assert.equal(writes[2].payload.independent,true)
   assert.equal(writes[2].payload.thread,undefined)
   assert.equal(writes[2].payload.text,'')
-  await click('Остановить: Board')
-  await page.getByText('Остановить: Weather').waitFor({state:'hidden'})
+  await click('Открыть ветку: Board')
+  const threadMsg=page.locator('.thread-pane textarea')
+  assert.equal(await threadMsg.inputValue(),'local draft')
+  await threadMsg.fill('')
+  await click('Остановить ответ')
+  await page.getByRole('button',{name:'Остановить ответ'}).waitFor({state:'hidden'})
+  await click(/Назад/)
   assert.deepEqual(stops,[`${base}/threads/${tasks[0].thread_id}/runs/${tasks[0].run_id}/stop`])
   await msg.fill('not lost')
   await page.context().setOffline(true)
@@ -361,7 +351,7 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await page.context().setOffline(false)
   await page.getByText(/Нет связи/).waitFor({state:'hidden'})
   assert.equal(await msg.inputValue(),'not lost')
-  await page.locator('main').evaluate(n=>n.scrollTop=0)
+  await page.locator('#app main').evaluate(n=>n.scrollTop=0)
   await page.waitForFunction(()=>{
     const canvas=document.querySelector('body>canvas')
     const main=document.querySelector('main')
@@ -371,17 +361,17 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   events.push(event)
   unread=1
   await poll()
-  await page.getByText('Новое сообщение ↓').waitFor()
+  await page.getByRole('button',{name:'Новое сообщение ↓'}).waitFor()
   assert.equal(await page.getByText(/^(Новое:|Непрочитано:|К новым сообщениям)/).count(),0)
   assert.equal(reads.length,1)
   unread=0 // The other device read through the outcome.
   await poll()
-  await page.getByText('Новое сообщение ↓').waitFor({state:'hidden',timeout:1200})
+  await page.getByRole('button',{name:'Новое сообщение ↓'}).waitFor({state:'hidden',timeout:1200})
   assert.equal(await page.title(),'Горизонт · Кодрик')
   events.push({...event,id:id(),seq:223,source:'telegram',kind:'assistant',thread_id:null,body:'Already delivered'})
   unread=1
   await poll()
-  await page.getByText('Новое сообщение ↓').waitFor()
+  await page.getByRole('button',{name:'Новое сообщение ↓'}).waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   const approval={...tasks[0],session_id:id(),approval_required:true}
   runs=[approval]
@@ -392,44 +382,45 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   echo=true
   questions=[{id:id(),prompt:'Next?',options:[]}]
   await poll()
-  await page.getByText('Next?').waitFor()
+  await page.locator('#app').getByText('Next?').waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
   const read=page.waitForResponse(r=>r.url().endsWith('/horizon/read'))
   await click('Новое сообщение ↓')
   await read
   assert.deepEqual(reads.at(-1),{event_id:events.at(-1).id})
   echo=false
+  questions=[]
   events.push({id:id(),seq:224,kind:'assistant',body:'Already visible'})
   unread=1
   await poll()
-  await page.locator('article').getByText(/^Already visible/).waitFor()
+  await page.locator('#app article').getByText(/^Already visible/).waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
-  questions=[]
   runs=[live]
   await msg.fill('')
   await poll()
-  await page.locator('[data-streaming]').waitFor()
+  await page.locator('#app [data-streaming]').waitFor()
   await click('Остановить ответ')
   await page.getByRole('button',{name:'Остановить ответ'}).waitFor({state:'hidden'})
-  assert.ok(await page.locator('article').getByText('Partial reply').isVisible(),'keep preview until history catches up')
+  assert.ok(await page.locator('#app article').getByText('Partial reply').isVisible(),'keep preview until history catches up')
   events.push({id:id(),seq:225,kind:'assistant',body:'Partial reply',stopped:true})
   await poll()
-  await page.locator('.stopped').waitFor()
-  assert.equal(await page.locator('article').getByText('Partial reply').count(),1)
+  await page.locator('#app .stopped').waitFor()
+  assert.equal(await page.locator('#app article').getByText('Partial reply').count(),1)
   const states=await page.evaluate(()=>window.states)
   for(const name of ['working','error','idle','question','done']) assert.ok(states.includes(name),states.join(','))
   assert.deepEqual(errors,[])
 })
 
-test('Telegram copy consent is separate, replies stay on web, disabling returns to chat', async t=>{
+test('private Telegram shares context without toggles, replies stay on web, disabling returns to chat', async t=>{
   const id=()=>crypto.randomUUID(), timeline_id=id(), thread=id()
+  const answer=id()
   const events=[
     {seq:1,id:id(),source:'telegram',kind:'user',body:'Private message'},
-    {seq:2,id:id(),source:'telegram',kind:'assistant',body:'Private answer'},
-    {seq:3,id:id(),thread_id:thread,thread_title:'Work',kind:'accepted',body:'Task'}
+    {seq:2,id:answer,source:'telegram',kind:'assistant',body:'Private answer'},
+    {seq:3,id:id(),parent_answer:answer,thread_id:thread,thread_title:'Work',kind:'accepted',body:'Task'}
   ]
-  const base='/api/chat/horizon', changes=[], writes=[], errors=[]
-  let enrolled=false, available=true, messages=false, questions=true, deletes=0
+  const base='/api/chat/horizon', telegramRequests=[], writes=[], errors=[]
+  let enrolled=false, deletes=0
   const server=createServer(async(req,res)=>{
     const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
     const json=data=>res.end(JSON.stringify(data))
@@ -439,24 +430,20 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
     if(pathname===base) {
       if(req.method==='DELETE') {
         if(++deletes===1) return res.writeHead(503).end()
-        enrolled=messages=questions=false
+        enrolled=false
         return res.writeHead(204).end()
       }
       if(req.method==='POST') enrolled=true
-      return json({timeline_id:enrolled?timeline_id:null,telegram_available:available,
-        telegram_questions:questions,telegram_messages:messages})
+      // Even if an older gateway advertises both settings, neither switch should return.
+      return json({timeline_id:enrolled?timeline_id:null,telegram_available:true,
+        telegram_questions:false,telegram_messages:false})
     }
+    if(pathname.startsWith(base+'/telegram')) telegramRequests.push([req.method,pathname])
     if(pathname===base+'/feed') {
       const source=q.has('thread')?events.slice(-1):events
       return json({events:q.has('after')?[]:source,cursor:source.at(-1).id,questions:[]})
     }
     let body=''; for await(const chunk of req) body+=chunk
-    if(pathname===base+'/telegram/messages') {
-      changes.push([req.method,JSON.parse(body)])
-      if(changes.length===2) return res.writeHead(503).end()
-      messages=JSON.parse(body).enabled
-      return json({telegram_messages:messages})
-    }
     if(pathname===base+'/messages') {
       const payload=JSON.parse(body)
       writes.push(payload)
@@ -473,34 +460,22 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
   await page.setViewportSize({width:375,height:760})
   const click=name=>page.getByRole('button',{name,exact:typeof name==='string'}).click()
   const menu=()=>click('Действия с перепиской')
-  const copy=page.getByRole('switch',{name:'Копировать сообщения из Telegram'})
-  const ask=page.getByRole('switch',{name:'Вопросы в Telegram'})
+  const checkMenu=async()=>{
+    await menu()
+    await page.getByRole('button',{name:'Отключить Горизонт'}).waitFor()
+    assert.equal(await page.locator('#options').getByRole('switch',{includeHidden:true}).count(),0)
+    assert.equal(await page.locator('#options').getByText(/Вопросы в Telegram|Копировать сообщения из Telegram/).count(),0)
+    await page.keyboard.press('Escape')
+  }
   await click('Открыть единый диалог')
+  await page.getByText(/Telegram автоматически используют общий контекст/).waitFor()
+  assert.ok(await page.getByText(/Вопросы из веб-чата в Telegram не пересылаются/).isVisible())
   await click('Включить Горизонт')
   await page.getByText(/^Private answer/).waitFor()
-  await menu()
-  assert.equal(await ask.getAttribute('aria-checked'),'true')
-  assert.equal(await copy.getAttribute('aria-checked'),'false')
-  assert.deepEqual(changes,[])
-  await copy.press('Space')
-  await page.getByRole('switch',{name:'Копировать сообщения из Telegram',checked:true}).waitFor()
+  await checkMenu()
   await page.reload()
   await page.getByText(/^Private answer/).waitFor()
-  await menu()
-  assert.equal(await copy.getAttribute('aria-checked'),'true')
-  await copy.click()
-  await page.getByText(/Не удалось изменить/).waitFor()
-  assert.equal(await copy.getAttribute('aria-checked'),'true')
-  await copy.click()
-  await page.getByRole('switch',{name:'Копировать сообщения из Telegram',checked:false}).waitFor()
-  assert.equal(await ask.getAttribute('aria-checked'),'true')
-  assert.deepEqual(changes,[['PUT',{enabled:true}],['PUT',{enabled:false}],['PUT',{enabled:false}]])
-  available=false
-  await page.reload()
-  await page.getByText(/^Private answer/).waitFor()
-  await menu()
-  assert.equal(await page.getByRole('switch').count(),0)
-  await page.keyboard.press('Escape')
+  await checkMenu()
   assert.equal(await page.getByText('Копия из Telegram',{exact:true}).count(),0)
   const bubble=page.locator('article [role=group]').filter({hasText:'Private answer'})
   await page.setViewportSize({width:320,height:568})
@@ -533,7 +508,7 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
   await msg.press('Enter')
   await sent
   assert.equal(writes.length,1)
-  // The gateway uses the copied event ID to quote the canonical text in web context.
+  // The gateway uses the Telegram event ID to quote the canonical text in web context.
   assert.equal(writes[0].reply_to,events[1].id)
   assert.equal(writes[0].independent,undefined)
   assert.equal(writes[0].thread,undefined)
@@ -541,6 +516,7 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
   await msg.fill('private draft')
   await menu()
   await click('Отключить Горизонт')
+  await page.getByRole('dialog').getByText(/Telegram больше не будет использовать контекст Горизонта/).waitFor()
   await click('Отмена')
   assert.equal(deletes,0)
   await menu()
@@ -559,5 +535,6 @@ test('Telegram copy consent is separate, replies stay on web, disabling returns 
   await page.getByText('Normal chat').waitFor()
   assert.deepEqual(await page.evaluate(()=>JSON.parse(sessionStorage.getItem('cleanup'))),{draft:'',rows:'',switches:0})
   assert.equal(deletes,2)
+  assert.deepEqual(telegramRequests,[])
   assert.deepEqual(errors,[])
 })

@@ -22,7 +22,7 @@ async fn start(f: &Fixture) -> (String, String) {
     let task = post(
         f,
         "horizon/messages",
-        json!({"request_id":Uuid::new_v4(),"text":"Task: recovery"}),
+        json!({"request_id":Uuid::new_v4(),"text":"Task: recovery","new_thread":true}),
     )
     .await;
     let session = task["session_id"].as_str().unwrap();
@@ -156,47 +156,39 @@ fn horizon_control_recovers_same_active_run_after_restart() {
 }
 
 #[tokio::test]
-async fn horizon_stale_telegram_reply_after_web_answer_cannot_resume_another_thread() {
+async fn horizon_stale_telegram_reply_after_web_answer_cannot_resume_another_question() {
     use crate::agent::tools::ask_user::Answer;
 
     let root = tempfile::tempdir().unwrap();
     let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
-    let (a, first) = start(&f).await;
-    let (b, second) = start(&f).await;
-    f.request(Method::PUT, "horizon/telegram")
-        .json(&json!({"enabled":true}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-
-    for (thread, session, message) in [(&a, &first, 101), (&b, &second, 102)] {
-        post(
-            &f,
-            "horizon/messages",
-            json!({"thread":thread,"request_id":Uuid::new_v4(),"text":"post an async question"}),
-        )
-        .await;
-        f.idle(session).await;
+    post(&f, "horizon", json!({})).await;
+    let mut msg = crate::gateway::IncomingMessage::new(
+        crate::gateway::InterfaceId("telegram:main".into()),
+        "42",
+        "post an async question",
+    );
+    msg.telegram_sender_id = Some(42);
+    let mut ids = vec![];
+    for message in [101, 102] {
+        msg.request_id = Uuid::new_v4().to_string();
+        let session = f.owner.telegram_input(&msg).await.unwrap().unwrap();
+        f.idle(&session).await;
         assert!(
             f.owner
-                .publish_horizon(|_| async { Ok(message) })
+                .publish_horizon(|q| {
+                    ids.push(q.id);
+                    async move { Ok(message) }
+                })
                 .await
                 .unwrap()
         );
     }
+    let first = f.owner.telegram_input(&msg).await.unwrap().unwrap();
+    let second = first.clone();
     let before = feed(&f).await;
     let questions = before["questions"].as_array().unwrap();
     assert_eq!(questions.len(), 2);
-    let id = |thread: &str| {
-        questions.iter().find(|q| q["thread_id"] == thread).unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .parse::<Uuid>()
-            .unwrap()
-    };
-    let (old, live) = (id(&a), id(&b));
+    let (old, live) = (ids[0], ids[1]);
     post(
         &f,
         &format!("horizon/questions/{old}"),
@@ -222,16 +214,14 @@ async fn horizon_stale_telegram_reply_after_web_answer_cannot_resume_another_thr
 
     let after = feed(&f).await;
     assert_eq!(after["questions"], json!([]));
-    for thread in [a, b] {
-        assert_eq!(
-            after["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|e| e["thread_id"] == thread && e["body"] == "Answer received: South")
-                .count(),
-            1,
-            "{after}"
-        );
-    }
+    assert_eq!(
+        after["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["body"] == "Answer received: South")
+            .count(),
+        2,
+        "{after}"
+    );
 }

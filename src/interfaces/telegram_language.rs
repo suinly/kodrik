@@ -1,6 +1,29 @@
 use super::*;
 
 impl TelegramInterface {
+    pub(super) async fn register_commands(&self, owner_chat: Option<u64>) -> anyhow::Result<()> {
+        for language in [None, Some(Language::En), Some(Language::Ru)] {
+            let mut list = commands(language.unwrap_or(Language::En));
+            if owner_chat.is_some() {
+                list.as_array_mut().unwrap().retain(|entry| {
+                    !matches!(
+                        entry["command"].as_str(),
+                        Some("new" | "session" | "sessions")
+                    )
+                });
+            }
+            let mut body = json!({"commands": list});
+            if let Some(chat) = owner_chat {
+                body["scope"] = json!({"type":"chat", "chat_id":chat});
+            }
+            if let Some(language) = language {
+                body["language_code"] = json!(language.code());
+            }
+            self.api_request_inner("setMyCommands", body).await?;
+        }
+        Ok(())
+    }
+
     fn language_path(&self, chat: i64) -> anyhow::Result<std::path::PathBuf> {
         anyhow::ensure!(chat != 0, "Invalid Telegram chat ID");
         let root = self
@@ -263,6 +286,72 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (interface, rx, server)
+    }
+
+    #[tokio::test]
+    async fn private_owner_menu_is_scoped_to_one_bot_and_chat_in_every_language() {
+        let owner = crate::config::OwnerConfig {
+            interface: "test".into(),
+            user_id: 42_u64.try_into().unwrap(),
+        };
+        let other = TelegramInterface::new("other", "123:test", "").with_owner(Some(&owner));
+        assert_eq!(other.owner_chat, None);
+        let directory = tempfile::tempdir().unwrap();
+        let (interface, mut requests, server) = picker_server(directory.path()).await;
+        let interface = interface.with_owner(Some(&owner));
+        assert_eq!(interface.owner_chat, Some(42));
+        assert!(!interface.is_owner_chat(-42));
+        assert!(!interface.is_owner_chat(7));
+        for chat in [None, interface.owner_chat] {
+            interface.register_commands(chat).await.unwrap();
+            for code in [None, Some("en"), Some("ru")] {
+                let (path, body) = requests.try_recv().unwrap();
+                assert!(path.ends_with("/setMyCommands"));
+                assert_eq!(body["language_code"].as_str(), code);
+                if chat.is_some() {
+                    assert_eq!(body["scope"], json!({"type":"chat","chat_id":42}));
+                    let names: Vec<_> = body["commands"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|entry| entry["command"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(names, ["stop", "chatid", "language", "audit"]);
+                } else {
+                    assert!(body.get("scope").is_none());
+                    assert_eq!(
+                        body["commands"],
+                        commands(if code == Some("ru") {
+                            Language::Ru
+                        } else {
+                            Language::En
+                        })
+                    );
+                }
+            }
+        }
+        for data in ["cs:n", "cs:p:2", "cs:s:old:1", "invalid"] {
+            let callback = super::super::tests::picker_callback(42, 42, data);
+            assert!(
+                interface
+                    .map_update(callback, "TestBot")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let (path, body) = requests.try_recv().unwrap();
+            assert!(path.ends_with("/answerCallbackQuery"));
+            assert!(!body["text"].as_str().unwrap().contains("/session"));
+        }
+        let callback = super::super::tests::picker_callback(7, 7, "cs:n");
+        assert!(
+            interface
+                .map_update(callback, "TestBot")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        server.abort();
     }
 
     #[tokio::test]

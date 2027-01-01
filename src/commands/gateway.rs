@@ -91,6 +91,7 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
             TelegramInterface::new(key, token, data.join("attachments"))
                 .with_space_root(data.clone())
                 .with_access(data.clone())
+                .with_owner(config.owner.as_ref())
                 .with_stream(*stream)
                 .with_journal(app.journal.clone()),
         );

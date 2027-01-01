@@ -114,26 +114,222 @@ async function run(){
       await checkReadSync(page,msg,errors)
       return assert.deepEqual(errors,[])
     }
+    if(process.argv.includes('--responsive')) {
+      await page.evaluate(()=>{
+        const article=document.querySelector('#app article')
+        window.sawExtraAck=false
+        new MutationObserver(()=>{
+          if(article.innerText.includes('Принято в работу')) window.sawExtraAck=true
+        }).observe(article,{childList:true,subtree:true,characterData:true})
+      })
+      await page.route('**/horizon/feed*',async route=>{
+        const response=await route.fetch(), data=await response.json()
+        for(const e of data.events) if(e.body==='Проверь контейнеры') {
+          const yesterday=new Date(); yesterday.setDate(yesterday.getDate()-1)
+          e.created_at=yesterday.getTime()
+        }
+        await route.fulfill({response,json:data})
+      })
+      await msg.fill('Проверь контейнеры')
+      await page.locator('#send').click()
+      const late=process.argv.includes('--late-link')
+      const loading=page.locator('#app .branch-loading')
+      if(process.argv.includes('--instant')) {
+        const answers=page.locator('#app article .assistant[role=group]')
+        await answers.nth(1).waitFor({timeout:8000})
+        assert.match(await answers.first().innerText(),/Принято: проверю контейнеры/)
+        assert.match(await answers.nth(1).innerText(),/10 \+ 20 = 30/)
+        assert.equal(await answers.locator('.branch').count(),2)
+        assert.equal(await answers.nth(1).locator('.history-quote span').textContent(),'Проверь контейнеры')
+        assert.doesNotMatch(await page.locator('#app article').innerText(),/worker-30/)
+        await answers.first().locator('.branch').click()
+        await page.locator('.thread-pane article').getByText('worker-30').waitFor({timeout:3000})
+        console.log('Instant delegation OK')
+        return
+      }
+      await page.getByRole('button',{name:'Открыть ветку: Mac mini',exact:true}).first().waitFor({timeout:8000})
+      await page.waitForFunction(async()=> (await (await fetch('/api/chat/horizon/feed')).json()).active_runs.some(r=>r.title==='Mac mini'),null,{timeout:4000})
+      assert.equal(await page.getByRole('button',{name:/Остановить:/}).count(),0)
+      const branch=page.locator('#app article .branch').filter({hasText:'Mac mini'}).first()
+      await branch.filter({hasText:'В работе'}).waitFor({timeout:4000})
+      assert.match(await branch.locator('..').locator('..').innerText(),/Принято: проверю контейнеры/ )
+      assert.equal(await page.evaluate(()=>window.sawExtraAck),false,'temporary acceptance bubble')
+      assert.deepEqual(await page.locator('#app article .day').allTextContents(),['Вчера','Сегодня'])
+      assert.ok(await branch.evaluate(b=>Math.abs(b.querySelector('span').getBoundingClientRect().bottom-b.closest('[role=group]').querySelector('time').getBoundingClientRect().bottom)<2))
+      if(late) {
+        assert.equal(await loading.count(),0)
+        await branch.click()
+        const pane=page.locator('.thread-pane article')
+        await pane.getByText('Проверяю список',{exact:true}).first().waitFor({timeout:3500})
+        assert.doesNotMatch(await pane.innerText(),/original_user_request/)
+        const ids=await page.evaluate(async()=>{
+          const thread=document.querySelector('#app [data-branch]').dataset.branch
+          const ids=[]
+          for(const text of ['И на завтра','И на праздники']) {
+            const res=await fetch('/api/chat/horizon/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({thread,text,request_id:crypto.randomUUID()})})
+            assertOk(res.ok)
+            ids.push((await res.json()).run_id)
+          }
+          function assertOk(ok){if(!ok)throw Error('message rejected')}
+          return ids
+        })
+        assert.ok(ids[0] && ids[0]===ids[1],JSON.stringify(ids))
+        await pane.locator('.me').filter({hasText:'И на праздники'}).waitFor({timeout:4000})
+        const checkOrder=async()=>assert.match(await pane.innerText(),/Проверяю список.*И на завтра.*И на праздники/s)
+        await checkOrder()
+        await page.locator('#app article').getByText('Итог с поправками',{exact:true}).waitFor({timeout:16000})
+        await checkOrder()
+        assert.equal(await pane.getByText('Обе поправки учтены',{exact:true}).count(),1)
+        assert.doesNotMatch(await pane.innerText(),/original_user_request/)
+        console.log('Late branch link and clean steps OK')
+        return
+      }
+      assert.notEqual(await page.locator('#activity').textContent(),'Кодрик отвечает…','background work locked avatar')
+      const face=page.locator('#app form>canvas').first()
+      const rect=await face.boundingBox()
+      for(const direction of [-1,1]) {
+        await page.mouse.move(Math.max(1,rect.x+rect.width/2+direction*120),rect.y+rect.height/2)
+        await page.waitForFunction(dir=>{
+          const c=document.querySelector('#app form>canvas')
+          const pixels=c.getContext('2d').getImageData(0,0,c.width,c.height).data
+          let sum=0,count=0
+          for(let i=0;i<pixels.length;i+=4)if(pixels[i+3]>220 && pixels[i]<90){sum+=i/4%c.width+.5;count++}
+          return dir*(sum/count/c.width-.5)*43>1
+        },direction,{timeout:1000})
+      }
+      if(process.argv.includes('--stop-branch')) {
+        await branch.click()
+        const stopped=page.waitForResponse(r=>r.url().includes('/threads/') && r.url().endsWith('/stop'),{timeout:5000})
+        await page.locator('.thread-pane').getByRole('button',{name:'Остановить ответ'}).click({timeout:3500})
+        assert.equal((await stopped).status(),202)
+        await page.goBack()
+        await branch.filter({hasText:'Остановлено'}).waitFor({timeout:8000})
+        console.log('Branch stop OK')
+        return
+      }
+      await msg.fill('Погода?')
+      await page.locator('#send').click()
+      await page.locator('article .assistant').filter({hasText:'Солнечно'}).first().waitFor({timeout:5000})
+      assert.equal(await page.locator('article .assistant').filter({hasText:'Контейнеры работают'}).count(),0)
+      await branch.filter({hasText:'Готово'}).waitFor({timeout:12000})
+      assert.equal(await page.locator('#app article').getByText('Контейнеры работают').count(),0)
+      assert.equal(await page.evaluate(()=>window.sawExtraAck),false)
+      assert.equal(await page.locator('#app .new-message').evaluate(b=>{
+        const f=document.querySelector('#app main'), hidden=b.hidden
+        b.hidden=true
+        const h=f.clientHeight
+        b.hidden=false
+        const shift=h-f.clientHeight
+        b.hidden=hidden
+        return shift
+      }),0,'unread button changed feed height')
+      const completion=page.locator('#app .assistant').filter({hasText:'На Mac mini все контейнеры запущены.'})
+      await completion.waitFor({timeout:6000})
+      assert.equal(await page.getByText('Задача выполнена.').count(),0)
+      assert.equal(await page.locator('#app article .me').count(),2)
+      assert.equal(await completion.locator('.history-quote span').textContent({timeout:2000}),'Проверь контейнеры')
+      const ack=page.locator('article .assistant').filter({hasText:'Принято'})
+      assert.equal(await ack.count(),1)
+      assert.equal(await page.getByText('Проверяю список').count(),0)
+      await ack.locator('.branch').click()
+      await page.getByText('Проверяю список',{exact:true}).waitFor({timeout:4000})
+      await page.reload()
+      await completion.locator('.branch').waitFor({timeout:5000})
+      assert.equal(await completion.count(),1)
+      assert.equal(await page.locator('#app article').getByText('Контейнеры работают').count(),0)
+      await completion.locator('.branch').click({timeout:5000})
+      await page.getByText('Проверяю список',{exact:true}).waitFor({timeout:4000})
+      assert.equal(await page.locator('article details summary').filter({hasText:'list_agents'}).count(),1)
+      assert.equal(await page.locator('.thread-pane article .assistant').filter({hasText:'Контейнеры работают'}).count(),1)
+      const pane=page.locator('.thread-pane article')
+      await pane.getByText('Кодрик',{exact:true}).first().waitFor({timeout:3000})
+      await pane.getByText('Сабагент',{exact:true}).first().waitFor({timeout:3000})
+      assert.doesNotMatch(await pane.innerText(),/original_user_request/)
+      const sendTo=async(text,recipient)=>page.evaluate(async({text,recipient})=>{
+        const thread=document.querySelector('#app [data-branch]').dataset.branch
+        const events=(await (await fetch('/api/chat/horizon/feed?thread='+thread)).json()).events
+        const reply_to=recipient?events.find(e=>e.author===recipient).id:null
+        const response=await fetch('/api/chat/horizon/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({thread,reply_to,text,request_id:crypto.randomUUID()})})
+        if(!response.ok)throw Error(String(response.status))
+        return (await response.json()).recipient
+      },{text,recipient})
+      assert.equal(await sendTo('От пользователя',null),'worker')
+      await pane.getByText('Ответ исполнителя',{exact:true}).first().waitFor({timeout:7000})
+      assert.equal(await page.evaluate(async()=> (await (await fetch('/api/chat/horizon/feed')).json()).unread),0,'hidden worker follow-up counted as main unread')
+      assert.doesNotMatch(await pane.innerText(),/"to":"worker"/)
+      assert.equal(await sendTo('Вопрос Кодрику','kodrik'),'kodrik')
+      await pane.getByText('Ответ координатора',{exact:true}).first().waitFor({timeout:7000})
+      assert.equal(await page.locator('#app article').getByText('Ответ координатора').count(),0)
+      console.log('Foreground, attribution and routing OK')
+      return
+    }
     if(process.argv.includes('--branch')){
-      await msg.fill('Main draft')
       await page.getByRole('button',{name:'Действия с перепиской'}).click()
-      await page.getByRole('button',{name:'Новая ветка',exact:true}).click({timeout:1500})
-      await page.getByPlaceholder('Первое сообщение в ветке').fill('Привет из ветки')
-      await page.getByRole('button',{name:'Создать и отправить'}).click()
-      await page.getByRole('button',{name:/Назад к диалогу: Привет из ветки/}).waitFor({timeout:2000})
-      await page.locator('article .me').filter({hasText:'Привет из ветки'}).waitFor()
-      await page.locator('article .assistant').filter({hasText:'Synthetic local response'}).first().waitFor()
-      await msg.fill('Thread draft')
+      await page.locator('#options').waitFor()
+      assert.equal(await page.locator('#options').getByText('Новая ветка',{exact:true}).count(),0)
+      await page.keyboard.press('Escape')
+      const request='Создай ветку про отпуск'
+      await msg.fill(request)
+      const sent=page.waitForRequest(r=>r.url().endsWith('/horizon/messages'))
+      await page.locator('#send').click()
+      const payload=(await sent).postDataJSON()
+      assert.equal(payload.text,request)
+      assert.ok(!('new_thread' in payload) && !('thread' in payload))
+      const link=page.getByRole('button',{name:'Открыть ветку: Отпуск',exact:true}).first()
+      await link.waitFor({timeout:10000})
+      assert.ok(await page.getByPlaceholder('Написать Кодрику').isVisible())
+      assert.ok(await page.locator('article .me').filter({hasText:request}).isVisible())
+      await msg.fill('Main draft')
+      await link.click()
+      await page.getByRole('button',{name:'Назад к диалогу: Отпуск'}).waitFor({timeout:2000})
+      const branchInput=page.getByPlaceholder('Ответить в ветке')
+      await branchInput.fill('Thread draft')
+      await page.setViewportSize({width:1600,height:800})
+      assert.equal(await page.locator('main:visible').count(),2)
+      assert.equal(await page.getByPlaceholder('Написать Кодрику').inputValue(),'Main draft')
+      assert.ok((await branchInput.boundingBox()).x>800)
+      await page.setViewportSize({width:375,height:760})
       await page.goBack()
       await page.getByPlaceholder('Написать Кодрику').waitFor({timeout:2000})
       assert.equal(await msg.inputValue(),'Main draft')
       await page.goForward()
       await page.getByPlaceholder('Ответить в ветке').waitFor({timeout:2000})
-      assert.equal(await msg.inputValue(),'Thread draft')
+      assert.equal(await branchInput.inputValue(),'Thread draft')
       await page.getByRole('button',{name:/Назад к диалогу/}).click()
-      await page.getByRole('button',{name:/Открыть ветку: Привет из ветки/}).first().waitFor()
+      await link.waitFor()
+      assert.equal(await msg.inputValue(),'Main draft')
       assert.equal(posts,1)
-      console.log('New branch: opened on acknowledgement, reply and return OK')
+      const mainFeed=page.locator('#app main')
+      await mainFeed.evaluate(feed=>{
+        const body=feed.querySelector('.assistant .markdown')
+        for(let i=0;i<32;i++) {
+          const p=document.createElement('p')
+          p.textContent='Длинная переписка для проверки прокрутки. '.repeat(5)
+          body.append(p)
+        }
+        feed.scrollTop=feed.scrollHeight
+      })
+      for(const width of [1100,375]) {
+        await page.setViewportSize({width,height:760})
+        await link.click()
+        await branchInput.waitFor()
+        const offset=await mainFeed.evaluate(feed=>{
+          const p=feed.querySelectorAll('.markdown p')[12]
+          feed.scrollTop+=p.getBoundingClientRect().top-feed.getBoundingClientRect().top-50
+          return p.getBoundingClientRect().top
+        })
+        await page.locator('.thread-pane header button:last-child').click()
+        await branchInput.waitFor({state:'hidden'})
+        const after=await mainFeed.evaluate(feed=>feed.querySelectorAll('.markdown p')[12].getBoundingClientRect().top)
+        assert.ok(Math.abs(after-offset)<2,`width ${width}: ${offset} -> ${after}`)
+        await mainFeed.evaluate(feed=>feed.scrollTop=feed.scrollHeight)
+        await link.click()
+        await branchInput.waitFor()
+        await page.goBack()
+        await branchInput.waitFor({state:'hidden'})
+        assert.ok(await mainFeed.evaluate(f=>f.scrollHeight-f.clientHeight-f.scrollTop<2),'stay at bottom')
+      }
+      console.log('Model-created branch: manual open, navigation, scroll and drafts OK')
       return assert.deepEqual(errors,[])
     }
     const buffer=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')

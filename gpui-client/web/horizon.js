@@ -132,14 +132,16 @@ function view(id, title) {
   return {id, title, journal:new Journal(), cursor:null, nodes:new Map(), files:[], limit:80, loaded:false}
 }
 
-export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position,project}) {
+export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position,project,panel}) {
   document.body.classList.add('unified')
   document.title = 'Горизонт · Кодрик'
+  const root=form.closest('#app,.thread-pane')
+  let side
   const main = view(null,'Кодрик'), views = new Map([[null,main]])
   let current = main, timeline, closed = false, timer, generation = 0
   const lifetime = new AbortController()
   const search = button('Поиск',openSearch)
-  more.before(search)
+  more?.before(search)
   search.hidden = home.disabled = true
   const dialog = element('dialog'), query = element('input'), results = element('div'), count = element('div')
   query.type = 'search'
@@ -149,16 +151,16 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   count.setAttribute('role','status')
   dialog.append(query,button('Закрыть',()=>dialog.close()),count,results)
   document.body.append(dialog)
-  const menu = more.popoverTargetElement
+  const menu = more?.popoverTargetElement
   const legacy = element('a','Открыть обычный чат')
   legacy.href = '../app/chat'
   legacy.style.cssText = 'display:block;padding:10px 12px;color:var(--link)'
-  menu.append(legacy)
-  more.disabled = false
-  menu.querySelector('#save').disabled = true
+  if(menu) menu.append(legacy)
+  if(more) more.disabled = false
+  if(menu) menu.querySelector('#save').disabled = true
   const settings = element('div'), confirmDisable = element('dialog')
   const disable = button('Отключить Горизонт',()=>{
-    menu.hidePopover()
+    if(menu) menu.hidePopover()
     disableError.textContent = ''
     confirmDisable.showModal()
   })
@@ -186,68 +188,12 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   confirmDisable.setAttribute('aria-label','Отключить Горизонт?')
   confirmDisable.oncancel = e=>{if(accept.disabled) e.preventDefault()}
   confirmDisable.append(element('strong','Отключить Горизонт?'),
-    element('p','Вопросы в Telegram и копирование сообщений из Telegram отключатся. История сохранится. Неотправленные черновики будут потеряны.'),
+    element('p','Личный чат владельца в Telegram больше не будет использовать контекст Горизонта. История сохранится. Неотправленные черновики будут потеряны.'),
     disableError,cancel,accept)
   document.body.append(confirmDisable)
-  menu.style.maxWidth = 'calc(100vw - 36px)'
-  menu.style.maxHeight = 'calc(100dvh - 80px)'
-  menu.append(settings)
-  const first = element('textarea')
-  first.placeholder = 'Первое сообщение в ветке'
-  first.setAttribute('aria-label',first.placeholder)
-  first.rows = 3
-  const create = button('Создать и отправить',()=>{
-    const text = first.value.trim()
-    if(!text || closed) return
-    choice.close()
-    first.value = ''
-    enqueue({request_id:crypto.randomUUID(),new_thread:true,text},[])
-  })
-  first.oninput = ()=>{create.disabled = !first.value.trim()}
-  const newThread = button('Новая ветка',()=>{
-    menu.hidePopover()
-    choice.replaceChildren(element('strong','Новая ветка'),first,create,button('Отмена',()=>choice.close()))
-    first.oninput()
-    choice.showModal()
-    first.focus()
-  })
-  function telegramSetting(enabled,field,path,label,description) {
-    if(typeof enabled!=='boolean') return
-    const toggle = button(label,change), state = element('span')
-    const help = element('div',description), error = element('div')
-    help.id = field+'-help'
-    help.style.cssText = 'max-width:260px;padding:0 12px 6px;color:var(--soft);font-size:14px'
-    error.setAttribute('role','status')
-    help.append(error)
-    toggle.setAttribute('role','switch')
-    toggle.setAttribute('aria-describedby',help.id)
-    state.setAttribute('aria-hidden','true')
-    state.style.marginLeft = 'auto'
-    toggle.append(state)
-    settings.append(toggle,help)
-    function update(value) {
-      enabled = value
-      toggle.setAttribute('aria-checked',String(enabled))
-      state.textContent = enabled?'Вкл.':'Выкл.'
-    }
-    update(enabled)
-    async function change() {
-      if(closed || toggle.hasAttribute('aria-disabled')) return
-      toggle.setAttribute('aria-disabled','true')
-      disable.disabled = true
-      error.textContent = ''
-      try {
-        const result = await api(path,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!enabled})})
-        if(typeof result[field]!=='boolean') throw Error()
-        update(result[field])
-      } catch {
-        if(!closed) error.textContent = 'Не удалось изменить настройку. Попробуйте снова.'
-      } finally {
-        toggle.removeAttribute('aria-disabled')
-        disable.disabled = !!settings.querySelector('[aria-disabled]')
-      }
-    }
-  }
+  if(menu) menu.style.maxWidth = 'calc(100vw - 36px)'
+  if(menu) menu.style.maxHeight = 'calc(100dvh - 80px)'
+  if(menu) menu.append(settings)
   function hint() {
     const node = element('div')
     node.className = 'hint'
@@ -256,7 +202,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     return node
   }
   const connection = hint(), deliveries = hint(), quote = hint()
-  const activity = hint(), attachments = hint(), readError = hint()
+  const attachments = hint(), readError = hint()
   const announcement = hint()
   announcement.classList.add('sr-only')
   rows.setAttribute('aria-live','off') // Announce new events only, not history or search jumps.
@@ -269,24 +215,24 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   })
   unread.hidden = true
   unread.className='new-message'
-  form.before(unread)
+  form.append(unread)
   let runs = [], state, offline = false, reading = false, lastRead, doneTimer, alertedThrough = 0
   let emotion = 'neutral'
   function cue(value) {
     const next = ['happy','surprised','worried'].includes(value) ? value : 'neutral'
     if(next===emotion) return
     emotion = next
-    window.dispatchEvent(new CustomEvent('horizon-emotion',{detail:next}))
+    if(!panel) window.dispatchEvent(new CustomEvent('horizon-emotion',{detail:next}))
   }
   function signal(done=false) {
-    const next = closed || offline || activity.querySelector('[data-failed]') || deliveries.querySelector('[data-failed]') ? 'error'
+    const next = closed || offline || deliveries.querySelector('[data-failed]') ? 'error'
       : questions.childElementCount || approvals.childElementCount ? 'question'
-      : stream || activity.childElementCount || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
+      : stream || runs.some(run=>run.thread_id===current.id) || deliveries.childElementCount ? 'working' : done ? 'done' : 'idle'
     if(next==='idle' && state==='done' && doneTimer) return
     if((next!=='working' && next!=='done') || stopping.has(stream?.id) || (state==='done' && next==='working')) cue('neutral')
     if(next===state) return
     state = next
-    window.dispatchEvent(new CustomEvent('horizon-state',{detail:next}))
+    if(!panel) window.dispatchEvent(new CustomEvent('horizon-state',{detail:next}))
     clearTimeout(doneTimer)
     if(next==='done') doneTimer = setTimeout(()=>{doneTimer=null;signal()},2000)
   }
@@ -309,7 +255,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       }
     }
   }
-  let stream
+  let stream, lastFinishedRun
   function observe(run) {
     if(stream && run && stream.session===run.session_id && !stream.controller.signal.aborted) {
       if(stream.pending) {
@@ -347,13 +293,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(follow) feed.scrollTop = feed.scrollHeight
     let revision = -1
     const path = (hosted?'../':'/')+`api/chat/sessions/${session}/events`
-    function finish() {
+    function finish(terminal=false) {
       if(controller.signal.aborted) return
       controller.abort()
       // A fresh feed decides whether to reconnect or replace the preview.
-      setTimeout(()=>{if(stream?.controller===controller && !closed) poll()},400)
+      const refreshFeed = ()=>{if(stream?.controller===controller && !closed) poll()}
+      // A stale active_runs entry can reopen the same finished stream.
+      if(terminal && stream.id && lastFinishedRun!==stream.id) {
+        lastFinishedRun = stream.id
+        refreshFeed()
+      } else setTimeout(refreshFeed,400)
     }
-    watch(path,controller.signal,apply,{'X-Horizon-Stream':'1'}).catch(finish)
+    watch(path,controller.signal,apply,{'X-Horizon-Stream':'1'}).catch(()=>finish())
     function apply(snapshot) {
       if(controller.signal.aborted) return
       const fast = snapshot.type==='preview'
@@ -362,10 +313,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(stream.pending) {
         const previous = stream.latest
         stream.latest = snapshot
+        if(previous?.busy && !snapshot.busy) poll()
         if(snapshot.busy && snapshot.run_id && (!previous?.busy || previous.run_id!==snapshot.run_id)) poll()
         return
       }
-      if(snapshot.run_id!==stream.id || !snapshot.busy || snapshot.cancel_requested) return finish()
+      if(snapshot.run_id!==stream.id || !snapshot.busy || snapshot.cancel_requested) return finish(true)
       if(!fast) {
         if(!Number.isSafeInteger(snapshot.revision) || snapshot.revision<=revision) return
         revision = snapshot.revision
@@ -394,7 +346,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         rows.append(node)
       }
       signal()
-      window.dispatchEvent(new CustomEvent('horizon-state',{detail:state}))
+      if(!panel) window.dispatchEvent(new CustomEvent('horizon-state',{detail:state}))
       if(follow) feed.scrollTop = feed.scrollHeight
       settle?.()
       position()
@@ -402,45 +354,29 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   function showRuns(snapshot) {
     const active = (snapshot??[]).filter(r=>uuid.test(r.thread_id) && uuid.test(r.run_id) && (!current.id || current.id===r.thread_id))
-    if(JSON.stringify(runs)===JSON.stringify(active)) return
     runs = active
-    const focused = activity.contains(document.activeElement)
-    activity.replaceChildren()
-    for(const {thread_id,run_id,title} of runs) {
-      const stop = button('Остановить: '+title,async()=>{
-        if(closed || stop.disabled || !stop.isConnected) return
-        delete stop.dataset.failed
-        if(stream?.id===run_id && stream.body) stream.hold=performance.now()+3000
-        stopping.add(run_id)
-        syncSend()
-        stop.disabled = true
-        signal()
-        stop.textContent = 'Останавливается: '+title
-        try {
-          await api(`/threads/${thread_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true})
-          await poll()
-        } catch {
-          if(stream?.id===run_id) stream.hold=false
-          stop.dataset.failed = 'true'
-          stop.disabled = false
-          signal()
-          stop.textContent = 'Не удалось остановить. Повторить: '+title
-        } finally {
-          stopping.delete(run_id)
-          syncSend()
-        }
-      })
-      activity.append(stop)
+  }
+  function updateBranchLinks(v) {
+    if(v.id) return
+    for(const link of rows.querySelectorAll('[data-branch]')) {
+      const id=link.dataset.branch
+      const run=runs.find(r=>r.thread_id===id)
+      const status=run?.approval_required ? 'Нужно подтверждение'
+        : v.questions?.some(q=>q.thread_id===id) ? 'Ждёт ответа'
+        : run ? 'В работе' : views.get(id)?.outcome
+      const text=status?' · '+status:''
+      if(link.lastElementChild.textContent!==text) link.lastElementChild.textContent=text
+      link.setAttribute('aria-description',status??'')
     }
-    if(focused) msg.focus({preventScroll:true})
   }
   function updateUnread(n) {
+    if(panel) return
     document.title = (n ? `(${n}) ` : '')+'Горизонт · Кодрик'
     if(!n) readError.replaceChildren()
     unread.hidden = !n
   }
   async function markRead() {
-    if(closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || choice.open || confirmDisable.open || unread.hidden) return
+    if(panel || root.inert || closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || choice.open || confirmDisable.open || unread.hidden) return
     const id = main.lastID, node = main.nodes.get(id)
     if(!node?.isConnected || id===lastRead || node.getBoundingClientRect().top>=feed.getBoundingClientRect().bottom) return
     reading = true
@@ -463,7 +399,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   choice.setAttribute('aria-label','Выберите задачу')
   choice.onclose = markRead
   document.body.append(choice)
-  const picker = document.querySelector('#file'), send = form.querySelector('#send')
+  const picker = root.querySelector('input[type=file]'), send = form.querySelector('#send,.thread-send')
   const attach = button('＋',()=>picker.click())
   attach.setAttribute('aria-label','Прикрепить файлы')
   quote.className='quote'
@@ -480,7 +416,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(e.clipboardData.files.length) {e.preventDefault();addFiles(e.clipboardData.files)}
   }
   document.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files')) e.preventDefault()})
-  document.addEventListener('drop',e=>{
+  root.addEventListener('drop',e=>{
     if(e.dataTransfer.files.length) {e.preventDefault();addFiles(e.dataTransfer.files)}
   })
   const arrow = send.querySelector('path'), original = arrow.getAttribute('d')
@@ -494,14 +430,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     e.preventDefault()
     const run = stopTarget()
     if(!run || send.disabled) return
-    if(run.thread_id) return activity.children[runs.findIndex(r=>r.run_id===run.run_id)]?.click()
     const {session_id,run_id} = run
     if(stream?.id===run_id && stream.body) stream.hold=performance.now()+3000
     stopping.add(run_id)
     signal()
     syncSend()
     try {
-      await api(`/sessions/${session_id}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true,root:chatRoot})
+      const path=run.thread_id?`/threads/${run.thread_id}`:`/sessions/${session_id}`
+      await api(`${path}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true,root:run.thread_id?base:chatRoot})
     } catch(error) {
       if(stream?.id===run_id) stream.hold=false
       if(!closed && error.status!==409) announcement.textContent = 'Не удалось остановить ответ. Попробуйте снова.'
@@ -636,6 +572,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   function close() {
     if(closed) return
     closed = true
+    side?.close()
     clearTimeout(timer)
     observe(null)
     lifetime.abort()
@@ -648,18 +585,17 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     for(const v of views.values()) v.files = []
     dialog.close()
     confirmDisable.close()
-    menu.hidePopover()
-    first.value = ''
+    if(menu) menu.hidePopover()
     query.value = ''
     results.replaceChildren()
     cards.clear()
-    for (const node of [approvals,questions,rows,connection,deliveries,quote,activity,attachments,announcement,readError]) node.replaceChildren()
+    for (const node of [approvals,questions,rows,connection,deliveries,quote,attachments,announcement,readError]) node.replaceChildren()
     msg.value = ''
     search.hidden = msg.disabled = home.disabled = true
     home.textContent = 'Кодрик'
     project([],false)
-    more.disabled = false
-    menu.querySelector('#save').disabled = true
+    if(more) more.disabled = false
+    if(menu) menu.querySelector('#save').disabled = true
     home.setAttribute('aria-label','Кодрик')
     feed.setAttribute('aria-label','Диалог')
     settings.replaceChildren()
@@ -686,20 +622,16 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   async function start(enroll=false) {
     status.textContent = 'Подключение…'
     try {
-      const {timeline_id:id,telegram_available,telegram_questions,telegram_messages} = await api('',{method:enroll?'POST':'GET'})
+      const {timeline_id:id} = await api('',{method:enroll?'POST':'GET'})
       if(id===null && !enroll) {
-        status.replaceChildren('Новая лента без переноса старых диалогов.',button('Включить Горизонт',()=>start(true)))
+        status.replaceChildren('Новая лента без переноса старых диалогов. ',
+          'После включения Горизонта основной чат и личный чат владельца в привязанном Telegram автоматически используют общий контекст. ',
+          'Кодрик отвечает только там, где вы написали. Вопросы из веб-чата в Telegram не пересылаются. ',
+          button('Включить Горизонт',()=>start(true)))
         return
       }
       if(!uuid.test(id)) throw Error()
       timeline = id
-      if(telegram_available===true) {
-        telegramSetting(telegram_questions,'telegram_questions','/telegram','Вопросы в Telegram',
-          'Текст новых вопросов и варианты ответа — в личный чат владельца в Telegram.')
-        telegramSetting(telegram_messages,'telegram_messages','/telegram/messages','Копировать сообщения из Telegram',
-          'В веб-чат будут копироваться только новые личные сообщения владельца в Telegram и ответы Кодрика. Старые копии останутся после отключения. Ответы из веб-чата не отправляются в Telegram.')
-      }
-      settings.prepend(newThread)
       settings.append(disable)
       status.hidden = true
       search.hidden = false
@@ -759,9 +691,17 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       v.nodes.clear()
     }
     for(const e of pending) {
+      if(!v.id && e.kind==='outcome' && e.reply) {
+        e.body=e.stopped?'Остановлено':'Не удалось выполнить задачу.'
+        delete e.emotions
+      }
+      for(const link of e.links??[]) if(!views.has(link.thread_id)) views.set(link.thread_id,view(link.thread_id,link.thread_title))
       const title = e.thread_title || ''
       v.journal.insert(BigInt(e.seq),e.id,e.body,title,JSON.stringify(e))
-      if(!v.id && e.thread_id && !views.has(e.thread_id)) views.set(e.thread_id,view(e.thread_id,title||'Ветка'))
+      if(!v.id && e.thread_id) {
+        if(!views.has(e.thread_id)) views.set(e.thread_id,view(e.thread_id,title||'Ветка'))
+        if(e.kind==='outcome') views.get(e.thread_id).outcome=e.stopped?'Остановлено':e.failed?'Ошибка':'Готово'
+      }
     }
     // A snapshot/rebase is history. The sequence watermark also covers echoed pages.
     const fresh = v.loaded && !reset ? pending.filter(e=>e.seq>v.high) : []
@@ -773,7 +713,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(current!==v || closed) return
     const follow = atBottom() && !v.target
     const settle = trackReply(follow)
-    showQuestions(snapshot.questions??[])
+    v.questions=snapshot.questions??[]
+    showQuestions(v.questions)
     const active = v.runs.find(r=>r.thread_id===v.id && uuid.test(r.session_id) && uuid.test(r.run_id))
     const answered = (reset ? pending : fresh).some(e=>e.kind==='assistant' && (e.thread_id??null)===v.id)
     // Stop can retire the run before the saved answer reaches the feed.
@@ -782,15 +723,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     } else if(active || !stream?.pending || stream.controller.signal.aborted || performance.now()>=stream.until || answered) observe(active)
     showApprovals(v.runs)
     showRuns(v.runs)
+    const stepsChanged = v.id && JSON.stringify(v.liveSteps)!==JSON.stringify(snapshot.live_steps)
+    v.liveSteps=snapshot.live_steps??[]
     if(Number.isInteger(snapshot.unread)) updateUnread(snapshot.unread)
 
-    const alert = fresh.findLast(e=>e.source!=='telegram' && ['assistant','needs_user','material_change','outcome'].includes(e.kind))
+    const alert = fresh.findLast(e=>(v.id || !e.thread_id || (e.kind==='outcome' && e.reply)) && e.source!=='telegram' && ['assistant','needs_user','material_change','outcome'].includes(e.kind))
     if(alert && alert.seq>alertedThrough && snapshot.unread!==0) {
       announcement.textContent = follow ? alert.body : 'Новое сообщение'
     }
     alertedThrough = Math.max(alertedThrough,v.high)
-    if(pending.length || reset) render(v,false,follow)
+    if(stepsChanged || pending.length || reset || v.today!==new Date().toDateString()) render(v,false,follow)
     else if(follow) feed.scrollTop = feed.scrollHeight
+    if(!pending.length && !reset) updateBranchLinks(v)
     offline = false
     signal(!alert?.stopped && (alert?.kind==='assistant' || alert?.kind==='outcome'))
     if(state==='done' && alert) cue(alert.emotion)
@@ -823,6 +767,13 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     timer = setTimeout(poll,stream?.hold>performance.now() && !offline ? 400 : 2500)
   }
   window.addEventListener('online',()=>{if(!closed && timeline) poll()})
+  function authorRole(e) {
+    if(['kodrik','worker','user'].includes(e.author)) return e.author
+    return e.kind==='user'?'user':'kodrik'
+  }
+  function authorName(e) {
+    return {kodrik:'Кодрик',worker:'Сабагент',user:'Вы'}[authorRole(e)]
+  }
   function setReply(event) {
     current.journal.compose(msg.value,event?.id)
     current.replyEvent = event
@@ -834,7 +785,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     quote.replaceChildren()
     const event = current.replyEvent
     if(!event) return
-    const author=event.kind==='user'?'Вы':'Кодрик'
+    const author=authorName(event)
     const title=event.source==='telegram'?author+' · Только в веб-чате, не в Telegram':'В ответ · '+author
     const preview=element('div')
     preview.append(element('strong',title),element('span',event.body))
@@ -910,8 +861,61 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(direction*dx>=threshold && Math.abs(dx)>2*dy)setReply(event)
     }
   }
+  function showSteps(node,steps,live=false) {
+    let box=node.querySelector(':scope > .steps')
+    const key=JSON.stringify(steps)
+    if(box?.key===key || (!box && !steps.length)) return
+    const opened=new Set(Array.from(box?.querySelectorAll('details[open]')??[],d=>d.dataset.call))
+    box?.remove()
+    box=element('div')
+    box.className='steps'
+    box.key=key
+    for(const step of steps) {
+      if(step.type==='text') {
+        if(step.text?.trim()) {
+          const comment=element('div')
+          markdown(comment,step.text)
+          box.append(comment)
+        }
+        continue
+      }
+      const details=element('details')
+      details.dataset.call=step.toolCallId
+      details.open=opened.has(step.toolCallId)
+      const status=step.state==='output-error'?'Ошибка':step.state==='output-available'?'Выполнено':live?'Выполняется':'Без результата'
+      details.append(element('summary',step.toolName+' · '+status))
+      for(const value of [step.input,step.output??step.errorText]) {
+        if(value!==undefined) details.append(element('pre',typeof value==='string'?value:JSON.stringify(value,null,2)))
+      }
+      box.append(details)
+    }
+    const label=node.querySelector(':scope > .branch-author')
+    if(label) label.after(box)
+    else node.prepend(box)
+  }
+  // The link and its parent can arrive on separate feed pages.
+  function syncLinks(node,e) {
+    const key=(e.links??(e.thread_id?[e]:[])).map(link=>link.id).join()
+    if((node.linkKey??'')===key) return
+    node.linkKey=key
+    const time=node.querySelector(':scope > time,:scope > .actions > time')
+    node.querySelector(':scope > .actions')?.remove()
+    const actions = element('div')
+    actions.className = 'actions'
+    for(const branch of e.links??(e.thread_id?[e]:[])) {
+      const target = views.get(branch.thread_id)
+      const link = button('⑂ '+target.title,()=>navigate(target,branch.id))
+      link.className = 'branch'
+      link.dataset.branch=branch.thread_id
+      link.append(element('span'))
+      link.setAttribute('aria-label','Открыть ветку: '+target.title)
+      actions.append(link)
+    }
+    if(actions.childElementCount) node.append(actions)
+    if(time) (actions.childElementCount?actions:node).append(time)
+  }
   function row(e) {
-    const user = e.kind==='user'
+    const user = authorRole(e)==='user'
     const node = element('div',e.body)
     if(user) {
       const urls = Array.isArray(e.images) ? e.images.map(attachmentImage).filter(Boolean) : []
@@ -946,26 +950,21 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     node.className = user?'me':'assistant'
     node.tabIndex = -1
     node.setAttribute('role','group')
-    node.setAttribute('aria-label',user?'Вы':'Кодрик')
-    const actions = element('div')
-    actions.className = 'actions'
-    if(!current.id && e.thread_id) {
-      const target = views.get(e.thread_id)
-      const link = button('⑂ '+target.title,()=>navigate(target,e.id))
-      link.className = 'branch'
-      link.setAttribute('aria-label','Открыть ветку: '+target.title)
-      actions.append(link)
-    }
-    const copied = e.source==='telegram'
-    if(copied) node.title = 'Из Telegram'
+    node.setAttribute('aria-label',authorName(e))
+    if(current.id && e.steps) showSteps(node,e.steps)
+    if(e.source==='telegram') node.title = 'Из Telegram'
     if(e.reply){
       const quote=element('div')
       quote.className='history-quote'
-      quote.append(element('strong',e.reply.kind==='user'?'Вы':'Кодрик'),element('span',e.reply.body))
+      quote.append(element('strong',authorName(e.reply)),element('span',e.reply.body))
       node.prepend(quote)
     }
-    enableReply(node,e)
-    if(actions.childElementCount)node.append(actions)
+    if(current.id && e.author) {
+      const label = element('strong',authorName(e))
+      label.className = 'branch-author'
+      node.prepend(label)
+    }
+    if(!e.before) enableReply(node,e)
     if(Number.isFinite(e.created_at)){
       const date=new Date(e.created_at)
       const time=element('time',clock.format(date))
@@ -976,7 +975,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     return node
   }
   const older = button('Загрузить более ранние сообщения',()=>{
-    const first = rows.firstElementChild, top = first.getBoundingClientRect().top
+    const first = rows.querySelector('[role=group]'), top = first.getBoundingClientRect().top
     current.limit += 80
     render(current,false,false)
     feed.scrollTop += first.getBoundingClientRect().top-top
@@ -985,8 +984,45 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   older.hidden = true
   older.style.margin = 'auto'
   rows.before(older)
+  // Journal outcomes arrive last. Keep earlier work above intervening messages.
+  function splitWork(all,liveSteps) {
+    const result=[]
+    function split(steps,owner) {
+      let start=0
+      for(const event of all) {
+        if(event===owner || start===steps.length) break
+        let end=start
+        while(end<steps.length && steps[end].at<event.created_at) end++
+        if(end>start) {
+          result.push({id:`work:${owner?.id??'live'}:${event.id}`,kind:'progress',author:'worker',
+            created_at:steps[start].at,body:'',steps:steps.slice(start,end),before:event.id})
+          start=end
+        }
+      }
+      return steps.slice(start)
+    }
+    for(const e of all) if(e.steps) e.steps=split(e.steps,e)
+    if(stream) showSteps(stream.node,split(liveSteps,null),true)
+    if(!result.length) return all
+    return all.flatMap(e=>[...result.filter(part=>part.before===e.id),e])
+  }
   function render(v, restore=false, follow=atBottom()) {
-    const all = v.journal.matches('').map(JSON.parse)
+    let all = v.journal.matches('').map(JSON.parse)
+    if(v.id) {
+      if(all.some(e=>e.id===v.target && e.kind==='accepted')) v.target=null
+      all=splitWork(all.filter(e=>e.kind!=='accepted'),v.liveSteps??[])
+    } else {
+      // Match by the originating submission, never by position or message text.
+      const answers=new Map(all.filter(e=>e.kind==='assistant').map(e=>[e.id,e]))
+      all=all.filter(e=>{
+        const answer=answers.get(e.parent_answer)
+        if(!e.thread_id || (e.kind==='outcome' && e.reply)) return true
+        if(!answer) return false
+        ;(answer.links??=[]).push(e)
+        if(v.target===e.id) v.target=answer.id
+        return false
+      })
+    }
     v.lastID = all.at(-1)?.id
     const index = v.target ? all.findIndex(e=>e.id===v.target) : -1
     if(index>=0) v.limit = Math.max(v.limit,all.length-index)
@@ -999,19 +1035,44 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     older.hidden = events.length===all.length
     const visible = new Set(events.map(e=>e.id))
     for(const [id,node] of v.nodes) if(!visible.has(id)) {node.remove();v.nodes.delete(id)}
-    const speaker = events.findLast(e=>e.kind!=='user')
+    const speaker = events.findLast(e=>authorRole(e)!=='user')
     v.speaker = speaker?.id
     if(restore || !v.nodes.size) rows.replaceChildren()
-    events.forEach((e,i)=>{
+    const today=new Date(), yesterday=new Date(today)
+    yesterday.setDate(today.getDate()-1)
+    v.today=today.toDateString()
+    const dividers=new Map([...rows.querySelectorAll(':scope > .day')].map(d=>[d.dataset.first,d]))
+    let previous, i=0
+    for(const e of events) {
+      if(Number.isFinite(e.created_at)) {
+        const date=new Date(e.created_at), day=date.toDateString()
+        if(day!==previous) {
+          const divider=dividers.get(e.id)??element('div')
+          dividers.delete(e.id)
+          divider.className='day'
+          divider.dataset.first=e.id
+          const label=day===v.today?'Сегодня':day===yesterday.toDateString()?'Вчера':
+            date.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:date.getFullYear()===today.getFullYear()?undefined:'numeric'})
+          if(divider.textContent!==label) divider.textContent=label
+          if(rows.children[i]!==divider) rows.insertBefore(divider,rows.children[i]??null)
+          i++
+          previous=day
+        }
+      }
       if(!v.nodes.has(e.id)) v.nodes.set(e.id,row(e))
       const node = v.nodes.get(e.id)
+      if(e.before) showSteps(node,e.steps,e.id.startsWith('work:live:'))
+      if(!v.id) syncLinks(node,e)
       node.classList.toggle('speaker',speaker===e && !stream)
       if(rows.children[i]!==node) rows.insertBefore(node,rows.children[i]||null)
-    })
+      i++
+    }
+    for(const divider of dividers.values()) divider.remove()
     if(stream && rows.lastElementChild!==stream.node) rows.append(stream.node)
-    project(all.map(e=>({user:e.kind==='user',text:e.body})),!!v.id)
-    more.disabled = false
-    menu.querySelector('#save').disabled = !events.length
+    updateBranchLinks(v)
+    project(all.map(e=>({user:authorRole(e)==='user',text:e.body})),!!v.id)
+    if(more) more.disabled = false
+    if(menu) menu.querySelector('#save').disabled = !events.length
     const target = v.nodes.get(v.target)
     if(target) {
       target.focus({preventScroll:true})
@@ -1023,34 +1084,65 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     } else if(follow) feed.scrollTop = feed.scrollHeight
     position()
   }
+  // Reflow changes the height of every wrapped message above the reader.
+  function togglePane(change) {
+    const bottom=atBottom()
+    const top=feed.getBoundingClientRect().top
+    const blocks=rows.querySelectorAll('.markdown > *, .me, .actions, .day')
+    const anchor=!bottom && Array.from(blocks).find(el=>{
+      const rect=el.getBoundingClientRect()
+      return rect.top>=top && rect.top<top+feed.clientHeight
+    })
+    const y=anchor && anchor.getBoundingClientRect().top
+    change()
+    fit()
+    if(bottom) feed.scrollTop=feed.scrollHeight
+    else if(anchor) feed.scrollTop+=anchor.getBoundingClientRect().top-y
+  }
   // Keep drafts, thread IDs and message text out of browser history.
   let returning = false, jumpOnReturn = false
   function backToMain(jump=false,target) {
+    if(panel) return panel.back()
+    if(side?.visible()) {
+      main.target=target
+      jumpOnReturn=jump
+      return history.back()
+    }
     if(returning || !current.id) return
     returning = true
     main.target = target
     jumpOnReturn = jump
     history.back()
   }
-  window.addEventListener('popstate',event=>{
+  if(!panel) history.scrollRestoration='manual'
+  if(!panel) window.addEventListener('popstate',event=>{
     returning = false
     const key = event.state?.horizonView
     const v = key && [...views.values()].find(view=>view.historyKey===key)
-    navigate(v||main,v?undefined:main.target,true)
+    if(v) navigate(v,undefined,true)
+    else if(side?.visible()) {
+      togglePane(()=>side.hide())
+      if(main.target) render(main)
+    }
     if(jumpOnReturn && current===main) unread.click()
     jumpOnReturn = false
   },{signal:lifetime.signal})
   function navigate(v,target,restoring=false) {
     if(closed || !v) return
-    current.journal.compose(msg.value,current.journal.reply())
-    if(current!==v) {
+    if(!panel && v.id) {
+      side ??= createPane(root,()=>backToMain(),timeline)
       if(!restoring) {
-        if(!v.id) return backToMain(false,target)
         v.historyKey ??= crypto.randomUUID()
-        const state = {...history.state,horizonView:v.historyKey}
-        if(current.id) history.replaceState(state,'')
+        const state={...history.state,horizonView:v.historyKey}
+        if(side.visible()) history.replaceState(state,'')
         else history.pushState(state,'')
       }
+      togglePane(()=>side.open(v,target))
+      return
+    }
+    if(!panel && side?.visible()) return backToMain(false,target)
+    current.journal.compose(msg.value,current.journal.reply())
+    if(current!==v) {
       current.offset = feed.scrollTop
       current.anchor = rows.contains(document.activeElement)?document.activeElement:null
     }
@@ -1077,14 +1169,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     poll()
   }
   home.onclick = ()=>backToMain()
-  document.onkeydown = e=>{
+  if(!panel) document.onkeydown = e=>{
     if(e.isComposing || confirmDisable.open || choice.open || dialog.open || document.querySelector(':popover-open')) return
     if(e.key!=='Escape' || e.repeat || e.defaultPrevented) return
+    if(side?.visible()) return side.escape()
     if(current.replyEvent) setReply(null)
     else if(current.id) backToMain()
   }
   async function deliver(payload,files,node) {
-    const origin = current
     delete node.dataset.failed
     node.replaceChildren('Отправка…')
     signal()
@@ -1100,7 +1192,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       }
       const ack = await api('/messages',options)
       if(ack.request_id!==payload.request_id || !uuid.test(ack.session_id) || (payload.thread && ack.thread_id!==payload.thread)) throw Error()
-      if(payload.new_thread && !uuid.test(ack.thread_id)) throw Error()
       // The first feed page can precede persistence of the session's images.
       const photos = files.filter(isPhoto)
       if(!closed && photos.length && uuid.test(ack.message_id)) {
@@ -1112,12 +1203,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         }
       }
       node.remove()
-      if(payload.new_thread && current===origin && !closed) {
-        if(!views.has(ack.thread_id)) views.set(ack.thread_id,view(ack.thread_id,Array.from(payload.text).slice(0,72).join('')))
-        navigate(views.get(ack.thread_id))
-        return
-      }
-      if(!stream && (ack.thread_id??null)===current.id && 'run_id' in ack) {
+      if(!stream && (ack.thread_id??null)===current.id && !(current.id && ack.recipient==='kodrik') && 'run_id' in ack) {
         observe({session_id:ack.session_id,run_id:null})
         stream.until = performance.now()+2000
         signal()
@@ -1135,15 +1221,12 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   function submit(thread, independent) {
     const files = current.files
-    // The web gateway quotes Telegram copies by event ID, even after unlinking.
+    // The web gateway quotes Telegram messages by event ID, even after unlinking.
     const payload = {request_id:crypto.randomUUID(),text:msg.value,thread,independent,reply_to:current.journal.reply()}
     msg.value = ''
     current.files = []
     preview()
     setReply(null)
-    enqueue(payload,files)
-  }
-  function enqueue(payload,files) {
     const node = element('div')
     node.className = 'hint'
     deliveries.append(node)
@@ -1212,5 +1295,81 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       progress.textContent = 'Поиск неполный. Откройте поиск снова.'
     }
   }
+  if(panel) {
+    timeline=panel.timeline
+    return {
+      open(v,target) {
+        if(!views.has(v.id)) views.set(v.id,view(v.id,v.title))
+        navigate(views.get(v.id),target,true)
+      },
+      hide() {
+        current.offset=feed.scrollTop
+        current.journal.compose(msg.value,current.journal.reply())
+        clearTimeout(timer)
+        generation++
+        observe(null)
+        current=main
+        msg.value=''
+        rows.replaceChildren()
+      },
+      escape:()=>current.replyEvent?setReply(null):panel.back(),close
+    }
+  }
   start()
+}
+
+// Keep the main session mounted: opening a branch must not interrupt its stream or input.
+function createPane(app,back,timeline) {
+  const pane=element('section'), header=element('header'), home=button('',back)
+  pane.className='thread-pane'
+  pane.hidden=true
+  pane.setAttribute('aria-label','Ветка')
+  const feed=element('main'), rows=element('article'), form=element('form'), status=element('div')
+  const msg=app.querySelector('textarea').cloneNode(), send=app.querySelector('#send').cloneNode(true)
+  msg.removeAttribute('id')
+  msg.setAttribute('aria-label','Ответить в ветке')
+  send.removeAttribute('id')
+  send.className='thread-send'
+  const picker=app.querySelector('input[type=file]').cloneNode()
+  picker.removeAttribute('id')
+  form.append(msg,send)
+  feed.tabIndex=0
+  feed.append(rows)
+  header.append(home,button('Закрыть',back))
+  pane.append(header,feed,status,form,picker)
+  app.after(pane)
+  const narrow=matchMedia('(max-width:999px)')
+  function layout() {
+    app.inert=!pane.hidden && narrow.matches
+    pane.classList.toggle('keyboard-open',!!visualViewport && innerHeight-visualViewport.height>100)
+    msg.style.height='auto'
+    msg.style.height=msg.scrollHeight+'px'
+  }
+  msg.oninput=layout
+  msg.onkeydown=e=>{
+    if(e.key!=='Enter'||e.isComposing||e.shiftKey||matchMedia('(pointer:coarse)').matches)return
+    e.preventDefault()
+    if(!e.repeat && send.type==='submit' && !send.disabled)form.requestSubmit()
+  }
+  window.addEventListener('resize',layout)
+  window.visualViewport?.addEventListener('resize',layout)
+  const controller=mount({msg,form,home,feed,rows,status,more:null,fit:layout,
+    atBottom:()=>feed.scrollHeight-feed.scrollTop-feed.clientHeight<48,
+    position:()=>{},project:()=>{},panel:{back,timeline}})
+  let anchor
+  return {...controller,visible:()=>!pane.hidden,
+    open(v,target) {
+      if(pane.hidden) anchor=document.activeElement
+      pane.hidden=false
+      layout()
+      controller.open(v,target)
+    },
+    hide() {
+      controller.hide()
+      pane.hidden=true
+      layout()
+      if(anchor?.isConnected)anchor.focus({preventScroll:true})
+    },
+    close(){controller.close();pane.remove();app.inert=false}
+  }
 }

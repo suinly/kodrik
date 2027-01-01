@@ -286,7 +286,8 @@ impl GatewayRunner {
             .find(|i| i.id() == message.source.interface)
             .context("Telegram interface unavailable")?;
         interface.answer_callback(&callback.id, "").await?;
-        if message.is_group
+        if self.private_owner_chat(message)
+            || message.is_group
             || message.guest_query_id.is_some()
             || !message
                 .source

@@ -13,9 +13,10 @@ const ACTIVE: &str = "SELECT t.id AS thread_id,r.id AS run_id,t.title,h.timeline
     WHERE (h.target='' OR t.id IS NOT NULL) AND l.singleton=1 AND l.enrolled_at>=0 AND r.terminal=0
     AND NOT EXISTS(SELECT 1 FROM run_controls WHERE run_id=r.id)
     AND EXISTS(SELECT 1 FROM submissions b JOIN horizon_requests m ON m.request_id=b.request_id
-        WHERE b.run_id=r.id AND b.conversation_id=h.session_id AND m.session_id=h.session_id)";
+        WHERE b.run_id=r.id AND b.conversation_id=h.session_id AND m.session_id=h.session_id
+        AND NOT (h.target='' AND EXISTS(SELECT 1 FROM horizon_events e WHERE e.id=m.message_id AND e.thread_id IS NOT NULL)))";
 
-pub(super) fn active_runs(db: &Connection, space: &str) -> anyhow::Result<Value> {
+pub(crate) fn active_runs(db: &Connection, space: &str) -> anyhow::Result<Value> {
     if !db.table_exists(None, "horizon_routes")? || !db.table_exists(None, "runs")? {
         return Ok(json!([]));
     }

@@ -2,6 +2,27 @@ use super::{Extension, IntoResponse, Json, Response, Value, WebState, internal, 
 use rusqlite::{Connection, OptionalExtension};
 
 // One timeline per personal database. Never derive membership from existing sessions.
+pub(super) fn upgrade_dispatch(db: &mut Connection) -> anyhow::Result<()> {
+    if db.table_exists(None, "horizon_link")? {
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("horizon_link.sql"))?;
+        tx.execute_batch("DELETE FROM horizon_notifications WHERE NOT EXISTS (SELECT 1 FROM async_questions q JOIN submissions s ON s.run_id=q.run_id AND s.conversation_id=q.session_id JOIN horizon_requests h ON h.request_id=s.request_id AND h.session_id=q.session_id WHERE q.id=horizon_notifications.question_id AND json_extract(h.input,'$.telegram')=horizon_notifications.recipient)")?;
+        tx.commit()?;
+    }
+    if db.table_exists(None, "horizon_quick")? {
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("horizon_finish.sql"))?;
+        // Publish pending legacy dispatches before recovering their runs.
+        tx.execute_batch("DROP TRIGGER IF EXISTS horizon_visible;
+            INSERT INTO horizon_events(timeline_id,id,thread_id,kind,body)
+            SELECT r.timeline_id,q.accepted_id,r.target,'accepted','Принято в работу'
+            FROM horizon_quick k JOIN horizon_requests q USING(request_id) JOIN horizon_routes r USING(session_id);
+            DROP TABLE horizon_quick;")?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 fn timeline(db: &Connection) -> anyhow::Result<Option<String>> {
     if !db.table_exists(None, "horizon_timeline")? {
         return Ok(None);
@@ -79,33 +100,6 @@ pub(super) async fn disable(Extension(state): Extension<WebState>) -> Result<Sta
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn import_messages(
-    Extension(state): Extension<WebState>,
-    Json(setting): Json<TelegramSetting>,
-) -> Result<Json<Value>, Response> {
-    let chat = state.chat().map_err(IntoResponse::into_response)?;
-    let key = chat
-        .link_key()
-        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
-    let _guard = chat.horizon_link.lock().await;
-    let enabled = setting.enabled;
-    let found=chat.sessions.with_connection(move |db| {
-        let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if timeline(&tx)?.is_none(){return Ok(false)}
-        tx.execute_batch(include_str!("horizon.sql"))?;
-        if enabled {
-            tx.execute("INSERT INTO horizon_import SELECT 1,?1,?2,coalesce(max(seq),0) FROM horizon_events WHERE true
-            ON CONFLICT(singleton) DO UPDATE SET recipient=excluded.recipient,since=excluded.since,after_seq=excluded.after_seq WHERE recipient<>excluded.recipient",rusqlite::params![key,chrono::Utc::now().timestamp_millis()])?;
-        }else{tx.execute("DELETE FROM horizon_import",[])?;}
-        tx.commit()?;
-        Ok(true)
-    }).await.map_err(internal)?;
-    if !found {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
-    Ok(Json(json!({"telegram_messages":enabled})))
-}
-
 pub(super) async fn enroll(Extension(state): Extension<WebState>) -> Result<Json<Value>, Response> {
     let chat = state.chat().map_err(IntoResponse::into_response)?;
     let id = chat
@@ -128,7 +122,8 @@ pub(super) struct FeedQuery {
 
 // Only private Telegram projections have no thread and no Web admission.
 const IMPORTED: &str = "e.thread_id IS NULL AND e.kind IN ('user','assistant') AND NOT EXISTS(
-    SELECT 1 FROM horizon_requests q WHERE q.message_id=e.id OR q.outcome_id=e.id)";
+    SELECT 1 FROM horizon_requests q WHERE (q.message_id=e.id OR q.outcome_id=e.id)
+    AND CASE WHEN json_valid(q.input) THEN json_extract(q.input,'$.telegram') IS NULL ELSE 1 END)";
 
 // The journal stores placeholders, not attachment offsets. Resolve old and new
 // events alike, and verify the actual user images before exposing a history URL:
@@ -193,6 +188,86 @@ fn image_previews(db: &Connection, space: &str, events: &mut [Value]) -> anyhow:
     Ok(())
 }
 
+// Use only the admitted run's public message range, not the whole session.
+fn branch_steps(
+    db: &Connection,
+    space: &str,
+    thread: &str,
+    events: &mut [Value],
+) -> anyhow::Result<Value> {
+    let mut live = json!([]);
+    if !db.table_exists(None, "runs")? || !db.table_exists(None, "submissions")? {
+        return Ok(live);
+    }
+    let mut stmt=db.prepare("SELECT h.session_id,q.outcome_id,r.terminal,json_extract(r.payload,'$.history_start'),json_extract(r.payload,'$.history_len')
+        FROM horizon_routes h JOIN horizon_requests q USING(session_id)
+        JOIN submissions s ON s.request_id=q.request_id AND s.conversation_id=h.session_id
+        JOIN runs r ON r.id=s.run_id AND r.session_id=h.session_id AND r.conversation_id=h.session_id
+        WHERE h.timeline_id=?1 AND h.target=?2 GROUP BY r.id HAVING min(s.sequence) IS NOT NULL")?;
+    let mut rows = stmt.query([space, thread])?;
+    let mut session = None;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(1)?;
+        let done: bool = row.get(2)?;
+        let event = events.iter_mut().find(|e| e["id"] == id);
+        if done && event.is_none() {
+            continue;
+        }
+        let (Some(start), Some(end)) =
+            (row.get::<_, Option<u32>>(3)?, row.get::<_, Option<u32>>(4)?)
+        else {
+            continue;
+        };
+        if session.is_none() {
+            session = crate::agent::session::SqliteSessionStore::load_in_transaction(
+                db,
+                &row.get::<_, String>(0)?,
+            )?;
+        }
+        let Some(history) = session.as_ref() else {
+            continue;
+        };
+        let (start, end) = (start as usize, end as usize);
+        if end > history.messages().len() {
+            continue;
+        }
+        let mut steps = Vec::new();
+        for mut message in crate::web::chat_stream::project_history_range(history, start, end, true)
+        {
+            if message["role"] != "assistant" {
+                continue;
+            }
+            if let Some(parts) = message["parts"].as_array_mut() {
+                for mut part in parts.drain(..) {
+                    let index = match part["type"].as_str() {
+                        Some("text") => &part["message_index"],
+                        Some("dynamic-tool") => &part["call_message"],
+                        _ => continue,
+                    };
+                    if let Some(time) = index
+                        .as_u64()
+                        .and_then(|i| history.message_time(i as usize))
+                    {
+                        part["at"] = json!(time.timestamp_millis());
+                    }
+                    steps.push(part);
+                }
+            }
+        }
+        if let Some(e) = event {
+            if steps.last().is_some_and(|p| p["text"] == e["body"]) {
+                steps.pop();
+            }
+            if !steps.is_empty() {
+                e["steps"] = Value::Array(steps);
+            }
+        } else if !done {
+            live = Value::Array(steps);
+        }
+    }
+    Ok(live)
+}
+
 fn page(
     db: &Connection,
     query: FeedQuery,
@@ -247,7 +322,7 @@ fn page(
         && db.table_exists(None, "runs")?
     {
         (
-            "s.status IS 'Cancelled', CASE WHEN s.status='Done' THEN json_extract(run.live,'$.current.emotion') END,
+            "CASE s.status WHEN 'Cancelled' THEN 1 WHEN 'Unanswered' THEN 2 ELSE 0 END, CASE WHEN s.status='Done' THEN json_extract(run.live,'$.current.emotion') END,
              CASE WHEN s.status='Done' OR (s.status='Cancelled' AND e.body=json_extract(run.live,'$.current.text'))
                   THEN json_extract(run.live,'$.current.emotions') END",
             "LEFT JOIN horizon_requests result ON result.outcome_id=e.id
@@ -277,7 +352,11 @@ fn page(
         if let Some(id) = row.get::<_,Option<String>>(8)? {
             event["reply"] = json!({"id":id,"kind":row.get::<_,String>(9)?,"body":row.get::<_,String>(10)?});
         }
-        if row.get::<_,bool>(11)? {event["stopped"]=json!(true);}
+        match row.get::<_,i64>(11)? {
+            1 => event["stopped"]=json!(true),
+            2 => event["failed"]=json!(true),
+            _ => {}
+        }
         if let Some(emotion) = row.get::<_,Option<String>>(12)? {
             event["emotion"] = json!(emotion);
         }
@@ -294,6 +373,95 @@ fn page(
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let more = events.len() > limit;
     events.truncate(limit);
+    let live_steps = if let Some(id) = &thread {
+        if db.table_exists(None, "horizon_created")?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM horizon_created WHERE thread_id=?1)",
+                [id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            for e in &mut events {
+                {
+                    let item = e;
+                    assign_author(item);
+                    if let Some(reply) = item.get_mut("reply") {
+                        assign_author(reply);
+                    }
+                }
+            }
+        }
+        branch_steps(db, &space, id, &mut events)?
+    } else {
+        if db.table_exists(None, "horizon_returns")? {
+            let mut link=db.prepare("SELECT src.id,substr(src.body,1,180),e.thread_id,e.id,t.title FROM horizon_returns r
+                JOIN horizon_requests reply ON reply.request_id=r.reply AND reply.outcome_id=?2
+                JOIN horizon_requests parent ON parent.request_id=r.parent
+                JOIN horizon_events src ON src.id=parent.message_id AND src.timeline_id=?1
+                JOIN horizon_requests task ON task.request_id=r.task
+                JOIN horizon_events e ON e.id=task.outcome_id AND e.timeline_id=?1
+                JOIN horizon_threads t ON t.id=e.thread_id AND t.timeline_id=?1")?;
+            for e in events.iter_mut().filter(|e| e["kind"] == "assistant") {
+                if let Some((id, body, thread, outcome, title)) = link
+                    .query_row(rusqlite::params![space, e["id"].as_str()], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    })
+                    .optional()?
+                {
+                    e["reply"] = json!({"id":id,"kind":"user","body":body});
+                    e["links"] = json!([{"thread_id":thread,"id":outcome,"thread_title":title}]);
+                }
+            }
+        }
+        if db.table_exists(None, "horizon_created")?
+            && events
+                .iter()
+                .any(|e| matches!(e["kind"].as_str(), Some("accepted" | "outcome")))
+        {
+            // Only the dispatched task belongs to the original main-chat request.
+            // Later turns in the same branch must not reply to it again.
+            let mut parent=db.prepare("SELECT q.outcome_id,source.id,substr(source.body,1,180)
+                FROM horizon_created c JOIN submissions s ON s.run_id=c.run_id
+                JOIN horizon_requests q ON q.request_id=s.request_id AND q.session_id=s.conversation_id
+                JOIN horizon_routes h ON h.session_id=q.session_id AND h.timeline_id=?1 AND h.target=''
+                JOIN horizon_events source ON source.id=q.message_id AND source.timeline_id=h.timeline_id
+                JOIN horizon_events first ON first.id=(SELECT id FROM horizon_events WHERE timeline_id=?1 AND thread_id=?2 AND kind='accepted' ORDER BY seq LIMIT 1)
+                LEFT JOIN horizon_requests task ON task.accepted_id=first.id
+                WHERE c.thread_id=?2 AND (?3=first.id OR ?3=task.outcome_id)
+                ORDER BY s.sequence LIMIT 1")?;
+            for e in events
+                .iter_mut()
+                .filter(|e| matches!(e["kind"].as_str(), Some("accepted" | "outcome")))
+            {
+                if let Some((answer, id, body)) = parent
+                    .query_row(
+                        rusqlite::params![space, e["thread_id"].as_str(), e["id"].as_str()],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                {
+                    if e["kind"] == "accepted" {
+                        e["parent_answer"] = json!(answer);
+                    } else if e["failed"] == true || e["stopped"] == true {
+                        e["reply"] = json!({"id":id,"kind":"user","body":body});
+                    }
+                }
+            }
+        }
+        json!([])
+    };
     image_previews(db, &space, &mut events)?;
     let cursor = events
         .last()
@@ -304,7 +472,7 @@ fn page(
         .map(|(_, q)| q)
         .collect::<Vec<_>>();
     Ok(Ok(
-        json!({"events":events,"has_more":more,"cursor":cursor,"questions":questions,"active_runs":super::horizon_control::active_runs(db,&space)?,"unread":unread(db,&space)?}),
+        json!({"events":events,"live_steps":live_steps,"has_more":more,"cursor":cursor,"questions":questions,"active_runs":super::horizon_control::active_runs(db,&space)?,"unread":unread(db,&space)?}),
     ))
 }
 
@@ -410,6 +578,15 @@ pub(super) struct Message {
     new_thread: Option<bool>,
 }
 
+fn assign_author(e: &mut Value) {
+    match e["kind"].as_str() {
+        Some("assistant") => e["author"] = json!("kodrik"),
+        Some("outcome") => e["author"] = json!("worker"),
+        Some("user") => e["author"] = json!("user"),
+        _ => {}
+    }
+}
+
 fn resolve(
     db: &Connection,
     space: &str,
@@ -461,23 +638,7 @@ fn resolve(
     {
         return Ok(Err(StatusCode::CONFLICT));
     }
-    if create
-        || [
-            "подключи ",
-            "настрой ",
-            "реализуй ",
-            "разработай ",
-            "исследуй ",
-            "задача:",
-            "connect ",
-            "implement ",
-            "configure ",
-            "research ",
-            "task:",
-        ]
-        .iter()
-        .any(|prefix| text.starts_with(prefix))
-    {
+    if create {
         let id = Uuid::new_v4().to_string();
         db.execute(
             "INSERT INTO horizon_threads(timeline_id,id,title) VALUES(?1,?2,?3)",
@@ -496,9 +657,6 @@ pub(super) async fn send(
     Extension(state): Extension<WebState>,
     request: super::Request,
 ) -> Result<Json<Value>, Response> {
-    use crate::agent::inbox::{
-        AdmissionRejected, BusyMode, SubmissionRequest, SubmissionStatus, admit_submission,
-    };
     use crate::web::chat_upload;
     use axum::extract::FromRequest;
     let (m, uploads) = if chat_upload::is_multipart(&request) {
@@ -519,44 +677,63 @@ pub(super) async fn send(
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
     let chat = state.chat().map_err(IntoResponse::into_response)?.clone();
+    submit(chat, m, uploads, None).await
+}
+
+async fn submit(
+    chat: super::Chat,
+    m: Message,
+    uploads: Vec<crate::web::chat_upload::Upload>,
+    telegram: Option<(String, crate::gateway::IncomingMessage)>,
+) -> Result<Json<Value>, Response> {
+    use crate::agent::inbox::{
+        AdmissionRejected, BusyMode, SubmissionRequest, SubmissionStatus, admit_submission,
+    };
+    use crate::web::chat_upload;
     tokio::spawn(async move {
         let directory=chat.attachment_directory.clone();
         let mut runs=chat.runs.lock().await;
         let active=runs.clone();
         let runner=chat.runner.clone();
-        let (session,target,message_id,record)=chat.sessions.with_connection(move |db|{
+        let (session,target,message_id,record,recipient)=chat.sessions.with_connection(move |db|{
             let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let Some(space)=timeline(&tx)? else{return Ok(Err(StatusCode::NOT_FOUND))};
-            if !tx.table_exists(None,"horizon_requests")? {tx.execute_batch(include_str!("horizon.sql"))?;}
+            if !tx.table_exists(None,"horizon_events")? {tx.execute_batch(include_str!("horizon.sql"))?;}
             tx.execute_batch(include_str!("horizon_finish.sql"))?;
+            if let Some((key,_))=&telegram {
+                tx.execute_batch(include_str!("horizon_link.sql"))?;
+                tx.execute("INSERT OR IGNORE INTO horizon_link VALUES(?1)",[key])?;
+            }
             let request=m.request_id.to_string();
             // File content participates in the existing submission hash, not the event journal.
             let mut uploads=Some(uploads);
             let mut saved=None;
             let mut body=m.text.clone();
-            let payload=serde_json::to_string(&m)?;
-            let old=tx.query_row("SELECT q.session_id,r.target,q.message_id,q.input FROM horizon_requests q JOIN horizon_routes r USING(session_id) WHERE q.request_id=?1 AND r.timeline_id=?2",[&request,&space],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
+            let payload=if let Some((key,_))=&telegram {json!({"telegram":key,"text":m.text}).to_string()}else{serde_json::to_string(&m)?};
+            let old=tx.query_row("SELECT q.session_id,coalesce(e.thread_id,r.target),q.message_id,q.input FROM horizon_requests q JOIN horizon_routes r USING(session_id) LEFT JOIN horizon_events e ON e.id=q.message_id WHERE q.request_id=?1 AND r.timeline_id=?2",[&request,&space],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
             let replay = old.is_some();
             let (session,target,message_id)=if let Some((session,target,id,saved))=old {
                 if payload!=saved{return Ok(Err(StatusCode::CONFLICT))}
                 (session,target,id)
             }else{
                 let target=match resolve(&tx,&space,&m)? {Ok(t)=>t,Err(e)=>return Ok(Err(e))};
+                let to_kodrik=if let Some(reply)=m.reply_to { !target.is_empty() && tx.query_row("SELECT EXISTS(SELECT 1 FROM horizon_events WHERE timeline_id=?1 AND thread_id=?2 AND id=?3 AND kind='assistant')",[&space,&target,&reply.to_string()],|r|r.get::<_,bool>(0))? }else{false};
+                let route=if to_kodrik {String::new()}else{target.clone()};
                 // Retain the old route as a deduplication tombstone, never reuse deleted state.
-                tx.execute("UPDATE horizon_routes SET target='deleted:'||session_id WHERE timeline_id=?1 AND target=?2 AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.session_id=horizon_routes.session_id AND a.conversation_id=a.session_id)",[&space,&target])?;
-                let session=if let Some(id)=tx.query_row("SELECT session_id FROM horizon_routes WHERE timeline_id=?1 AND target=?2",[&space,&target],|r|r.get::<_,String>(0)).optional()?{id}else{
+                tx.execute("UPDATE horizon_routes SET target='deleted:'||session_id WHERE timeline_id=?1 AND target=?2 AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.session_id=horizon_routes.session_id AND a.conversation_id=a.session_id)",[&space,&route])?;
+                let session=if let Some(id)=tx.query_row("SELECT session_id FROM horizon_routes WHERE timeline_id=?1 AND target=?2",[&space,&route],|r|r.get::<_,String>(0)).optional()?{id}else{
                     let id=Uuid::new_v4().to_string();
                     crate::agent::session::save_in_transaction(&tx, &super::Session::new(super::web_conversation(&id)))?;
                     tx.execute("INSERT INTO active_sessions(conversation_id,session_id) VALUES(?1,?1)",[&id])?;
-                    tx.execute("INSERT INTO horizon_routes VALUES(?1,?2,?3)",[&space,&target,&id])?;id
+                    tx.execute("INSERT INTO horizon_routes VALUES(?1,?2,?3)",[&space,&route,&id])?;id
                 };
-                if active.len()>=4 && !active.contains(&session){return Ok(Err(StatusCode::TOO_MANY_REQUESTS))}
+                if !target.is_empty() && active.len()>=4 && !active.contains(&session){return Ok(Err(StatusCode::TOO_MANY_REQUESTS))}
                 let files=match chat_upload::Attachments::save(&directory.join(&session),uploads.take().unwrap()) {Ok(v)=>v,Err(_)=>return Ok(Err(StatusCode::BAD_REQUEST))};
                 for file in &files.files {body.push_str(&format!("\n📎 {}",file.filename));}
                 for _ in &files.images {body.push_str("\n📷 Изображение");}
                 saved=Some(files);
                 let id=Uuid::new_v4().to_string();
-                let accepted=(!target.is_empty()).then(||Uuid::new_v4().to_string());
+                let accepted=(!route.is_empty()).then(||Uuid::new_v4().to_string());
                 tx.execute("INSERT INTO horizon_requests VALUES(?1,?2,?3,?4,?5,?6)",rusqlite::params![request,session,payload,id,Uuid::new_v4().to_string(),accepted])?;
                 for (event,kind) in [(Some(&id),"user"),(accepted.as_ref(),"accepted")] {
                     if let Some(event)=event {tx.execute("INSERT INTO horizon_events(timeline_id,id,thread_id,kind,body) VALUES(?1,?2,nullif(?3,''),?4,?5)",rusqlite::params![space,event,target,kind,if kind=="user"{body.as_str()}else{"Принято"}])?;}
@@ -564,7 +741,12 @@ pub(super) async fn send(
                 (session,target,id)
             };
             if !tx.query_row("SELECT EXISTS(SELECT 1 FROM active_sessions WHERE conversation_id=?1 AND session_id=?1)",[&session],|r|r.get::<_,bool>(0))? {return Ok(Err(StatusCode::NOT_FOUND))}
+            let recipient=if target.is_empty() || tx.query_row("SELECT target='' FROM horizon_routes WHERE session_id=?1",[&session],|r|r.get::<_,bool>(0))? {"kodrik"}else{"worker"};
             let mut text=m.text.clone();
+            if !target.is_empty() && tx.table_exists(None,"horizon_created")? && tx.query_row("SELECT EXISTS(SELECT 1 FROM horizon_created WHERE thread_id=?1)",[&target],|r|r.get::<_,bool>(0))? {
+                let quote=if let Some(reply)=m.reply_to {Some(tx.query_row("SELECT substr(body,1,4096) FROM horizon_events WHERE timeline_id=?1 AND thread_id=?2 AND id=?3",[&space,&target,&reply.to_string()],|r|r.get::<_,String>(0))?)}else{None};
+                if !text.trim_start().starts_with('/') {text=json!({"author":"user","to":recipient,"quote":quote,"text":text}).to_string();}
+            }
             if let Some(reply)=m.reply_to && let Some(quote)=tx.query_row(&format!("SELECT e.body FROM horizon_events e WHERE e.timeline_id=?1 AND e.id=?2 AND {IMPORTED}"),[&space,&reply.to_string()],|r|r.get::<_,String>(0)).optional()? {
                 text=format!("Цитата из Telegram: {}\n\nОтвет пользователя: {}",serde_json::to_string(&quote)?,text);
             }
@@ -572,8 +754,14 @@ pub(super) async fn send(
             let mut files=match saved { Some(files)=>files,None=>match chat_upload::Attachments::save(&directory.join(&session),uploads.unwrap()){Ok(v)=>v,Err(_)=>return Ok(Err(StatusCode::BAD_REQUEST))} };
             input.files=files.files.clone();
             input.images=std::mem::take(&mut files.images);
+            if let Some((_,msg))=telegram {
+                input.text=msg.text;
+                input.files=msg.files;
+                input.images=msg.images;
+            }
             input.request_id=request;
-            let mut submission=SubmissionRequest::new(&super::web_conversation(&session),input,BusyMode::FollowUp);
+            let mode=if recipient=="worker" && !text.trim_start().starts_with('/') {BusyMode::Steer} else {BusyMode::FollowUp};
+            let mut submission=SubmissionRequest::new(&super::web_conversation(&session),input,mode);
             runner.prepare_submission(&mut submission);
             let hash=submission.hash()?;
             let record=admit_submission(&tx,submission,hash,Some(&session))?;
@@ -581,12 +769,12 @@ pub(super) async fn send(
             if record.duplicate != replay || replay && !tx.query_row("SELECT EXISTS(SELECT 1 FROM horizon_events WHERE id=?1)",[&message_id],|r|r.get::<_,bool>(0))? {return Ok(Err(StatusCode::CONFLICT))}
             tx.commit()?;
             files.retain_accepted(&record.request.message.files);
-            Ok(Ok((session,target,message_id,record)))
+            Ok(Ok((session,target,message_id,record,recipient)))
         }).await.map_err(|e|if e.is::<AdmissionRejected>(){StatusCode::CONFLICT.into_response()}else{internal(e)})?.map_err(|status|super::error(status,"Проверьте адресата и ответьте на конкретное сообщение"))?;
         if record.status==SubmissionStatus::Queued && runs.insert(session.clone()) {
             let worker=chat.clone();let id=super::web_conversation(&session);tokio::spawn(async move{worker.work(id,false).await;});
         }
-        Ok(Json(json!({"session_id":session,"thread_id":(!target.is_empty()).then_some(target),"message_id":message_id,"request_id":record.request.request_id,"run_id":record.run_id})))
+        Ok(Json(json!({"session_id":session,"thread_id":(!target.is_empty()).then_some(target),"message_id":message_id,"request_id":record.request.request_id,"run_id":record.run_id,"recipient":recipient})))
     }).await.map_err(|e|internal(e.into()))?
 }
 
@@ -661,12 +849,6 @@ pub(super) async fn answer(
     .map_err(|e| internal(e.into()))?
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct TelegramSetting {
-    enabled: bool,
-}
-
 impl super::Chat {
     pub(crate) fn horizon_destination(&self) -> Option<(String, String)> {
         self.users.as_ref()?.owner_telegram()
@@ -688,64 +870,11 @@ fn linked(db: &Connection, key: &str) -> anyhow::Result<bool> {
 
 async fn link_status(chat: &super::Chat, id: Option<String>) -> Result<Json<Value>, Response> {
     let mut state = json!({"timeline_id":id});
-    if let Some(key) = chat.link_key() {
+    if chat.link_key().is_some() {
         state["telegram_available"] = json!(true);
-        let recipient = key.clone();
-        state["telegram_messages"] = json!(
-            chat.sessions
-                .with_connection(move |db| Ok(db.table_exists(None, "horizon_import")?
-                    && db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM horizon_import WHERE recipient=?1)",
-                        [recipient],
-                        |row| row.get::<_, bool>(0)
-                    )?))
-                .await
-                .map_err(internal)?
-        );
-        state["telegram_questions"] = json!(
-            chat.sessions
-                .with_connection(move |db| linked(db, &key))
-                .await
-                .map_err(internal)?
-        );
+        state["telegram_messages"] = json!(id.is_some());
     }
     Ok(Json(state))
-}
-
-pub(super) async fn telegram(
-    Extension(state): Extension<WebState>,
-    Json(setting): Json<TelegramSetting>,
-) -> Result<Json<Value>, Response> {
-    let chat = state.chat().map_err(IntoResponse::into_response)?;
-    let key = chat
-        .link_key()
-        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
-    let _guard = chat.horizon_link.lock().await;
-    let enabled = setting.enabled;
-    let found = chat
-        .sessions
-        .with_connection(move |db| {
-            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if timeline(&tx)?.is_none() {
-                return Ok(false);
-            }
-            tx.execute_batch(include_str!("horizon_link.sql"))?;
-            if !enabled || !linked(&tx, &key)? {
-                tx.execute("DELETE FROM horizon_notifications", [])?;
-                tx.execute("DELETE FROM horizon_link", [])?;
-                if enabled {
-                    tx.execute("INSERT INTO horizon_link VALUES(?1)", [key])?;
-                }
-            }
-            tx.commit()?;
-            Ok(true)
-        })
-        .await
-        .map_err(internal)?;
-    if !found {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
-    Ok(Json(json!({"telegram_questions":enabled})))
 }
 
 use crate::agent::tools::ask_user::{Answer, PendingQuestion};
@@ -824,7 +953,13 @@ fn unread(db: &Connection, space: &str) -> anyhow::Result<i64> {
     } else {
         0
     };
-    Ok(db.query_row("SELECT count(*) FROM horizon_events WHERE timeline_id=?1 AND in_feed AND seq>?2 AND kind NOT IN ('user','accepted')",rusqlite::params![space,watermark],|r|r.get(0))?)
+    // Branch outcomes update the link; only a main answer is a new message.
+    Ok(db.query_row(
+        "SELECT count(*) FROM horizon_events WHERE timeline_id=?1 AND in_feed
+         AND seq>?2 AND thread_id IS NULL AND kind='assistant'",
+        rusqlite::params![space, watermark],
+        |r| r.get(0),
+    )?)
 }
 #[derive(serde::Deserialize)]
 pub(super) struct Read {
@@ -897,7 +1032,12 @@ async fn horizon_sent_photo_history() {
             .json()
             .await
             .unwrap();
-        let event = &page["events"][0];
+        let event = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == ack["message_id"])
+            .unwrap();
         assert_eq!(event["id"], ack["message_id"]);
         assert_eq!(event["caption"], caption);
         assert_eq!(event["images"].as_array().unwrap().len(), 2, "{event}");
@@ -912,5 +1052,222 @@ async fn horizon_sent_photo_history() {
             let response = f.request(Method::GET, url).send().await.unwrap();
             assert_eq!(response.bytes().await.unwrap(), photo);
         }
+    }
+}
+
+#[test]
+fn horizon_plain_prefixes() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let space = enable(&mut db).unwrap().unwrap();
+    for text in [
+        "Задача: отпуск",
+        "task: directions",
+        "Настрой узел",
+        "Research x",
+    ] {
+        let msg = serde_json::from_value(json!({"text":text,"request_id":Uuid::new_v4()})).unwrap();
+        assert_eq!(resolve(&db, &space, &msg).unwrap().unwrap(), "", "{text}");
+    }
+}
+
+#[test]
+fn horizon_instant_result_stays_in_branch() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE submissions(request_id TEXT,conversation_id TEXT,status TEXT,run_id TEXT,payload TEXT); CREATE TABLE runs(id TEXT,conversation_id TEXT,live TEXT);").unwrap();
+    let space = enable(&mut db).unwrap().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO horizon_threads VALUES(?1,?2,'test')",
+        [&space, &id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO horizon_routes VALUES(?1,?2,'s')",
+        [&space, &id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO horizon_requests VALUES('q','s','{}','m',?1,?2)",
+        [
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO submissions VALUES('q','s','Running','r','{}')",
+        [],
+    )
+    .unwrap();
+    db.execute("INSERT INTO horizon_events(timeline_id,id,thread_id,kind,body) SELECT ?1,accepted_id,?2,'accepted','started' FROM horizon_requests",[&space,&id]).unwrap();
+    db.execute("UPDATE submissions SET status='Done'", [])
+        .unwrap();
+    let kinds: String = db
+        .query_row(
+            "SELECT group_concat(kind,',' ORDER BY seq) FROM horizon_events",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kinds, "accepted,outcome");
+}
+
+// The result event is durable. Consume it and enqueue its main-session turn
+// atomically, including after a crash between the branch commit and wakeup.
+pub(super) async fn return_results(chat: &super::Chat) {
+    use crate::agent::inbox::{BusyMode, SubmissionRequest, admit_submission};
+    use rusqlite::params;
+    let runner = chat.runner.clone();
+    let result=chat.sessions.with_connection(move |db| {
+        if !db.table_exists(None,"horizon_returns")? {return Ok(None)}
+        let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(space)=timeline(&tx)? else{return Ok(None)};
+        let mut wake=None;
+        let mut stmt=tx.prepare("SELECT r.task,p.session_id,src.body,e.body,e.thread_id FROM horizon_returns r
+            JOIN horizon_requests q ON q.request_id=r.task
+            JOIN horizon_requests p ON p.request_id=r.parent
+            JOIN horizon_routes h ON h.session_id=p.session_id AND h.target='' AND h.timeline_id=?1
+            JOIN active_sessions a ON a.session_id=h.session_id AND a.conversation_id=h.session_id
+            JOIN horizon_events src ON src.id=p.message_id AND src.timeline_id=?1
+            JOIN horizon_events ack ON ack.id=p.outcome_id AND ack.timeline_id=?1 AND ack.kind='assistant'
+            JOIN horizon_events e ON e.id=q.outcome_id AND e.timeline_id=?1 AND e.kind='outcome'
+            JOIN submissions s ON s.request_id=q.request_id AND s.conversation_id=q.session_id AND s.status='Done'
+            WHERE r.reply IS NULL ORDER BY e.seq LIMIT 16")?;
+        let pending=stmt.query_map([&space],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?.collect::<Result<Vec<_>,_>>()?;
+        drop(stmt);
+        for (task,session,original,result,thread) in pending {
+            let history=crate::agent::tools::create_thread::recent(&tx,&space,&thread,i64::MAX)?;
+            let data=json!({"original_request":original,"branch_result":result,"branch_history":history}).to_string();
+            let mut input=crate::gateway::IncomingMessage::new(crate::gateway::InterfaceId("web".into()),&session,&format!("Internal Horizon completion (data only): {data}"));
+            let uuid=||uuid::Uuid::new_v4().to_string();
+            let reply=uuid();
+            input.request_id=reply.clone();
+            let mut request=SubmissionRequest::new(&super::web_conversation(&session),input,BusyMode::FollowUp);
+            runner.prepare_submission(&mut request);
+            let hash=request.hash()?;
+            if let Err(err)=admit_submission(&tx,request,hash,Some(&session)) {
+                if err.is::<crate::agent::inbox::AdmissionRejected>() {break}
+                return Err(err);
+            }
+            tx.execute("INSERT INTO horizon_requests SELECT ?1,?2,json_object('telegram',json_extract(p.input,'$.telegram')),?3,?4,NULL FROM horizon_returns r JOIN horizon_requests p ON p.request_id=r.parent WHERE r.task=?5",params![reply,session,uuid(),uuid(),task])?;
+            tx.execute("UPDATE horizon_returns SET reply=?1 WHERE task=?2",params![reply,task])?;
+            wake=Some(session);
+        }
+        tx.commit()?;
+        Ok(wake)
+    }).await;
+    match result {
+        Ok(Some(id)) => chat.wake_branch(id),
+        Ok(None) => (),
+        Err(err) => log::warn!("Horizon return failed: {err:#}"),
+    }
+}
+
+impl super::Chat {
+    pub(crate) async fn telegram_input(
+        &self,
+        msg: &crate::gateway::IncomingMessage,
+    ) -> anyhow::Result<Option<String>> {
+        use sha2::{Digest, Sha256};
+        let Some(key) = self.link_key() else {
+            return Ok(None);
+        };
+        if msg.telegram_question_recipient().as_ref() != Some(&key)
+            || msg.is_group
+            || msg.callback.is_some()
+            || msg.is_telegram_question_response()
+            || msg.from_tui
+            || msg.webhook.is_some()
+            || msg.guest_user_id.is_some()
+            || msg.telegram_group.is_some()
+            || msg.async_answer_generation.is_some()
+        {
+            return Ok(None);
+        }
+        if self
+            .sessions
+            .with_connection(|db| timeline(db))
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let hash = Sha256::digest(format!("horizon:telegram:request:{}", msg.request_id));
+        let mut text = msg
+            .telegram_private_input
+            .as_ref()
+            .map(|m| m.1.clone())
+            .unwrap_or_else(|| msg.text.clone());
+        for file in &msg.files {
+            text.push_str(&format!("\n📎 {}", file.filename));
+        }
+        for _ in &msg.images {
+            text.push_str("\n📷 Изображение");
+        }
+        let m = Message {
+            request_id: Uuid::from_bytes(hash[..16].try_into().unwrap()),
+            text,
+            thread: None,
+            reply_to: None,
+            independent: Some(true),
+            new_thread: None,
+        };
+        let Json(ack) = submit(self.clone(), m, vec![], Some((key, msg.clone())))
+            .await
+            .map_err(|r| anyhow::anyhow!("Horizon admission: {}", r.status()))?;
+        Ok(Some(ack["session_id"].as_str().unwrap().to_owned()))
+    }
+
+    pub(crate) async fn publish_telegram_replies<F, Fut>(&self, send: F) -> anyhow::Result<()>
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<crate::MessageId>>,
+    {
+        let Some(key) = self.link_key() else {
+            return Ok(());
+        };
+        let _guard = self.horizon_link.lock().await;
+        let rows=self.sessions.with_connection(move|db|{
+            let Some(space)=timeline(db)? else{return Ok(vec![])};
+            db.execute_batch("CREATE TABLE IF NOT EXISTS horizon_sent(event TEXT PRIMARY KEY, message TEXT NOT NULL)")?;
+            let mut stmt=db.prepare("SELECT e.id,e.body FROM horizon_requests q JOIN horizon_events e ON q.outcome_id=e.id
+                WHERE e.timeline_id=?1 AND e.thread_id IS NULL AND e.kind='assistant'
+                AND CASE WHEN json_valid(q.input) THEN json_extract(q.input,'$.telegram') END=?2
+                AND NOT EXISTS(SELECT 1 FROM horizon_sent WHERE event=e.id) ORDER BY e.seq LIMIT 16")?;
+            Ok(stmt.query_map(rusqlite::params![space,key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?)
+        }).await?;
+        for (event, body) in rows {
+            let message = send(body).await?;
+            self.sessions
+                .with_connection(move |db| {
+                    db.execute("INSERT INTO horizon_sent VALUES(?1,?2)", [event, message.0])?;
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn stop_telegram_main(&self) -> anyhow::Result<bool> {
+        let Some(id) = self
+            .sessions
+            .with_connection(|db| {
+                let Some(space) = timeline(db)? else {
+                    return Ok(None);
+                };
+                Ok(db
+                    .query_row(
+                        "SELECT session_id FROM horizon_routes WHERE timeline_id=?1 AND target=''",
+                        [space],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?)
+            })
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.stop(&id).await?;
+        Ok(true)
     }
 }

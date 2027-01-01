@@ -47,7 +47,8 @@ mod forms;
 #[path = "chat_horizon.rs"]
 mod horizon;
 #[path = "horizon_control.rs"]
-mod horizon_control;
+pub(crate) mod horizon_control;
+tokio::task_local! {pub(crate) static HORIZON_CHAT: Chat;}
 #[path = "chat_management.rs"]
 mod management;
 #[path = "chat_models.rs"]
@@ -82,9 +83,11 @@ pub(crate) struct Chat {
     sessions: Arc<SqliteSessionStore>,
     runs: Arc<Mutex<HashSet<String>>>,
     horizon_link: Arc<Mutex<()>>,
+    pub(crate) telegram_ready: Arc<tokio::sync::Notify>,
     workers_done: Arc<tokio::sync::Notify>,
     title_jobs: Arc<Mutex<HashSet<String>>>,
     capacity: Arc<Semaphore>,
+    branches: Arc<Semaphore>,
     streams: Arc<Semaphore>,
     update_streams: Arc<Semaphore>,
     sidebar: Arc<Mutex<Option<(tokio::time::Instant, Arc<SidebarSample>)>>>,
@@ -123,9 +126,11 @@ impl Chat {
             sessions,
             runs: Default::default(),
             horizon_link: Default::default(),
+            telegram_ready: Default::default(),
             workers_done: Default::default(),
             title_jobs: Default::default(),
             capacity: Arc::new(Semaphore::new(4)),
+            branches: Arc::new(Semaphore::new(3)),
             streams: Arc::new(Semaphore::new(stream_limit)),
             update_streams: Arc::new(Semaphore::new(stream_limit)),
             sidebar: Default::default(),
@@ -137,6 +142,9 @@ impl Chat {
             datasets: None,
             wakeups: crate::agent::reminders::ReminderStore::wakeups(data),
         };
+        chat.sessions
+            .with_connection(horizon::upgrade_dispatch)
+            .await?;
         // Reserve recovered conversations before accepting HTTP submissions.
         for id in chat.runner.unfinished_conversations().await? {
             if uuid::Uuid::parse_str(id.as_str()).is_ok() || id.as_str().starts_with("web:") {
@@ -150,6 +158,7 @@ impl Chat {
                 });
             }
         }
+        horizon::return_results(&chat).await;
         Ok(chat)
     }
 
@@ -260,7 +269,32 @@ impl Chat {
         tokio::spawn(async move { runner.apply_control(&id, &command).await }).await?
     }
 
+    pub(crate) fn wake_branch(&self, session: String) {
+        let worker = self.clone();
+        tokio::spawn(async move {
+            if worker.runs.lock().await.insert(session.clone()) {
+                worker.work(web_conversation(&session), false).await;
+            }
+        });
+    }
+
     async fn work(&self, id: SessionId, recover: bool) {
+        let session = web_session(id.as_str()).to_owned();
+        let branch=self.sessions.with_connection(move |db|{
+            if !db.table_exists(None,"horizon_routes")? {return Ok(false)}
+            Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM horizon_routes WHERE session_id=?1 AND target<>'')",[session],|r|r.get::<_,bool>(0))?)
+        }).await.unwrap_or(true);
+        let _branch = if branch {
+            Some(self.branches.acquire().await.expect("branch capacity"))
+        } else {
+            None
+        };
+        HORIZON_CHAT
+            .scope(self.clone(), self.work_inner(id, recover))
+            .await;
+    }
+
+    async fn work_inner(&self, id: SessionId, recover: bool) {
         let session_id = SessionId::new(web_session(id.as_str()));
         let _permit = self
             .capacity
@@ -283,6 +317,7 @@ impl Chat {
                         drain_queue = false;
                         log::warn!("Web recovery blocked for {run}: {reason}");
                     }
+                    horizon::return_results(self).await;
                     self.start_title(&session_id).await;
                 } else {
                     // Keep streaming enabled, but never bind runtime lifetime to an observer.
@@ -309,6 +344,8 @@ impl Chat {
                                 failed_input = Some(request);
                                 return Err(error);
                             }
+                            self.telegram_ready.notify_one();
+                            horizon::return_results(self).await;
                             self.start_title(&session_id).await;
                         }
                         Ok::<_, anyhow::Error>(())
@@ -617,15 +654,7 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
                         .post(horizon::enroll)
                         .delete(horizon::disable),
                 )
-                .route(
-                    "/api/chat/horizon/telegram/messages",
-                    axum::routing::put(horizon::import_messages),
-                )
                 .route("/api/chat/horizon/feed", get(horizon::feed))
-                .route(
-                    "/api/chat/horizon/telegram",
-                    axum::routing::put(horizon::telegram),
-                )
                 .route(
                     "/api/chat/horizon/messages",
                     post(horizon::send)

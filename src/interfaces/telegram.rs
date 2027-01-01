@@ -173,6 +173,7 @@ pub struct TelegramInterface {
     tag: String,
     attachment_dir: std::path::PathBuf,
     space_root: Option<std::path::PathBuf>,
+    owner_chat: Option<u64>,
     access_root: Option<std::path::PathBuf>,
     guest_queries: std::sync::Mutex<HashMap<String, u64>>,
     journal: Option<crate::audit::Journal>,
@@ -198,6 +199,7 @@ impl TelegramInterface {
             tag: tag.into(),
             attachment_dir: attachment_dir.into(),
             space_root: None,
+            owner_chat: None,
             access_root: None,
             guest_queries: Default::default(),
             journal: None,
@@ -214,6 +216,17 @@ impl TelegramInterface {
     pub(crate) fn with_space_root(mut self, root: std::path::PathBuf) -> Self {
         self.space_root = Some(root);
         self
+    }
+
+    pub(crate) fn with_owner(mut self, owner: Option<&crate::config::OwnerConfig>) -> Self {
+        self.owner_chat = owner
+            .filter(|owner| owner.interface == self.tag)
+            .map(|owner| owner.user_id.get());
+        self
+    }
+
+    fn is_owner_chat(&self, chat: i64) -> bool {
+        chat > 0 && self.owner_chat == Some(chat as u64)
     }
 
     pub(crate) fn with_access(mut self, root: std::path::PathBuf) -> Self {
@@ -928,7 +941,7 @@ impl TelegramInterface {
                         continue;
                     }
                     let key = (chat, message.is_none());
-                    if message.is_some() && matches!(command, "/stop" | "/new") {
+                    if message.is_some() && (command == "/stop" || command == "/new" && !self.is_owner_chat(chat.0)) {
                         if let Some((_, abort)) = chats.remove(&key) {
                             abort.abort(); // Drop this chat's download and queued pre-command messages.
                         }
@@ -1130,13 +1143,12 @@ impl Interface for TelegramInterface {
                 log::warn!("Telegram web login unavailable: {error:#}");
             }
         }
-        for language in [None, Some(Language::En), Some(Language::Ru)] {
-            let mut body =
-                json!({"commands": language::commands(language.unwrap_or(Language::En))});
-            if let Some(language) = language {
-                body["language_code"] = json!(language.code());
-            }
-            self.api_request_inner("setMyCommands", body).await?;
+        self.register_commands(None).await?;
+        if let Some(chat) = self.owner_chat
+            && let Err(error) = self.register_commands(Some(chat)).await
+        {
+            // Telegram may not know this chat yet. Keep polling for other users.
+            log::warn!("Could not register Telegram owner menu: {error:#}");
         }
         self.api_request_inner("deleteWebhook", json!({})).await?;
         let (updates, rx) = mpsc::channel(100);

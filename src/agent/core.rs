@@ -553,6 +553,7 @@ impl Agent {
             browser_client_id,
             requests,
             consecutive_updates: 0,
+            thread_ack: None,
             turn_model,
             overflow_retry_used,
             overflow_compaction_from,
@@ -575,11 +576,13 @@ struct ClassicRun<'a> {
     browser_client_id: Option<String>,
     requests: usize,
     consecutive_updates: u8,
+    thread_ack: Option<(String, String)>,
     turn_model: Option<ModelTier>,
     overflow_retry_used: bool,
     overflow_compaction_from: Option<usize>,
 }
 
+#[derive(Default)]
 struct ToolContext {
     registry: ToolRegistry,
     advertised: std::collections::BTreeMap<String, Arc<dyn super::tools::Tool>>,
@@ -641,6 +644,94 @@ mod tests {
         session::SessionId,
         tools::{Tool, UpdatePlanTool},
     };
+
+    #[tokio::test]
+    async fn thread_ack_finishes_once_only_on_success_without_new_input() {
+        struct Thread(bool, Option<mpsc::UnboundedSender<UserMessage>>);
+        #[async_trait::async_trait]
+        impl Tool for Thread {
+            fn name(&self) -> String {
+                "create_thread".into()
+            }
+            fn description(&self) -> String {
+                "Test dispatch".into()
+            }
+            fn parameters(&self) -> serde_json::Value {
+                serde_json::json!({"type":"object"})
+            }
+            async fn execute(
+                &self,
+                _: serde_json::Value,
+            ) -> anyhow::Result<agent_tools::ToolOutput> {
+                anyhow::ensure!(self.0, "dispatch failed");
+                if let Some(tx) = &self.1 {
+                    tx.send(serde_json::from_value(
+                        serde_json::json!({"content":"wait"}),
+                    )?)?;
+                }
+                Ok(serde_json::json!({"thread_id":"t"}).into())
+            }
+        }
+        struct Model(bool);
+        #[async_trait::async_trait]
+        impl crate::agent::llm::LlmProvider<crate::agent::llm::Kodrik> for Model {
+            async fn generate(
+                &self,
+                context: &LlmContext<'_>,
+                _: &[&dyn Tool],
+                _: Option<&mpsc::Sender<AgentEvent>>,
+            ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
+                let mut messages = Vec::new();
+                if context.messages.len() == 1 {
+                    if self.0 {
+                        messages.push(Message::Assistant(AssistantMessage {
+                            phase: None,
+                            content: "intent".into(),
+                        }));
+                    }
+                    messages.push(Message::ToolCall(ToolCall {
+                        name: "create_thread".into(),
+                        call_id: "dispatch".into(),
+                        arguments: serde_json::json!({"message":"fallback"}),
+                    }));
+                } else {
+                    messages.push(Message::Assistant(AssistantMessage {
+                        phase: None,
+                        content: "follow-up".into(),
+                    }));
+                }
+                Ok((messages, None))
+            }
+        }
+        for (intent, success, steer, expected) in [
+            (true, true, false, "intent"),
+            (false, true, false, "fallback"),
+            (true, false, false, "follow-up"),
+            (true, true, true, "follow-up"),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let agent = Agent::new(
+                Arc::new(Model(intent)),
+                ToolRegistry::default().register(Arc::new(Thread(success, steer.then_some(tx)))),
+                ContextBuilder::new("test"),
+            );
+            let mut session = Session::new(SessionId::new("dispatch"));
+            let input = serde_json::from_value(serde_json::json!({"content":"start"})).unwrap();
+            let answer = agent
+                .run(&mut session, input, None, Some(&mut rx))
+                .await
+                .unwrap();
+            assert_eq!(answer.content, expected);
+            assert_eq!(
+                session
+                    .messages()
+                    .iter()
+                    .filter(|m| matches!(m, Message::Assistant(_)))
+                    .count(),
+                1
+            );
+        }
+    }
 
     #[tokio::test]
     async fn advertised_tool_revoked_by_first_call_is_not_executed_again() {

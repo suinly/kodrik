@@ -763,6 +763,8 @@ fn known_verdict(
                     | "spawn_agent"
                     | "send_message"
                     | "switch_session"
+                    | "create_thread"
+                    | "manage_thread"
                     | "browser_evaluate"
                     | "browser_click"
                     | "browser_fill"
@@ -994,7 +996,7 @@ pub(super) fn check_execution(
     Ok(())
 }
 
-fn set_audit_mode(db: &Connection, id: &str, mode: CommandAuditMode) -> anyhow::Result<()> {
+pub(super) fn set_audit_mode(db: &Connection, id: &str, mode: CommandAuditMode) -> anyhow::Result<()> {
     ensure!(
         !id.starts_with(super::subagents::PREFIX),
         "Personal session required"

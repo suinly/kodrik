@@ -363,6 +363,10 @@ impl GatewayRunner {
                 Some(result)=horizon_tasks.join_next(), if !horizon_tasks.is_empty()=>{
                     if let Err(error)=result? {warn!("Horizon question delivery failed: {error:#}");}
                 },
+                _=async {gateway.horizon_chat.as_ref().unwrap().telegram_ready.notified().await}, if gateway.horizon_chat.is_some() && horizon_tasks.is_empty()=>{
+                    let worker=gateway.clone();
+                    horizon_tasks.spawn(async move {worker.show_horizon_question().await});
+                }
                 _=delivery_tick.tick()=>{
                     if gateway.horizon_chat.is_some() && horizon_tasks.is_empty(){
                         let worker=gateway.clone();
@@ -419,10 +423,23 @@ impl GatewayRunner {
                         let interfaces = gateway.interfaces.clone();
                         background.spawn(async move { reminders.run(interfaces).await });
                     }
+                    if gateway.private_owner_chat(&message) && message.callback.is_none() && message.images.is_empty() && message.files.is_empty() && message.text.split_whitespace().next()==Some("/new") {
+                        message.acknowledge();
+                        continue;
+                    }
                     let question_response = message.is_telegram_question_response();
                     if !question_response && gateway.handle_session_command(&message).await? {
                         message.acknowledge();
                         continue;
+                    }
+                    if !question_response && gateway.private_owner_chat(&message) && let Some(chat)=&gateway.horizon_chat {
+                        let handled=if message.text.trim()=="/stop" && message.files.is_empty() && message.images.is_empty(){chat.stop_telegram_main().await?}
+                        else {chat.telegram_input(&message).await?.is_some()};
+                        if handled {
+                            message.acknowledge();
+                            if let Some(proactive)=&self.proactive {proactive.note_activity();}
+                            continue;
+                        }
                     }
                     let admission_id=message.session_id();
                     let admission_runner=gateway.runner_for(&admission_id)?;

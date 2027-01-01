@@ -339,7 +339,7 @@ window.ready=host=>queueMicrotask(()=>{
   const vv=window.visualViewport;
   document.documentElement.style.setProperty('--usable',`${vv?.height??innerHeight}px`);
   if(hosted)form.classList.toggle('keyboard-open',!!vv && vv.scale===1 && innerHeight-vv.height>100);
-  app.style.setProperty('--pan',`${vv?.offsetTop??0}px`);
+  document.documentElement.style.setProperty('--pan',`${vv?.offsetTop??0}px`);
   msg.style.height='auto';msg.style.height=`${msg.scrollHeight}px`;
   if(follow)feed.scrollTop=feed.scrollHeight;
   if(!unified)$('#send').disabled=msg.disabled||sending||!msg.value.trim();

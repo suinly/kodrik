@@ -16,10 +16,51 @@ class Model(BaseHTTPRequestHandler):
         if self.path != '/v1/chat/completions':
             return self.send_error(404)
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        for tool in payload.get('tools', []):
+            fn = tool.get('function', {})
+            if fn.get('name') in ('create_thread', 'manage_thread'):
+                schema = fn['parameters']
+                if (schema.get('type') != 'object' or 'oneOf' in schema
+                        or schema.get('additionalProperties') is not False
+                        or set(schema.get('required', [])) != set(schema['properties'])):
+                    return self.send_error(400, 'Invalid function schema: ' + fn['name'])
         stream = payload.get('stream')
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
         self.end_headers()
+        if '--branch' in sys.argv or '--responsive' in sys.argv:
+            messages = json.dumps(payload.get('messages', []), ensure_ascii=False)
+            if not stream and ('call_vacation' in messages or 'call_list' in messages) and 'criteria' in messages:
+                verdict = {'choices': [{'id': 'call_list' if 'call_list' in messages else 'call_vacation', 'choice': 'safe'}]}
+                reply = {'role': 'assistant', 'content': json.dumps(verdict)}
+                self.wfile.write(json.dumps({'choices': [{'index': 0, 'message': reply, 'finish_reason': 'stop'}]}).encode())
+                return
+            if stream and 'inspect-containers-test' in messages and 'Проверь контейнеры' in messages and 'Horizon worker' in messages and 'call_list' not in messages:
+                call = {'index': 0, 'id': 'call_list', 'type': 'function', 'function': {'name':'list_agents', 'arguments':'{}'}}
+                delta = {'role':'assistant', 'content':'Проверяю список', 'tool_calls':[call]}
+                data = json.dumps({'choices':[{'index':0,'delta':delta,'finish_reason':'tool_calls'}]}).encode()
+                self.wfile.write(b'data: ' + data + b'\n\ndata: [DONE]\n\n')
+                return
+            args = {'title': 'Отпуск'}
+            if '--responsive' in sys.argv and 'Synthetic greeting' not in messages:
+                args = {'title': 'Mac mini', 'task': 'inspect-containers-test', 'message':'Принято: проверю контейнеры.'}
+            if '--instant' in sys.argv:
+                args['task']='instant-test'
+                for tool in payload.get('tools', []):
+                    fn=tool.get('function', {})
+                    if fn.get('name')=='create_thread' and 'quick' in fn['parameters']['properties']:
+                        args['quick']=True
+            if (('Создай ветку про отпуск' in messages or 'Проверь контейнеры' in messages) and 'call_vacation' not in messages
+                    and any(t.get('function', {}).get('name') == 'create_thread' for t in payload.get('tools', []))):
+                call = {'id': 'call_vacation', 'type': 'function', 'function': {
+                    'name': 'create_thread', 'arguments': json.dumps(args, ensure_ascii=False)}}
+                if stream:
+                    call['index'] = 0
+                message = {'role': 'assistant', 'tool_calls': [call]}
+                choice = {'index': 0, 'delta' if stream else 'message': message, 'finish_reason': 'tool_calls'}
+                data = json.dumps({'choices': [choice]}).encode()
+                self.wfile.write(b'data: ' + data + b'\n\ndata: [DONE]\n\n' if stream else data)
+                return
         if not stream:
             self.wfile.write(b'{"choices":[{"index":0,"message":{"role":"assistant","content":"Local fixture"},"finish_reason":"stop"}]}')
             return
@@ -31,6 +72,28 @@ class Model(BaseHTTPRequestHandler):
                 chunks[-2] = '[emotion:neutral]reconnect '
             if 'Instant worried reply' in json.dumps(payload):
                 chunks = ['[emotion:worried]Коротко.']
+            if '--responsive' in sys.argv and 'Synthetic greeting' not in messages:
+                if '--instant' in sys.argv and 'Internal Horizon completion' in messages and 'worker-30' in messages:
+                    chunks=['10 + 20 = 30']
+                elif '--instant' in sys.argv and 'Horizon worker' in messages:
+                    chunks=['worker-30']
+                elif 'Internal Horizon completion' in messages and 'Обе поправки учтены' in messages:
+                    chunks=['Итог с поправками']
+                elif 'Horizon worker' in messages and 'И на завтра' in messages and 'И на праздники' in messages:
+                    chunks=['Обе поправки учтены']
+                elif 'Horizon coordinator' in messages and 'Вопрос Кодрику' in messages:
+                    chunks=['Ответ координатора']
+                elif 'Horizon worker' in messages and 'От пользователя' in messages:
+                    chunks=['Ответ исполнителя']
+                elif 'Контейнеры работают' in messages and 'Проверь контейнеры' in messages and 'Солнечно' in messages and not payload.get('tools'):
+                    chunks = ['На Mac mini все контейнеры запущены.']
+                elif 'Погода?' in messages:
+                    chunks = ['Солнечно']
+                elif 'inspect-containers-test' in messages and 'Проверь контейнеры' in messages and 'Horizon worker' in messages:
+                    time.sleep(8)
+                    chunks = ['Контейнеры работают']
+                else:
+                    chunks = ['Принято', ' —', ' займусь', ' этим', ' сейчас', '.', ' ']
             for chunk in chunks:
                 delta = {'index': 0, 'delta': {'content': chunk}, 'finish_reason': None}
                 self.wfile.write(('data: ' + json.dumps({'choices': [delta]}) + '\n\n').encode())

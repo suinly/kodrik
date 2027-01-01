@@ -743,7 +743,10 @@ fn enqueue_async_answer(
     if pending.recipient == "web" && tx.table_exists(None, "horizon_requests")? {
         let message_id = uuid::Uuid::new_v4().to_string();
         let inserted=tx.execute("INSERT INTO horizon_requests(request_id,session_id,input,message_id,outcome_id)
-            SELECT ?1,q.session_id,?2,?3,?4 FROM async_questions q
+            SELECT ?1,q.session_id,json_set(?2,'$.telegram',(
+                SELECT json_extract(h.input,'$.telegram') FROM submissions s JOIN horizon_requests h
+                ON h.request_id=s.request_id AND h.session_id=q.session_id WHERE s.run_id=q.run_id
+                AND s.conversation_id=q.session_id ORDER BY s.sequence LIMIT 1)),?3,?4 FROM async_questions q
             WHERE q.id=?1 AND q.session_id=?5 AND EXISTS(
                 SELECT 1 FROM submissions b JOIN horizon_requests m ON m.request_id=b.request_id
                 WHERE b.run_id=q.run_id AND b.conversation_id=q.session_id AND m.session_id=q.session_id)",

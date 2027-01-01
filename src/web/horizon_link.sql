@@ -5,12 +5,14 @@ CREATE TABLE IF NOT EXISTS horizon_notifications(
     message_id INTEGER,
     UNIQUE(recipient,message_id)
 );
--- Only questions created after explicit consent, never the existing backlog.
-CREATE TRIGGER IF NOT EXISTS horizon_notify AFTER INSERT ON async_questions
+-- Only the originating request may authorize Telegram delivery.
+DROP TRIGGER IF EXISTS horizon_notify;
+CREATE TRIGGER horizon_notify AFTER INSERT ON async_questions
 WHEN NEW.recipient='web'
 BEGIN
     INSERT INTO horizon_notifications(question_id,recipient)
     SELECT NEW.id,l.recipient FROM horizon_link l
-    WHERE EXISTS(SELECT 1 FROM horizon_routes h JOIN horizon_timeline t ON t.id=h.timeline_id
-                 WHERE h.session_id=NEW.session_id);
+    JOIN submissions s ON s.run_id=NEW.run_id AND s.conversation_id=NEW.session_id
+    JOIN horizon_requests h ON h.request_id=s.request_id AND h.session_id=NEW.session_id
+    WHERE json_extract(h.input,'$.telegram')=l.recipient ORDER BY s.sequence LIMIT 1;
 END;

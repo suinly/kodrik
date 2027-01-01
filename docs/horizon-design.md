@@ -4,15 +4,15 @@
 
 The interaction model and Blob placement are approved. The delivery sequence, data contracts, rollout and technology checks below are engineering proposals, not existing APIs or claims of platform support. This replaces the earlier desktop-first, sidebar-based GPUI proposal for this project. It does not change the running [web client](web-chat.md).
 
-## Current plan · 31 December 2026
+## Current plan · 1 January 2027
 
-**Next: cross-device notifications and end-to-end acceptance.** Work in this order: **3 → 4 → 5 → 1 → 2**. These numbers refer to the remaining work below, not the original delivery milestones. Both background projects, including experiments, are deferred until items 3, 4 and 5 are complete.
+**Next: responsive conversation, then finish cross-device notifications and acceptance.** Work in this order: **3 → 3a → 4 → 5 → 1 → 2**. These numbers refer to the remaining work below, not the original delivery milestones. Both background projects, including experiments, are deferred until items 3, 3a, 4 and 5 are complete.
 
 ### Delivery status through `1211d41`
 
 - [x] Milestone 0: isolated hybrid browser preview. Remaining browser and device checks are in item 5.
 - [x] Milestone 1: authenticated test Gateway, history, streaming, targeted stop, reconnect and retry handling.
-- [x] Milestone 2: opt-in timeline, thread links, parallel tasks and optional private Telegram integration implemented. Cross-channel acceptance is still open under item 5.
+- [x] Milestone 2: opt-in timeline, thread links, parallel tasks and private owner Telegram integration implemented. Cross-channel acceptance is still open under item 5.
 - [x] Milestone 3 features in place: search, attachment uploads, system light/dark appearance, streaming Markdown, quotes, mouse selection and touch replies.
 - [x] Blob: pointer reactions, sleep/wake, reduced motion, expression transitions and phrase replay for completed and stopped replies. Stopping keeps visible text until history catches up.
 - [ ] Milestone 3 daily-use acceptance and release review. Keep Horizon opt-in.
@@ -25,17 +25,26 @@ The interaction model and Blob placement are approved. The delivery sequence, da
 - [x] Verify file chips, PNG preview and removal, and retry after a failed multipart request. Hosted Chromium also checks PNG decoding under the Gateway CSP.
 - [x] Check pagination, search jumps, reading position after image reflow and return via the unread button at 375×760. Repeat on other engines in item 5.
 
+**3a. Responsive conversation — approved design, not yet implemented**
+
+Answer conversational requests directly. Every delegation, including an explicit request to use a subagent for a trivial action, creates a visible branch immediately. Keep worker output in the branch. Once the acknowledgement and worker outcome are durable, Kodrik replies to the original request in main. There is no elapsed-time threshold.
+
+- [ ] Acknowledge durable admission promptly with one named link. Stay in main. Reserve foreground capacity even under load.
+- [ ] Run independent tasks concurrently. Keep details in threads; surface questions, material changes and concise results in main.
+- [ ] Support status, amendments and cancellation conversationally; clarify ambiguous targets.
+- [ ] Prove that a second question is answered while the first task is still blocked, including after an unexpectedly slow lookup. Local implementation plan: `docs/superpowers/plans/2027-01-01-horizon-responsive.md`.
+
 **4. Proactive notifications**
 
 - [x] In-app notices for outcomes and important changes, question cards and approval links to the original authenticated chat. Streaming tokens do not generate notices.
-- [x] Clear the banner on a zero unread count and skip new-message banners for imported Telegram events.
+- [x] Clear the banner on a zero unread count and skip new-message banners for Telegram events.
 - [x] Verify one read acknowledgement, shared counters and independent drafts across two isolated browser contexts on one Gateway.
-- [ ] Synchronize read state across devices and prevent duplicate alerts across web and linked Telegram. Respect private delivery preferences.
+- [ ] Synchronize read state across devices and prevent duplicate alerts across web and linked Telegram. Keep replies on the originating channel.
 
 **5. End-to-end acceptance**
 
 - [x] Run synthetic routing and projection tests for: concurrent tasks, unrelated input, resuming an old thread, ambiguous replies and feed filtering.
-- [ ] Verify web ↔ private Telegram handoff, duplicate and expired responses, access boundaries, link revocation and unaffected TUI/group behavior.
+- [ ] Verify shared main context and channel-local delivery for web and private owner Telegram, duplicate and expired responses, access boundaries, link revocation and unaffected TUI/group behavior.
 - [x] Verify browser Back/Forward between the main conversation and a thread with independent drafts in the same tab.
 - [ ] Restart the Gateway during work; verify recovery without duplicate actions and reversible enrollment.
 - [x] Run hosted chat and read sync in Chromium, Firefox and WebKit.
@@ -54,9 +63,11 @@ See [local acceptance evidence](development.md#horizon-acceptance-checks) for co
 
 ## The experience to preserve
 
-Ask Kodrik to connect a node, put the phone away, ask an unrelated question from a laptop, then respond to a firmware question from private Telegram. Opening the result should reveal the work behind it. The user should never have to select an agent, model, directory or session to do this.
+Ask Kodrik in private Telegram to connect a node, put the phone away, ask an unrelated question from a laptop, then respond to a firmware question from private Telegram. Opening the result should reveal the work behind it. The user should never have to select an agent, model, directory or session to do this.
 
-One linked personal identity has one continuous conversation across the web, private Telegram and future macOS, Linux, Windows, iOS and Android clients. TUI keeps independent sessions. Never fold guest spaces, groups, other users or internal agent conversations into this feed. Shared history means access to the same personal conversation, not unconditional forwarding of every private message to every transport.
+One linked personal identity has one continuous conversation across the web, private Telegram and future macOS, Linux, Windows, iOS and Android clients. TUI keeps independent sessions. Never fold guest spaces, groups, other users or internal agent conversations into this feed.
+
+When the owner enrolls in Horizon, their verified private Telegram chat automatically shares the main Horizon conversation context. There is no separate message-copy setting. Deliver replies only on the channel where the request originated. Telegram exchanges appear in Horizon history, but web questions are never forwarded to Telegram. Quoting a Telegram message in the web client starts a web request, so the reply stays on the web.
 
 ### Why this approach
 
@@ -135,7 +146,7 @@ Prefer extending existing authenticated snapshots and SSE over a second executio
 - Read a paged timeline or thread snapshot with an opaque resume cursor. Send text, uploaded attachment references, a client-generated operation ID and optional thread or reply target. Return the canonical message ID and resolved target. Authorize all references server-side against the current personal space.
 - Persist ordered events with stable event ID, space, sequence, message ID, revision, kind, timestamp, optional thread/run/source IDs and typed payload. One thread event projected into the feed references the original, not another agent invocation. Bind Telegram reply IDs to their authorized source messages. Deduplicate transport retries and echoed events.
 - Apply newer revisions only. Resume from the last applied cursor after reconnect. On a gap or expired cursor, reconcile from a fresh snapshot before continuing. Preserve local drafts and pending sends by operation ID. Closing a tab must not cancel work. Recover without rerunning completed side effects.
-- Keep authentication, command approval and device boundaries intact. Link accounts only via existing verified ownership. Notify on actionable questions, important changes and outcomes, not tokens. Use presence and read state to avoid duplicate alerts. A synchronized timeline is not a requirement to send every web message to Telegram.
+- Keep authentication, command approval and device boundaries intact. Link accounts only via existing verified ownership. Notify on actionable questions, important changes and outcomes, not tokens. Use presence and read state to avoid duplicate alerts. Do not use notifications to relay web questions to Telegram.
 
 ## Programmable atmosphere (deferred, item 2)
 
@@ -151,10 +162,10 @@ These are proposed milestones, not a requirement to port all of Nuxt. Keep the c
 
 **1. Real vertical slice.** Use existing web authentication and one authorized personal session behind a preview flag. Load history, send, stream, stop, disconnect and resume against a real test gateway. Test retry after lost acknowledgement and refresh during output. Never expose a session selector as the final design.
 
-**2. Unified timeline.** Add durable thread links, server routing, parallel runs and private Telegram integration behind an account opt-in. Start a new projection at enrollment; retain existing history through the old client without bulk merging or deleting sessions. Test these cases before wider rollout:
+**2. Unified timeline.** Add durable thread links, server routing, parallel runs and automatic private owner Telegram integration for accounts enrolled in Horizon. Start a new projection at enrollment; retain existing history through the old client without bulk merging or deleting sessions. Test these cases before wider rollout:
 
 - Start two tasks and ask an unrelated question. Only the four allowed event types cross into the feed. Reply to an older result; only that thread resumes. Ambiguous follow-ups ask for clarification.
-- Answer a web question from linked Telegram; the web view resolves once. A duplicate answer, expired approval, foreign account, guest or TUI target cannot affect the run. Verify original TUI and group behavior independently.
+- Continue a web conversation in the owner’s private Telegram chat and vice versa. Verify shared context without duplicate delivery. A web question stays on the web and resolves once when answered there. A duplicate answer, expired approval, foreign account, guest or TUI target cannot affect the run. Verify original TUI and group behavior independently.
 - Restart the gateway while a task is active. Restore history and final results without duplicated work. Back restores scroll and draft. Revoking a link stops access and notifications.
 
 **3. Daily-use candidate.** Add attachments, search, proactive notifications, light/dark appearance and the full Blob lifecycle. Verify long histories, narrow screens, reduced motion, keyboard-only navigation, visible errors, contrast, safe fallback and offline recovery. Test generated themes separately before enabling them. Preserve legacy access to unsupported pages, forms and tools; never display fake working controls. No separate admin console, native packages, Live audio or full Nuxt component parity in the first web release.

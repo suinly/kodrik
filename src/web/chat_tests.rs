@@ -4986,6 +4986,7 @@ async fn horizon_parallel_tasks_retry_and_reply() {
     };
     let msg = |text: &str| json!({"text":text,"request_id":uuid::Uuid::new_v4()});
     let mut a = msg("Подключи узел A");
+    a["new_thread"] = json!(true);
     let first = send(a.clone())
         .await
         .unwrap()
@@ -4995,7 +4996,9 @@ async fn horizon_parallel_tasks_retry_and_reply() {
         .await
         .unwrap();
     assert!(first["thread_id"].is_string());
-    let second = send(msg("Настрой узел B"))
+    let mut b = msg("Настрой узел B");
+    b["new_thread"] = json!(true);
+    let second = send(b)
         .await
         .unwrap()
         .error_for_status()
@@ -5136,7 +5139,7 @@ async fn horizon_question_once() {
         .unwrap();
     let send = |text: &str, thread: Value| {
         f.request(reqwest::Method::POST, "horizon/messages")
-            .json(&json!({"text":text,"thread":thread,"request_id":uuid::Uuid::new_v4()}))
+            .json(&json!({"text":text,"thread":thread,"new_thread":thread.is_null(),"request_id":uuid::Uuid::new_v4()}))
             .send()
     };
     let ack: Value = send("task: directions", Value::Null)
@@ -5193,39 +5196,8 @@ async fn horizon_question_once() {
 }
 
 #[tokio::test]
-async fn horizon_telegram_requires_explicit_link() {
-    use reqwest::Method;
-    let root = tempfile::tempdir().unwrap();
-    let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
-    let set = |enabled: bool| {
-        f.request(Method::PUT, "horizon/telegram")
-            .json(&json!({"enabled":enabled}))
-            .send()
-    };
-    assert_eq!(set(true).await.unwrap().status(), 404);
-    let state: Value = f
-        .request(Method::POST, "horizon")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(state["telegram_available"], true);
-    assert_eq!(state["telegram_questions"], false);
-    for enabled in [true, true, false] {
-        let response = set(enabled).await.unwrap();
-        assert_eq!(response.status(), 200);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["telegram_questions"],
-            enabled
-        );
-    }
-}
-
-#[tokio::test]
-async fn horizon_telegram_resumes_web_after_reopen() {
-    use crate::agent::tools::ask_user::Answer;
+async fn horizon_telegram_shares_main_and_delivers_only_origin() {
+    use crate::gateway::{IncomingMessage, InterfaceId};
     use reqwest::Method;
     let root = tempfile::tempdir().unwrap();
     let open = || Fixture::configured(Some(root.path()), "127.0.0.1:0");
@@ -5236,130 +5208,32 @@ async fn horizon_telegram_resumes_web_after_reopen() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let set = |enabled| {
-        f.request(Method::PUT, "horizon/telegram")
-            .json(&json!({"enabled":enabled}))
+    let mut msg = IncomingMessage::new(InterfaceId("telegram:main".into()), "42", "from phone");
+    msg.telegram_sender_id = Some(7);
+    assert!(f.owner.telegram_input(&msg).await.unwrap().is_none());
+    msg.telegram_sender_id = Some(42);
+    msg.is_group = true;
+    assert!(f.owner.telegram_input(&msg).await.unwrap().is_none());
+    msg.is_group = false;
+    let session = f.owner.telegram_input(&msg).await.unwrap().unwrap();
+    f.idle(&session).await;
+    assert_eq!(
+        f.owner.telegram_input(&msg).await.unwrap().unwrap(),
+        session
+    );
+    for text in ["from browser", "post an async question"] {
+        let ack: Value = f
+            .request(Method::POST, "horizon/messages")
+            .json(&json!({"text":text,"request_id":uuid::Uuid::new_v4()}))
             .send()
-    };
-    let send = |text: &str, thread: Value| {
-        f.request(Method::POST, "horizon/messages")
-            .json(&json!({"text":text,"thread":thread,"request_id":uuid::Uuid::new_v4()}))
-            .send()
-    };
-    let ask = |number: usize| {
-        let f = &f;
-        async move {
-            let ack: Value = send(&format!("task: directions {number}"), Value::Null)
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            let session = ack["session_id"].as_str().unwrap();
-            f.idle(session).await;
-            send("post an async question", ack["thread_id"].clone())
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            f.idle(session).await;
-            let page: Value = f
-                .request(Method::GET, "horizon/feed")
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            assert!(
-                page["questions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|q| q["thread_id"] == ack["thread_id"]),
-                "{page}"
-            );
-            ack
-        }
-    };
-    ask(1).await;
-    set(true).await.unwrap().error_for_status().unwrap();
-    assert!(!f.owner.publish_horizon(|_| async { Ok(10) }).await.unwrap());
-    let key = "telegram:main:42:42";
-    let choice = || Answer::Choice { index: 1 };
-    ask(2).await;
-    assert!(f.owner.publish_horizon(|_| async { Ok(11) }).await.unwrap());
-    set(false).await.unwrap().error_for_status().unwrap();
-    set(true).await.unwrap().error_for_status().unwrap();
-    assert!(
-        !f.owner
-            .answer_horizon(key, 11, None, choice())
             .await
             .unwrap()
-    );
-    let via_gateway = ask(4).await;
-    crate::gateway::GatewayRunner::horizon_test_button(f.owner.clone(), root.path()).await;
-    f.idle(via_gateway["session_id"].as_str().unwrap()).await;
-    let ack = ask(3).await;
-    let session = ack["session_id"].as_str().unwrap();
-    let mut id = None;
-    assert!(
-        f.owner
-            .publish_horizon(|q| {
-                id = Some(q.id);
-                async { Ok(12) }
-            })
+            .json()
             .await
-            .unwrap()
-    );
-    send("post an async question", ack["thread_id"].clone())
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let history = f.idle(session).await;
-    assert!(
-        f.owner
-            .publish_horizon(|q| {
-                assert_ne!(Some(q.id), id);
-                async { Ok(14) }
-            })
-            .await
-            .unwrap(),
-        "{history}"
-    );
-    drop(f);
-    let f = open().await;
-    assert!(!f.owner.publish_horizon(|_| async { Ok(13) }).await.unwrap());
-    for (who, msg, q) in [
-        ("telegram:main:7:7", 12, id),
-        (key, 11, id),
-        (key, 12, Some(uuid::Uuid::new_v4())),
-    ] {
-        assert!(!f.owner.answer_horizon(who, msg, q, choice()).await.unwrap());
+            .unwrap();
+        assert_eq!(ack["session_id"], session);
+        f.idle(&session).await;
     }
-    assert!(
-        f.owner
-            .answer_horizon(
-                key,
-                14,
-                None,
-                Answer::Text {
-                    text: "North".into()
-                }
-            )
-            .await
-            .unwrap()
-    );
-    f.idle(session).await;
-    assert!(f.owner.answer_horizon(key, 12, id, choice()).await.unwrap());
-    assert!(
-        !f.owner
-            .answer_horizon(key, 12, None, choice())
-            .await
-            .unwrap()
-    );
-    f.idle(session).await;
     let page: Value = f
         .request(Method::GET, "horizon/feed")
         .send()
@@ -5368,26 +5242,50 @@ async fn horizon_telegram_resumes_web_after_reopen() {
         .json()
         .await
         .unwrap();
+    let phone: Vec<_> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["source"] == "telegram")
+        .collect();
+    assert_eq!(phone.len(), 2, "{page}");
+    assert_eq!(phone[0]["body"], "from phone");
+    assert_eq!(page["questions"].as_array().unwrap().len(), 1);
+    assert!(!f.owner.publish_horizon(|_| async { Ok(10) }).await.unwrap());
+    drop(f);
+    let f = open().await;
+    let sent = std::cell::RefCell::new(Vec::new());
+    for _ in 0..2 {
+        f.owner
+            .publish_telegram_replies(|body| {
+                sent.borrow_mut().push(body);
+                async { Ok(crate::MessageId("55".into())) }
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(*sent.borrow(), vec![phone[1]["body"].as_str().unwrap()]);
+    msg.request_id = uuid::Uuid::new_v4().to_string();
+    msg.text = "post an async question".into();
     assert_eq!(
-        page["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| e["thread_id"] == via_gateway["thread_id"]
-                && e["body"] == "Answer received: South")
-            .count(),
-        1
+        f.owner.telegram_input(&msg).await.unwrap().unwrap(),
+        session
     );
-    assert_eq!(
-        page["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| e["thread_id"] == ack["thread_id"] && e["body"] == "Answer received: South")
-            .count(),
-        1,
-        "{page}"
-    );
+    f.idle(&session).await;
+    f.owner
+        .publish_telegram_replies(|_| async { Ok(crate::MessageId("56".into())) })
+        .await
+        .unwrap();
+    crate::gateway::GatewayRunner::horizon_test_button(f.owner.clone(), root.path()).await;
+    f.idle(&session).await;
+    f.owner
+        .publish_telegram_replies(|body| {
+            sent.borrow_mut().push(body);
+            async { Ok(crate::MessageId("57".into())) }
+        })
+        .await
+        .unwrap();
+    assert_eq!(sent.borrow().last().unwrap(), "Answer received: South");
 }
 
 #[tokio::test]
@@ -5458,18 +5356,7 @@ async fn horizon_disable_preserves_history_revokes_links() {
     let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
     let enroll = || f.request(Method::POST, "horizon").send();
     let before: Value = enroll().await.unwrap().json().await.unwrap();
-    assert_eq!(before["telegram_messages"], false);
-    for path in ["horizon/telegram", "horizon/telegram/messages"] {
-        assert_eq!(
-            f.request(Method::PUT, path)
-                .json(&json!({"enabled":true}))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
-    }
+    assert_eq!(before["telegram_messages"], true);
     let ack: Value = f
         .request(Method::POST, "horizon/messages")
         .json(&json!({"text":"stay","request_id":uuid::Uuid::new_v4()}))

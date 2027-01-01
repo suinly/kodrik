@@ -3,6 +3,16 @@ use crate::agent::session::Session;
 use crate::agent::tools::model_selection::ModelTier;
 
 impl GatewayRunner {
+    // with_telegram_spaces sets this recipient to the exact configured owner bot + chat.
+    pub(super) fn private_owner_chat(&self, message: &IncomingMessage) -> bool {
+        !message.is_group
+            && message.guest_query_id.is_none()
+            && self
+                .approval_recipient
+                .as_ref()
+                .is_some_and(|id| *id == message.session_id())
+    }
+
     pub(super) async fn handle_session_command(
         &self,
         message: &IncomingMessage,
@@ -62,6 +72,18 @@ impl GatewayRunner {
                 .conversation_id
                 .parse::<u64>()
                 .is_ok_and(|id| id > 0);
+        if matches!(command, "/session" | "/sessions") && self.private_owner_chat(message) {
+            interface
+                .send(
+                    &message.source.conversation_id,
+                    language.pick(
+                        "Session switching is unavailable in this chat.",
+                        "В этом чате нельзя переключать диалоги.",
+                    ),
+                )
+                .await?;
+            return Ok(true);
+        }
         if private && command == "/sessions" {
             if let Err(error) =
                 Box::pin(self.send_session_picker(message, &words.collect::<Vec<_>>())).await

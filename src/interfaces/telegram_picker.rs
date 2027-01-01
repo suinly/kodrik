@@ -38,7 +38,9 @@ impl TelegramInterface {
             && !query.from.is_bot;
         let valid = (own_private || group)
             && message.is_some_and(|message| is_our_bot(message, bot_username));
+        let owner = own_private && self.is_owner_chat(chat.unwrap().id.0);
         if !valid
+            || owner && data.starts_with("cs:")
             || !(question
                 || data.starts_with("cs:")
                 || data.starts_with("wa:")
@@ -49,6 +51,8 @@ impl TelegramInterface {
                 &query.id.0,
                 if question {
                     language.pick("This question is unavailable.", "Этот вопрос недоступен.")
+                } else if owner {
+                    language.pick("This menu is unavailable.", "Меню недоступно.")
                 } else {
                     language.pick(
                         "This menu is unavailable. Open /sessions in a private chat with the bot.",

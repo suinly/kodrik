@@ -10,6 +10,59 @@ fn picker_action(data: &str, query: &str) -> IncomingMessage {
 }
 
 #[tokio::test]
+async fn private_owner_cannot_reuse_a_previously_valid_picker() {
+    let (_dir, mut gateway, store, sent, menus, callbacks) =
+        setup_with_model(vec![], Arc::new(NoModel)).await;
+    save(&store, "cli:main", "Previous conversation").await;
+    gateway
+        .handle_session_command(&command("/sessions"))
+        .await
+        .unwrap();
+    let select = menus.lock().unwrap().pop().unwrap().2[0][0].data.clone();
+    assert!(select.starts_with("cs:s:"));
+    sent.lock().unwrap().clear();
+    let conversation = command("").session_id();
+    gateway.approval_recipient = Some(conversation.clone());
+    for text in ["/sessions", "/session cli:main", "/session"] {
+        assert!(
+            gateway
+                .handle_session_command(&command(text))
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .all(|(_, text)| !text.contains("/session"))
+    );
+    for (id, data) in [
+        ("select", select.as_str()),
+        ("page", "cs:p:1"),
+        ("new", "cs:n"),
+    ] {
+        gateway
+            .handle_session_callback(&picker_action(data, id))
+            .await
+            .unwrap();
+    }
+    assert_eq!(callbacks.lock().unwrap().len(), 3);
+    assert!(menus.lock().unwrap().is_empty());
+    assert_eq!(store.active_id(&conversation).await.unwrap(), conversation);
+    let mut other = command("/sessions");
+    other.source.conversation_id = "7".into();
+    assert!(gateway.handle_session_command(&other).await.unwrap());
+    assert_eq!(menus.lock().unwrap().len(), 1);
+    let mut group = command("/sessions");
+    group.is_group = true;
+    assert!(!gateway.private_owner_chat(&group));
+    let mut guest = command("/sessions");
+    guest.guest_query_id = Some("guest".into());
+    assert!(!gateway.private_owner_chat(&guest));
+}
+
+#[tokio::test]
 async fn session_picker_ack_failure_does_not_stop_the_gateway_or_apply_actions() {
     struct Unavailable;
     #[async_trait::async_trait]

@@ -20,6 +20,7 @@ pub(crate) mod report_progress;
 pub(crate) mod research_api;
 mod session_search;
 pub(crate) mod session_switch;
+pub(crate) mod create_thread;
 mod show_ui;
 pub(crate) mod subagents;
 pub(crate) mod telegram_reply;

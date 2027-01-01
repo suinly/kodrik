@@ -65,6 +65,14 @@ impl GatewayRunner {
         else {
             return Ok(());
         };
+        web.publish_telegram_replies(|body| async {
+            let body = body;
+            Ok(
+                tokio::time::timeout(Duration::from_secs(30), interface.send(&chat, &body))
+                    .await??,
+            )
+        })
+        .await?;
         web.publish_horizon(|question| async move {
             let (text, buttons) = question_view(&question, interface.language(&chat));
             let message = tokio::time::timeout(
