@@ -169,7 +169,7 @@ test('unified opt-in, web questions, pagination, thread search, drafts and expli
   assert.deepEqual(errors,[])
 })
 
-test('daily use: history, targeted stop, clarification, uploads, reconnect, read and alerts', async t=>{
+test('daily use: history, targeted stop, direct main send, uploads, reconnect, read and alerts', async t=>{
   const id = ()=>crypto.randomUUID(), timeline_id=id()
   const tasks=['Board','Weather'].map(title=>({thread_id:id(),run_id:id(),title}))
   const events=Array.from({length:220},(_,i)=>({id:id(),seq:i+1,kind:'assistant',body:`History ${i}`}))
@@ -309,32 +309,30 @@ test('daily use: history, targeted stop, clarification, uploads, reconnect, read
   await page.locator('#file').setInputFiles(files)
   await click('Убрать: remove.txt')
   await msg.fill('continue')
+  const focusStyle = el=>[getComputedStyle(el).outlineStyle,getComputedStyle(el.closest('form')).borderColor]
+  const mainFocus = await msg.evaluate(focusStyle)
   await click('Открыть ветку: Board')
   assert.equal(await page.locator('.thread-pane').getByText('Убрать: one.txt').count(),0)
   await page.locator('.thread-pane textarea').fill('local draft')
+  assert.deepEqual(await page.locator('.thread-pane textarea').evaluate(focusStyle),mainFocus)
   await click(/Назад/)
   assert.equal(await msg.inputValue(),'continue')
   await page.getByText('Убрать: one.txt').waitFor()
   assert.equal(await page.getByRole('button',{name:'Открыть ветку: Board'}).getAttribute('aria-description'),'В работе')
   await msg.press('Enter')
-  await click('Отмена')
-  assert.equal(writes.length,0)
-  await msg.press('Enter')
-  await click('Продолжить: Weather')
+  assert.equal(await page.getByRole('dialog',{name:'Выберите задачу'}).count(),0)
   await msg.fill('another draft')
   await click('Повторить отправку')
   await page.getByText('Отправка…').waitFor({state:'hidden'})
   assert.equal(await msg.inputValue(),'another draft')
   assert.deepEqual(writes[0],writes[1])
-  assert.equal(writes[0].payload.thread,tasks[1].thread_id)
+  assert.equal(writes[0].payload.thread,undefined)
   assert.ok(writes[0].payload.request_id)
   assert.deepEqual(writes[0].files,[['one.txt','one.txt!'],['two.txt','two.txt!']])
   await msg.fill('')
   await page.locator('#file').setInputFiles(files[0])
   await click('Отправить')
-  await click('Независимое сообщение')
   await page.getByText('Отправка…').waitFor({state:'hidden'})
-  assert.equal(writes[2].payload.independent,true)
   assert.equal(writes[2].payload.thread,undefined)
   assert.equal(writes[2].payload.text,'')
   await click('Открыть ветку: Board')
@@ -415,8 +413,9 @@ test('private Telegram shares context without toggles, replies stay on web, disa
   const id=()=>crypto.randomUUID(), timeline_id=id(), thread=id()
   const answer=id()
   const events=[
-    {seq:1,id:id(),source:'telegram',kind:'user',body:'Private message'},
-    {seq:2,id:answer,source:'telegram',kind:'assistant',body:'Private answer'},
+    {seq:0,id:id(),created_at:Date.now(),kind:'user',body:'Web message'},
+    {seq:1,id:id(),created_at:Date.now(),source:'telegram',kind:'user',body:'Private message'},
+    {seq:2,id:answer,created_at:Date.now(),source:'telegram',kind:'assistant',body:'Private answer'},
     {seq:3,id:id(),parent_answer:answer,thread_id:thread,thread_title:'Work',kind:'accepted',body:'Task'}
   ]
   const base='/api/chat/horizon', telegramRequests=[], writes=[], errors=[]
@@ -480,6 +479,10 @@ test('private Telegram shares context without toggles, replies stay on web, disa
   const bubble=page.locator('article [role=group]').filter({hasText:'Private answer'})
   await page.setViewportSize({width:320,height:568})
   await page.emulateMedia({reducedMotion:'reduce'})
+  const planes=page.locator('article time [aria-label="Telegram"]')
+  assert.equal(await planes.count(),2)
+  assert.ok(await planes.first().isVisible())
+  assert.equal(await page.locator('article [role=group]').filter({hasText:'Web message'}).locator('time svg').count(),0)
   await bubble.press('Enter')
   const cancelQuote=page.getByRole('button',{name:'Убрать цитату'})
   await cancelQuote.waitFor()
@@ -509,7 +512,7 @@ test('private Telegram shares context without toggles, replies stay on web, disa
   await sent
   assert.equal(writes.length,1)
   // The gateway uses the Telegram event ID to quote the canonical text in web context.
-  assert.equal(writes[0].reply_to,events[1].id)
+  assert.equal(writes[0].reply_to,answer)
   assert.equal(writes[0].independent,undefined)
   assert.equal(writes[0].thread,undefined)
   assert.equal(writes[0].text,'My reply')

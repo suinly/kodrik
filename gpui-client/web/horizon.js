@@ -376,7 +376,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     unread.hidden = !n
   }
   async function markRead() {
-    if(panel || root.inert || closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || choice.open || confirmDisable.open || unread.hidden) return
+    if(panel || root.inert || closed || reading || current!==main || document.hidden || !atBottom() || dialog.open || confirmDisable.open || unread.hidden) return
     const id = main.lastID, node = main.nodes.get(id)
     if(!node?.isConnected || id===lastRead || node.getBoundingClientRect().top>=feed.getBoundingClientRect().bottom) return
     reading = true
@@ -395,10 +395,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   document.addEventListener('visibilitychange',markRead)
   feed.addEventListener('scroll',markRead)
   dialog.addEventListener('close',markRead)
-  const choice = element('dialog')
-  choice.setAttribute('aria-label','Выберите задачу')
-  choice.onclose = markRead
-  document.body.append(choice)
   const picker = root.querySelector('input[type=file]'), send = form.querySelector('#send,.thread-send')
   const attach = button('＋',()=>picker.click())
   attach.setAttribute('aria-label','Прикрепить файлы')
@@ -577,8 +573,6 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     observe(null)
     lifetime.abort()
     signal()
-    choice.close()
-    choice.replaceChildren()
     sentPhotos.clear()
     updateUnread(0)
     older.hidden = true
@@ -970,6 +964,18 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       const time=element('time',clock.format(date))
       time.dateTime=date.toISOString()
       time.title=date.toLocaleString('ru-RU')
+      if(e.source==='telegram') {
+        const ns='http://www.w3.org/2000/svg'
+        const plane=document.createElementNS(ns,'svg')
+        plane.setAttribute('viewBox','0 0 16 16')
+        plane.setAttribute('role','img')
+        plane.setAttribute('aria-label','Telegram')
+        const path=document.createElementNS(ns,'path')
+        path.setAttribute('d','M1 7.3 14.1 2c.7-.3 1 .1.9.8l-2.2 10.5c-.1.7-.6.9-1.2.5L7 10.4l5-5.2-6.7 4.2L1 8.1q-.9-.4 0-.8')
+        plane.append(path)
+        time.prepend(plane)
+        time.title='Telegram · '+time.title
+      }
       node.append(time)
     }
     return node
@@ -1170,7 +1176,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   home.onclick = ()=>backToMain()
   if(!panel) document.onkeydown = e=>{
-    if(e.isComposing || confirmDisable.open || choice.open || dialog.open || document.querySelector(':popover-open')) return
+    if(e.isComposing || confirmDisable.open || dialog.open || document.querySelector(':popover-open')) return
     if(e.key!=='Escape' || e.repeat || e.defaultPrevented) return
     if(side?.visible()) return side.escape()
     if(current.replyEvent) setReply(null)
@@ -1219,10 +1225,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       signal()
     }
   }
-  function submit(thread, independent) {
+  function submit(thread) {
     const files = current.files
     // The web gateway quotes Telegram messages by event ID, even after unlinking.
-    const payload = {request_id:crypto.randomUUID(),text:msg.value,thread,independent,reply_to:current.journal.reply()}
+    const payload = {request_id:crypto.randomUUID(),text:msg.value,thread,reply_to:current.journal.reply()}
     msg.value = ''
     current.files = []
     preview()
@@ -1234,16 +1240,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   form.onsubmit = e=>{
     e.preventDefault()
-    if(closed || !timeline || msg.disabled || choice.open || (!msg.value.trim() && !current.files.length)) return
-    const targets = new Map(runs.map(r=>[r.thread_id,r.title]))
-    if(current.id || current.journal.reply() || targets.size<2) return submit(current.id||undefined)
-    choice.replaceChildren(element('strong','К какой задаче относится сообщение?'))
-    for(const [id,title] of targets) choice.append(button('Продолжить: '+title,()=>{
-      choice.close()
-      submit(id)
-    }))
-    choice.append(button('Независимое сообщение',()=>{choice.close();submit(undefined,true)}),button('Отмена',()=>choice.close()))
-    choice.showModal()
+    if(closed || !timeline || msg.disabled || (!msg.value.trim() && !current.files.length)) return
+    submit(current.id||undefined)
   }
   function find() {
     const hits = new Map()

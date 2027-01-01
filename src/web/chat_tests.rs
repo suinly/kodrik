@@ -5053,11 +5053,20 @@ async fn horizon_parallel_tasks_retry_and_reply() {
     .await
     .unwrap();
     let mut separate = msg("continue");
-    assert_eq!(send(separate.clone()).await.unwrap().status(), 409);
+    let main = send(msg("да"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(main["thread_id"], Value::Null);
     separate["independent"] = json!(true);
     separate["thread"] = first["thread_id"].clone();
     assert_eq!(send(separate.clone()).await.unwrap().status(), 409);
     separate["thread"] = Value::Null;
+    separate["independent"] = Value::Null;
     let ack = send(separate)
         .await
         .unwrap()
@@ -5067,6 +5076,7 @@ async fn horizon_parallel_tasks_retry_and_reply() {
         .await
         .unwrap();
     assert_eq!(ack["thread_id"], Value::Null);
+    assert_eq!(ack["session_id"], main["session_id"]);
     assert_ne!(ack["session_id"], first["session_id"]);
     assert_ne!(ack["session_id"], second["session_id"]);
     let mut follow = msg("продолжай");

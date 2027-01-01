@@ -623,21 +623,6 @@ fn resolve(
         }
         return Ok(Ok(id));
     }
-    let text = m.text.trim().to_lowercase();
-    // Conservative initial routing: ambiguous continuations require an explicit reply.
-    if !create
-        && matches!(
-            text.trim_end_matches(['.', '!', '?']),
-            "продолжай" | "дальше" | "продолжи" | "continue" | "resume" | "да" | "yes"
-        )
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM horizon_threads WHERE timeline_id=?1)",
-            [space],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Ok(Err(StatusCode::CONFLICT));
-    }
     if create {
         let id = Uuid::new_v4().to_string();
         db.execute(
