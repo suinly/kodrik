@@ -248,7 +248,11 @@ impl CreateThread {
         let accepted = Uuid::new_v4().to_string();
         let label = if let Some(text) = &task {
             use crate::agent::inbox::{BusyMode, SubmissionRequest, admit_submission};
-            let original:String=tx.query_row("SELECT e.body FROM submissions s JOIN horizon_requests q ON q.request_id=s.request_id AND q.session_id=s.conversation_id JOIN horizon_events e ON e.id=q.message_id WHERE s.id=?1 AND e.timeline_id=?2",params![submission,space],|r|r.get(0))?;
+            let original:String=tx.query_row("SELECT group_concat(e.body, char(10) ORDER BY s.sequence) FROM submissions s
+                JOIN horizon_requests q ON q.request_id=s.request_id AND q.session_id=s.conversation_id
+                JOIN horizon_events e ON e.id=q.message_id
+                WHERE e.timeline_id=?2 AND (s.id=?1 OR (s.run_id=?3 AND s.conversation_id=?4
+                AND json_extract(s.payload,'$.request.mode')='HorizonBurst' AND s.status='Running'))",params![submission,space,run,source],|r|r.get(0))?;
             let envelope =
                 json!({"author":"kodrik","assignment":text,"original_user_request":original})
                     .to_string();

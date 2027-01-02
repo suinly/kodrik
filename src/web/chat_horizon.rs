@@ -891,7 +891,21 @@ async fn submit(
                 input.images=msg.images;
             }
             input.request_id=request;
-            let mode=if recipient=="worker" && !text.trim_start().starts_with('/') {BusyMode::Steer} else {BusyMode::FollowUp};
+            let mode = if replay {
+                // A retry must hash with the original policy, including pre-upgrade requests.
+                let Some(payload) = tx.query_row("SELECT payload FROM submissions WHERE conversation_id=?1 AND request_id=?2",rusqlite::params![session,input.request_id],|r|r.get::<_,Vec<u8>>(0)).optional()? else {
+                    return Ok(Err(StatusCode::CONFLICT));
+                };
+                serde_json::from_slice::<crate::agent::inbox::SubmissionRecord>(&payload)?.request.mode
+            } else if text.trim_start().starts_with('/') {
+                BusyMode::FollowUp
+            } else if recipient=="worker" {
+                BusyMode::Steer
+            } else if target.is_empty() && m.reply_to.is_none() {
+                BusyMode::HorizonBurst
+            } else {
+                BusyMode::FollowUp
+            };
             let mut submission=SubmissionRequest::new(&super::web_conversation(&session),input,mode);
             runner.prepare_submission(&mut submission);
             let hash=submission.hash()?;

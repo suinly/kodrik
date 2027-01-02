@@ -502,6 +502,9 @@ impl ClassicRun<'_> {
                         biased;
                         Some(event) = stream_rx.recv() => {
                             if matches!(&event, AgentEvent::TextDelta(text) if !text.is_empty()) {
+                                if !answer_started && let Some(cp) = checkpoint.as_ref() && cp.has_interrupting_input().await? {
+                                    break Err(GenerationSuperseded.into());
+                                }
                                 answer_started = true;
                             }
                             if let Some(tx) = model_progress { let _ = tx.send(event).await; }

@@ -284,3 +284,108 @@ async fn horizon_reserved_main() {
         1
     );
 }
+
+#[derive(Clone, Copy)]
+enum Channel {
+    Web,
+    Telegram,
+}
+
+impl Channel {
+    async fn send(self, f: &Fixture, text: &str) -> String {
+        match self {
+            Self::Web => {
+                let ack = post(
+                    f,
+                    "horizon/messages",
+                    json!({"request_id":Uuid::new_v4(),"text":text}),
+                )
+                .await;
+                ack["session_id"].as_str().unwrap().to_owned()
+            }
+            Self::Telegram => {
+                use crate::gateway::{IncomingMessage, InterfaceId};
+                let mut msg = IncomingMessage::new(InterfaceId("telegram:main".into()), "42", text);
+                msg.telegram_sender_id = Some(42);
+                f.owner.telegram_input(&msg).await.unwrap().unwrap()
+            }
+        }
+    }
+}
+
+async fn assert_main_burst(first: Channel, second: Channel, initial: &str, expected: &[&str]) {
+    let root = tempfile::tempdir().unwrap();
+    let f = Fixture::configured(Some(root.path()), "127.0.0.1:0").await;
+    post(&f, "horizon", json!({})).await;
+    let session = first.send(&f, initial).await;
+    tokio::time::timeout(Duration::from_secs(5), f.llm.silent_started.notified())
+        .await
+        .expect("first input did not reach FakeLlm");
+    if initial == "burst:visible" {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !f.sessions.with_connection(|db| Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runs WHERE json_extract(live,'$.current.text')='burst:visible')", [], |r|r.get::<_,bool>(0))?)).await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+    }
+    assert_eq!(second.send(&f, "burst:second").await, session);
+    f.llm.silent_release.notify_one();
+    f.idle(&session).await;
+
+    let page = feed(&f).await;
+    let events = page["events"].as_array().unwrap();
+    let bodies = |kind: &str| {
+        events
+            .iter()
+            .filter(|e| e["thread_id"].is_null() && e["kind"] == kind)
+            .map(|e| e["body"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bodies("user"), [initial, "burst:second"], "{page}");
+    assert_eq!(bodies("assistant"), expected, "{page}");
+}
+
+#[tokio::test]
+async fn horizon_main_before_first_text_combines_web() {
+    assert_main_burst(
+        Channel::Web,
+        Channel::Web,
+        "burst:first",
+        &["burst:first burst:second"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn horizon_main_before_first_text_combines_linked_telegram() {
+    assert_main_burst(
+        Channel::Telegram,
+        Channel::Telegram,
+        "burst:first",
+        &["burst:first burst:second"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn horizon_main_before_first_text_keeps_channels_separate() {
+    assert_main_burst(
+        Channel::Web,
+        Channel::Telegram,
+        "burst:first",
+        &["burst:first", "burst:second"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn horizon_main_after_first_text_keeps_both_answers() {
+    assert_main_burst(
+        Channel::Web,
+        Channel::Web,
+        "burst:visible",
+        &["burst:visible", "burst:second"],
+    )
+    .await;
+}

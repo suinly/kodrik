@@ -618,7 +618,10 @@ impl agent_core::Host for ClassicRun<'_> {
         let checkpoint = &mut self.checkpoint;
         let pending_input = incoming.as_ref().is_some_and(|rx| !rx.is_empty())
             || if let Some(cp) = checkpoint.as_ref() {
-                !cp.pending_inputs().await?.is_empty()
+                // Once an answer is committed, leave a new Horizon turn for the queue.
+                cp.pending_inputs().await?.first().is_some_and(|input| {
+                    input.request.mode != super::inbox::BusyMode::HorizonBurst
+                })
             } else {
                 false
             };

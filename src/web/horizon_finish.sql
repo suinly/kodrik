@@ -24,7 +24,7 @@ BEGIN
             ON p.request_id=prior.request_id AND p.session_id=prior.conversation_id
           JOIN horizon_events published ON published.id=p.outcome_id
           WHERE prior.run_id=NEW.run_id AND prior.conversation_id=NEW.conversation_id
-            AND prior.request_id<>NEW.request_id AND r.target<>''
+            AND prior.request_id<>NEW.request_id
       )
     ON CONFLICT(id) DO NOTHING;
 END;

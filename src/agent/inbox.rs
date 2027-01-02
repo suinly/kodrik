@@ -337,6 +337,7 @@ impl std::error::Error for AdmissionRejected {}
 pub(crate) enum BusyMode {
     FollowUp,
     Steer,
+    HorizonBurst,
     RejectIfBusy,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -779,7 +780,23 @@ impl SqliteSessionStore {
                 let record:SubmissionRecord=serde_json::from_slice(&row?)?;
                 if run.submission_ids.contains(&record.id){continue;}
                 // A reply-bound turn may be running a different session than the chat's active one.
-                if record.request.isolated!=run.isolated.unwrap_or(record.request.isolated) || record.session_id.as_deref().unwrap_or(&active)!=run.session_id || record.telegram_wakeup_generation.is_some() || record.request.control || record.request.mode!=BusyMode::Steer || record.run_id.as_deref().is_some_and(|id|id!=run.id) {break;}
+                if record.request.isolated!=run.isolated.unwrap_or(record.request.isolated) || record.session_id.as_deref().unwrap_or(&active)!=run.session_id || record.telegram_wakeup_generation.is_some() || record.request.control || record.run_id.as_deref().is_some_and(|id|id!=run.id) {break;}
+                match record.request.mode {
+                    BusyMode::Steer => {}
+                    BusyMode::HorizonBurst => {
+                        // Main shares a session across channels, not a delivery destination.
+                        let Some(first) = run.submission_ids.first() else { break };
+                        let compatible: bool = db.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM submissions s
+                             JOIN horizon_requests a ON a.request_id=s.request_id AND a.session_id=s.conversation_id
+                             JOIN horizon_requests b ON b.session_id=a.session_id AND b.request_id=?2
+                             WHERE s.id=?1 AND json_extract(s.payload,'$.request.mode')='HorizonBurst'
+                             AND json_extract(a.input,'$.telegram') IS json_extract(b.input,'$.telegram'))",
+                            params![first,record.request.request_id], |r|r.get(0))?;
+                        if !compatible { break; }
+                    }
+                    _ => break,
+                }
                 result.push(record);
             }
             Ok(result)

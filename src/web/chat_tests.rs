@@ -465,7 +465,11 @@ async fn dialogue_model_selection_survives_active_run_checkpoints() {
     assert_eq!(snapshot().await.get("model_override"), Some(&Value::Null));
 }
 
-struct FakeLlm;
+#[derive(Default)]
+struct FakeLlm {
+    silent_started: tokio::sync::Notify,
+    silent_release: tokio::sync::Notify,
+}
 
 #[tokio::test]
 async fn rich_reply_guidance_applies_only_to_browser_turns() {
@@ -477,7 +481,7 @@ async fn rich_reply_guidance_applies_only_to_browser_turns() {
     let data = tempfile::tempdir().unwrap();
     let runner = AgentRunner::new(
         Arc::new(Agent::new(
-            Arc::new(FakeLlm),
+            Arc::new(FakeLlm::default()),
             ToolRegistry::default(),
             ContextBuilder::new("existing instructions"),
         )),
@@ -1041,6 +1045,39 @@ impl LlmProvider<crate::agent::llm::Kodrik> for FakeLlm {
                 .await?;
             std::future::pending::<()>().await;
         }
+        if text.contains("burst:") {
+            if text == "burst:visible" {
+                progress
+                    .unwrap()
+                    .send(AgentEvent::TextDelta(text.into()))
+                    .await?;
+            }
+            if matches!(text, "burst:first" | "burst:visible") {
+                self.silent_started.notify_one();
+                self.silent_release.notified().await;
+            }
+            // Echo only inputs since the previous answer, including a joined user message.
+            let mut inputs = Vec::new();
+            for message in context.messages.iter().rev() {
+                match message {
+                    Message::Assistant(_) => break,
+                    Message::User(user) => inputs.push(user.content.as_str()),
+                    _ => {}
+                }
+            }
+            inputs.reverse();
+            return Ok((
+                vec![Message::Assistant(AssistantMessage {
+                    phase: None,
+                    content: inputs
+                        .join(" ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                })],
+                None,
+            ));
+        }
         if text == "thinking" {
             std::future::pending::<()>().await;
         }
@@ -1134,7 +1171,10 @@ async fn fake_subagents_waits_for_running_child_not_first_completed_result() {
         cache_scope: None,
         turn_clocks: Vec::new(),
     };
-    let (messages, _) = FakeLlm.generate(&context, &[], None).await.unwrap();
+    let (messages, _) = FakeLlm::default()
+        .generate(&context, &[], None)
+        .await
+        .unwrap();
     let Message::ToolCall(call) = &messages[0] else {
         panic!("expected wait_agent")
     };
@@ -1151,7 +1191,10 @@ async fn fake_subagents_waits_for_running_child_not_first_completed_result() {
         cache_scope: None,
         turn_clocks: Vec::new(),
     };
-    let (messages, _) = FakeLlm.generate(&context, &[], None).await.unwrap();
+    let (messages, _) = FakeLlm::default()
+        .generate(&context, &[], None)
+        .await
+        .unwrap();
     assert!(matches!(&messages[0], Message::Assistant(_)));
 }
 
@@ -1181,17 +1224,18 @@ impl Tool for SlowTool {
 }
 
 pub(super) async fn chat(data: &std::path::Path) -> Chat {
-    chat_with_ui(data, None).await
+    chat_with_ui(data, None, Arc::default()).await
 }
 
 async fn chat_with_ui(
     data: &std::path::Path,
     publication: Option<(std::path::PathBuf, Settings)>,
+    llm: Arc<FakeLlm>,
 ) -> Chat {
     let datasets = crate::agent::datasets::DatasetStore::open(data.join("datasets")).unwrap();
     let sessions = SqliteSessionStore::open(data.join("owner-sessions")).unwrap();
     let agent = Agent::new(
-        Arc::new(FakeLlm),
+        llm,
         ToolRegistry::default()
             .register(Arc::new(UpdatePlanTool))
             .register(Arc::new(crate::agent::tools::ShowUiTool::new(
@@ -1274,6 +1318,7 @@ async fn dashboard_links_survive_owner_login_redirect() {
 }
 
 pub(super) struct Fixture {
+    llm: Arc<FakeLlm>,
     owner: Chat,
     sessions: SqliteSessionStore,
     data: tempfile::TempDir,
@@ -1317,7 +1362,9 @@ impl Fixture {
             .unwrap()
             .to_owned();
         let datasets = crate::agent::datasets::DatasetStore::open(root.join("datasets")).unwrap();
-        let mut owner = chat_with_ui(root, Some((root.to_owned(), settings.clone()))).await;
+        let llm = Arc::new(FakeLlm::default());
+        let mut owner =
+            chat_with_ui(root, Some((root.to_owned(), settings.clone())), llm.clone()).await;
         if storage.is_some() {
             auth.configure_owner(Some(42)).unwrap();
             auth.grant_test_user(7).unwrap();
@@ -1371,6 +1418,7 @@ impl Fixture {
         }
         let server = tokio::spawn(serve(listener, app));
         Self {
+            llm,
             owner,
             sessions,
             data,
