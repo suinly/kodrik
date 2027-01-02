@@ -79,17 +79,33 @@ pub(crate) fn checkpoint(
                 )
                 .optional()?
                 .unwrap_or(false);
-            // Horizon submits Telegram input through the web worker.
-            if suppress_push || (db.table_exists(None, "horizon_requests")? && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM submissions s JOIN horizon_requests h
-                 ON h.request_id=s.request_id AND h.session_id=s.conversation_id
-                 WHERE s.id=?1 AND CASE WHEN json_valid(h.input) THEN json_extract(h.input,'$.telegram') END IS NOT NULL)",
-                [id], |r| r.get::<_,bool>(0),
-            )?) {
+            if suppress_push || horizon_telegram_input(db, id)? {
                 return Ok(());
             }
         }
         enqueue(db, &run.id, session)?;
     }
     Ok(())
+}
+
+// Horizon submits both channels through the web worker. A delegated task
+// only stores its assignment, so check the originating request as well.
+fn horizon_telegram_input(db: &Connection, submission: &str) -> anyhow::Result<bool> {
+    if !db.table_exists(None, "horizon_requests")? {
+        return Ok(false);
+    }
+    let Some((request, telegram)) = db.query_row(
+        "SELECT h.request_id, (CASE WHEN json_valid(h.input) THEN json_extract(h.input,'$.telegram') END) IS NOT NULL
+         FROM submissions s JOIN horizon_requests h ON h.request_id=s.request_id AND h.session_id=s.conversation_id
+         WHERE s.id=?1",
+        [submission], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+    ).optional()? else { return Ok(false) };
+    if telegram || !db.table_exists(None, "horizon_returns")? {
+        return Ok(telegram);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM horizon_returns r JOIN horizon_requests p ON p.request_id=r.parent
+         WHERE r.task=?1 AND CASE WHEN json_valid(p.input) THEN json_extract(p.input,'$.telegram') END IS NOT NULL)",
+        [request], |row| row.get(0),
+    )?)
 }

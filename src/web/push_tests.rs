@@ -322,6 +322,8 @@ async fn completion_push_follows_latest_durable_input_channel() {
     for (name, channels, expected) in [
         ("local", vec![("cli", false)], 0),
         ("remote", vec![("web", true)], 0),
+        ("browser-task", vec![("web", false)], 1),
+        ("telegram-task", vec![("web", false)], 0),
         ("browser", vec![("web", false)], 1),
         ("remote-to-web", vec![("web", true), ("web", false)], 1),
         ("web-to-remote", vec![("web", false), ("web", true)], 0),
@@ -348,6 +350,17 @@ async fn completion_push_follows_latest_durable_input_channel() {
                 .submit(SubmissionRequest::new(&id, message, BusyMode::Steer))
                 .await
                 .unwrap();
+            if name.ends_with("-task") {
+                store.with_connection(move |db| {
+                    db.execute_batch("CREATE TABLE IF NOT EXISTS horizon_requests(request_id TEXT PRIMARY KEY,session_id TEXT,input TEXT);
+                        CREATE TABLE IF NOT EXISTS horizon_returns(task TEXT PRIMARY KEY,parent TEXT NOT NULL,reply TEXT UNIQUE);")?;
+                    let source = if name == "telegram-task" { r#"{"telegram":{"chat_id":"42"}}"# } else { "{}" };
+                    db.execute("INSERT INTO horizon_requests VALUES(?1,'main',?2)",[name,source])?;
+                    db.execute("INSERT INTO horizon_requests SELECT request_id,conversation_id,json_object('task','work') FROM submissions WHERE conversation_id=?1",[name])?;
+                    db.execute("INSERT INTO horizon_returns SELECT request_id,?1,NULL FROM submissions WHERE conversation_id=?1",[name])?;
+                    Ok(())
+                }).await.unwrap();
+            }
             cp.record.submission_ids.push(input.id);
             session.push(Message::User(UserMessage {
                 browser_client_id: None,
