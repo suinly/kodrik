@@ -451,7 +451,9 @@ fn page(
     };
     let sql = format!("SELECT e.id,e.seq,e.thread_id,t.title,e.kind,e.body,e.created_at,({IMPORTED}),
         parent.id,parent.kind,substr(parent.body,1,180),{outcome_fields},
-        CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.text') END
+        CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.text') END,
+        EXISTS(SELECT 1 FROM horizon_requests q WHERE (q.message_id=e.id OR q.outcome_id=e.id)
+            AND CASE WHEN json_valid(q.input) THEN json_extract(q.input,'$.lxmf') IS NOT NULL END)
         FROM horizon_events e LEFT JOIN horizon_threads t ON t.timeline_id=e.timeline_id AND t.id=e.thread_id
         LEFT JOIN horizon_requests req ON e.kind='user' AND req.message_id=e.id
         LEFT JOIN horizon_events parent ON parent.id=CASE WHEN json_valid(req.input) THEN json_extract(req.input,'$.reply_to') END
@@ -465,7 +467,7 @@ fn page(
         "thread_title":row.get::<_,Option<String>>(3)?,"kind":row.get::<_,String>(4)?,
         "body":row.get::<_,String>(5)?,"created_at":row.get::<_,i64>(6)?
         });
-        if row.get::<_,bool>(7)? {event["source"]=json!("telegram");}
+        if row.get::<_,bool>(15)? {event["source"]=json!("lxmf");} else if row.get::<_,bool>(7)? {event["source"]=json!("telegram");}
         if let Some(id) = row.get::<_,Option<String>>(8)? {
             event["reply"] = json!({"id":id,"kind":row.get::<_,String>(9)?,"body":row.get::<_,String>(10)?});
         }
@@ -815,7 +817,68 @@ pub(super) async fn send(
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
     let chat = state.chat().map_err(IntoResponse::into_response)?.clone();
-    submit(chat, m, uploads, None).await
+    submit(chat, m, uploads, None, None).await
+}
+
+use crate::web::auth::devices::DeviceIdentity;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RadioText {
+    text: String,
+}
+
+fn radio_id(device: &DeviceIdentity, id: Uuid) -> Result<Uuid, Response> {
+    use sha2::{Digest, Sha256};
+    if device.account.is_some() {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    let hash = Sha256::digest(format!("horizon:lxmf:{}:{id}", device.device_id));
+    Ok(Uuid::from_bytes(hash[..16].try_into().unwrap()))
+}
+
+pub(super) async fn lxmf_send(
+    Extension(state): Extension<WebState>,
+    Extension(device): Extension<DeviceIdentity>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    Json(RadioText { text }): Json<RadioText>,
+) -> Result<Json<Value>, Response> {
+    let request_id = radio_id(&device, id)?;
+    if text.trim().is_empty()
+        || text.trim_start().starts_with('/')
+        || text.len() > 8192
+        || text.chars().count() > 4000
+    {
+        return Err(StatusCode::BAD_REQUEST.into_response());
+    }
+    let chat = state.chat().map_err(IntoResponse::into_response)?.clone();
+    let m = Message {
+        request_id,
+        text,
+        thread: None,
+        reply_to: None,
+        independent: Some(true),
+        new_thread: None,
+    };
+    let _ = submit(chat, m, vec![], None, Some(device.device_id)).await?;
+    Ok(Json(json!({"request_id":id})))
+}
+
+pub(super) async fn lxmf_result(
+    Extension(state): Extension<WebState>,
+    Extension(device): Extension<DeviceIdentity>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<Json<Value>, Response> {
+    let request = radio_id(&device, id)?.to_string();
+    let chat = state.chat().map_err(IntoResponse::into_response)?;
+    let result=chat.sessions.with_connection(move |db|{
+        let Some(space)=timeline(db)? else{return Ok(None)};
+        Ok(db.query_row("SELECT e.body FROM horizon_requests q JOIN horizon_routes r USING(session_id)
+        LEFT JOIN horizon_events e ON e.id=q.outcome_id AND e.timeline_id=r.timeline_id AND e.kind='assistant' AND e.thread_id IS NULL
+        WHERE r.timeline_id=?1 AND r.target='' AND q.request_id=?2 AND json_extract(q.input,'$.lxmf')=?3",
+        [space,request,device.device_id.to_string()], |r|r.get::<_,Option<String>>(0)).optional()?)
+    }).await.map_err(internal)?.ok_or_else(||StatusCode::NOT_FOUND.into_response())?;
+    Ok(Json(json!({"request_id":id,"answer":result})))
 }
 
 async fn submit(
@@ -823,6 +886,7 @@ async fn submit(
     m: Message,
     uploads: Vec<crate::web::chat_upload::Upload>,
     telegram: Option<(String, crate::gateway::IncomingMessage)>,
+    lxmf: Option<Uuid>,
 ) -> Result<Json<Value>, Response> {
     let received = std::time::Instant::now();
     use crate::agent::inbox::{
@@ -849,7 +913,7 @@ async fn submit(
             let mut uploads=Some(uploads);
             let mut saved=None;
             let mut body=m.text.clone();
-            let payload=if let Some((key,_))=&telegram {json!({"telegram":key,"text":m.text}).to_string()}else{serde_json::to_string(&m)?};
+            let payload=if let Some(device)=lxmf {json!({"lxmf":device,"text":m.text}).to_string()}else if let Some((key,_))=&telegram {json!({"telegram":key,"text":m.text}).to_string()}else{serde_json::to_string(&m)?};
             let old=tx.query_row("SELECT q.session_id,coalesce(e.thread_id,r.target),q.message_id,q.input FROM horizon_requests q JOIN horizon_routes r USING(session_id) LEFT JOIN horizon_events e ON e.id=q.message_id WHERE q.request_id=?1 AND r.timeline_id=?2",[&request,&space],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()?;
             let replay = old.is_some();
             let (session,target,message_id)=if let Some((session,target,id,saved))=old {
@@ -892,6 +956,9 @@ async fn submit(
                 input.files=msg.files;
                 input.images=msg.images;
             }
+            if lxmf.is_some() {
+                input.text=format!("[Только для этого ответа: LXMF через Reticulum, узкая полоса. Обычный текст на языке пользователя, желательно до 500 знаков. URL без Markdown. Без файлов, кнопок и медиа.]\n{}",m.text);
+            }
             input.request_id=request;
             let mode = if replay {
                 // A retry must hash with the original policy, including pre-upgrade requests.
@@ -899,7 +966,7 @@ async fn submit(
                     return Ok(Err(StatusCode::CONFLICT));
                 };
                 serde_json::from_slice::<crate::agent::inbox::SubmissionRecord>(&payload)?.request.mode
-            } else if text.trim_start().starts_with('/') {
+            } else if lxmf.is_some() || text.trim_start().starts_with('/') {
                 BusyMode::FollowUp
             } else if recipient=="worker" {
                 BusyMode::Steer
@@ -1360,7 +1427,7 @@ impl super::Chat {
             independent: Some(true),
             new_thread: None,
         };
-        let Json(ack) = submit(self.clone(), m, vec![], Some((key, msg.clone())))
+        let Json(ack) = submit(self.clone(), m, vec![], Some((key, msg.clone())), None)
             .await
             .map_err(|r| anyhow::anyhow!("Horizon admission: {}", r.status()))?;
         Ok(Some(ack["session_id"].as_str().unwrap().to_owned()))

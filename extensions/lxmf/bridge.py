@@ -16,7 +16,7 @@ import RNS
 
 log = logging.getLogger(__name__)
 BASE = 'https://kodrik.ai/'
-CHAT = 'api/remote/chat/sessions/'
+CHAT = 'api/remote/chat/lxmf/'
 
 
 def needs_identity(msg, owner):
@@ -37,15 +37,6 @@ def accept(msg, owner):
         return str(uuid.UUID(bytes=msg.hash[:16])), text
 
 
-def channel_input(text, before):
-    if before['messages'] or before.get('previous_cursor'):
-        return text
-    return ('[Канал: LXMF через Reticulum, узкая полоса. Ответь обычным текстом '
-            'на языке пользователя. Старайся уложиться в 500 знаков, но не теряй важные детали. '
-            'Ссылки можно давать в виде обычных URL. Без Markdown, картинок, файлов, таблиц и кнопок. '
-            'Не создавай медиа. Не повторяй эти правила.]\n' + text)
-
-
 def radio_text(text):
     text = re.sub(r'!\[[^\]]*\]\([^)]*\)', '', text)
     text = re.sub(r'\[([^\]]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))+)\)', r'\1 \2', text)
@@ -54,23 +45,6 @@ def radio_text(text):
     text = re.sub(r'(https?://\S+)|(?<!\w)(\*\*|__|~~|\*|_)(\S.*?\S|\S)\2(?!\w)',
                   lambda m: m[1] or m[3], text)
     return ' '.join(text.replace('`', '').split()) or 'Смотри ответ на kodrik.ai.'
-
-
-def reply(snapshot, session, previous, text):
-    if snapshot['session_id'] != session or snapshot['run']['busy']:
-        return None
-    rows = snapshot['messages']
-    if previous and not any(row['id'] == previous for row in rows):
-        return None
-    if len(rows) < 2 or rows[-2]['role'] != 'user' or rows[-1]['role'] != 'assistant':
-        return None
-    if rows[-2]['id'] == previous or rows[-1]['id'] == previous:
-        return None
-    if rows[-2]['parts'][0].get('text') != text:
-        return None
-    parts = [p for p in rows[-1]['parts'] if p['type'] == 'text']
-    if parts and not parts[-1].get('truncated'):
-        return parts[-1]['text'].strip() or None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -108,63 +82,22 @@ def pair():
     raise SystemExit('Pairing expired or denied')
 
 
-def failure_message(run):
-    phase = run.get('phase')
-    if isinstance(phase, dict) and 'Failed' in phase and 'Provider returned empty content' in phase['Failed'].get('reason', ''):
-        return 'Вопрос дошёл до Кодрика, но модель вернула пустой ответ. Попробуй спросить ещё раз.'
-    return 'Кодрик не завершил ответ. Проверь диалог на kodrik.ai.'
-
-
-def select_session(state, token, text):
-    if text == '/new' or not state.exists():
-        new = api(CHAT + str(uuid.uuid4()) + '/commands', {'kind': 'new'}, token)
-        session = str(uuid.UUID(new['id']))
-        pending = state.with_suffix('.tmp')
-        pending.write_text(session)
-        pending.replace(state)
-        return session
-    return str(uuid.UUID(state.read_text()))
-
-
 def chat(request_id, text, owner):
-    device = json.loads(Path('device.json').read_text())
-    token = device['token']
-    state = Path('session-' + owner.hex() + '-' + str(uuid.UUID(device['device_id'])))
-    session = select_session(state, token, text)
-    if text == '/new':
-        return 'Новый диалог начат.'
-    path = CHAT + session
-    before = api(path, token=token)
-    if before['run']['busy']:
-        return 'Диалог занят. Попробуй позже.'
-    previous = before['messages'][-1]['id'] if before['messages'] else None
-    text = channel_input(text, before)
-    cmd = {'kind': 'send', 'request_id': request_id, 'text': text}
-    result = api(path + '/commands', cmd, token)
-    if result['request_id'] != request_id:
-        raise ValueError('Unexpected submission')
+    if text.startswith('/'):
+        return 'Команды через Reticulum отключены. Общий диалог Horizon не изменён.'
+    token = json.loads(Path('device.json').read_text())['token']
+    path = CHAT + str(uuid.UUID(request_id))
+    result = api(path, {'text': text}, token)
     deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
+    while True:
+        if result.get('request_id') != request_id:
+            raise ValueError('Unexpected submission')
+        if result.get('answer'):
+            return result['answer']
+        if time.monotonic() >= deadline:
+            return 'Ответ пока не готов. Проверь диалог на kodrik.ai.'
         time.sleep(2)
-        status = api(path + '/commands', {'kind': 'submission_status', 'request_id': request_id}, token)
-        if status['status'] in ('Queued', 'Running'):
-            continue
-        if status['session_id'] != session:
-            break
-        if status['status'] == 'Cancelled':
-            return 'Запрос отменён.'
-        if status['status'] not in ('Done', 'Unanswered'):
-            break
-        snapshot = api(path, token=token)
-        if snapshot['run']['busy']:
-            continue
-        if status['status'] == 'Unanswered':
-            return failure_message(snapshot['run'])
-        answer = reply(snapshot, session, previous, text)
-        if answer:
-            return answer
-        break
-    return 'Не удалось получить ответ. Проверь диалог на kodrik.ai.'
+        result = api(path, token=token)
 
 
 def endpoint():

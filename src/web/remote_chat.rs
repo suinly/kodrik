@@ -6,6 +6,12 @@ use axum::{extract::Query, http::header};
 pub(super) fn routes(state: WebState) -> Router<WebState> {
     // Bearer authority exists only on these concrete routes, never on the browser API.
     Router::new()
+        .route(
+            "/api/remote/chat/lxmf/{id}",
+            get(horizon::lxmf_result)
+                .post(horizon::lxmf_send)
+                .layer(DefaultBodyLimit::max(32768)),
+        )
         .route("/api/remote/chat/sessions", get(sessions))
         .route("/api/remote/chat/sessions/{id}", get(snapshot))
         .route(

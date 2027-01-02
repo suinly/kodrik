@@ -1183,6 +1183,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(!e.before) enableReply(node,e)
     if(Number.isFinite(e.created_at)){
       const time=messageTime(e.created_at)
+      if(e.source==='lxmf') time.prepend('Reticulum · ')
       if(e.source==='telegram') {
         const ns='http://www.w3.org/2000/svg'
         const plane=document.createElementNS(ns,'svg')

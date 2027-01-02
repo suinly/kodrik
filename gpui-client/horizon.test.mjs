@@ -775,7 +775,7 @@ test('private Telegram shares context without toggles, replies stay on web, menu
   const id=()=>crypto.randomUUID(), timeline_id=id(), thread=id()
   const answer=id()
   const events=[
-    {seq:0,id:id(),created_at:Date.now(),kind:'user',body:'Web message'},
+    {seq:0,id:id(),created_at:Date.now(),source:'lxmf',kind:'user',body:'Web message'},
     {seq:1,id:id(),created_at:Date.now(),source:'telegram',kind:'user',body:'Private message'},
     {seq:2,id:answer,created_at:Date.now(),source:'telegram',kind:'assistant',body:'Private answer'},
     {seq:3,id:id(),parent_answer:answer,thread_id:thread,thread_title:'Work',kind:'accepted',body:'Task'}
@@ -861,6 +861,7 @@ test('private Telegram shares context without toggles, replies stay on web, menu
   assert.equal(await page.getByText('Копия из Telegram',{exact:true}).count(),0)
   const bubble=page.locator('article [role=group]').filter({hasText:'Private answer'})
   await page.setViewportSize({width:320,height:568})
+  assert.match(await page.locator('article time').allTextContents().then(x=>x.join(' ')),/Reticulum/)
   const planes=page.locator('article time [aria-label="Telegram"]')
   assert.equal(await planes.count(),2)
   assert.ok(await planes.first().isVisible())

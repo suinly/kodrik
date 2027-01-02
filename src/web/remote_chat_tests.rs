@@ -2620,3 +2620,80 @@ async fn web_and_remote_tui_ignore_legacy_handoff_selection() {
         );
     }
 }
+
+#[tokio::test]
+async fn lxmf_owner_request_is_scoped_and_idempotent() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let (dir, chat, state, _) = fixture().await;
+    let now = chrono::Utc::now().timestamp();
+    let p = state.auth.start_device_pairing("Radio", now).unwrap();
+    state
+        .auth
+        .approve_device_pairing(p.request_id, &p.code, &Identity::Owner, now)
+        .unwrap();
+    let crate::web::auth::devices::PairingPoll::Authorized { device_id, token } = state
+        .auth
+        .poll_device_pairing(p.request_id, &p.polling_secret, now)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let app = crate::web::server::router_with_chat(
+        state.settings.clone(),
+        dir.path(),
+        Some(chat.clone()),
+    );
+    let id = uuid::Uuid::new_v4();
+    let call = |key: &str, text: Option<&str>| {
+        let mut req = Request::builder()
+            .uri(format!("/kodrik/api/remote/chat/lxmf/{id}"))
+            .header("Authorization", format!("Bearer {key}"));
+        let body = if let Some(t) = text {
+            req = req
+                .method("POST")
+                .header("Content-Type", "application/json");
+            Body::from(json!({"text":t}).to_string())
+        } else {
+            Body::empty()
+        };
+        app.clone().oneshot(req.body(body).unwrap())
+    };
+    assert_eq!(call("invalid", Some("radio")).await.unwrap().status(), 401);
+    assert_eq!(call(&token, Some("radio")).await.unwrap().status(), 404);
+    let _ = horizon::enroll(Extension(state.clone())).await.unwrap();
+    assert_eq!(call(&token, Some("/new")).await.unwrap().status(), 400);
+    for _ in 0..2 {
+        assert_eq!(call(&token, Some("radio")).await.unwrap().status(), 200);
+    }
+    assert_eq!(call(&token, Some("other")).await.unwrap().status(), 409);
+    let web = Request::post("/")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({"request_id":uuid::Uuid::new_v4(),"text":"web-only"}).to_string(),
+        ))
+        .unwrap();
+    let _ = horizon::send(Extension(state.clone()), web).await.unwrap();
+    for attempt in 0..100 {
+        assert!(attempt < 99);
+        let res = call(&token, None).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let v: Value =
+            serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(v["request_id"], id.to_string());
+        if let Some(answer) = v["answer"].as_str() {
+            assert!(answer.ends_with("radio"));
+            assert!(!answer.contains("web-only"));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let n=chat.sessions.with_connection(|db|Ok(db.query_row("SELECT count(*) FROM horizon_events WHERE body='radio' AND kind='user' AND thread_id IS NULL",[],|r|r.get::<_,i64>(0))?)).await.unwrap();
+    assert_eq!(n, 1);
+    state
+        .auth
+        .revoke_device(device_id, &Identity::Owner)
+        .unwrap();
+    assert_eq!(call(&token, None).await.unwrap().status(), 401);
+}
