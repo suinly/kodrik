@@ -81,6 +81,7 @@ form>.blob-hit{pointer-events:none}
  [data-horizon] form>canvas[data-reaction=press]{scale:1.15 .76;transition-duration:.08s}
 }
 [data-horizon] form.keyboard-open{margin-bottom:2px}
+@media(pointer:coarse){[data-horizon] form:has(textarea:focus){margin-bottom:2px}}
 .unified form>button{align-self:flex-end}
 .composer-notices{position:absolute;bottom:calc(100% + 6px);inset-inline:0;z-index:1;max-height:calc(var(--usable,100dvh) * .32);overflow:auto;pointer-events:none}
 .composer-notices>*{pointer-events:auto}
@@ -218,7 +219,7 @@ main:focus-visible{outline-offset:-3px}
 }
 .unified article>.day{align-self:center;text-align:center;color:var(--soft);font-size:13px}
 .unified article .actions{align-items:flex-end;margin-right:0}
-.unified article .actions .branch{align-items:flex-end;line-height:16px;padding-bottom:0;gap:4px;max-width:calc(100% - 50px)}
+.unified article .actions .branch{min-height:24px;align-items:flex-end;line-height:16px;padding-bottom:0;gap:4px;max-width:calc(100% - 50px)}
 .unified article .actions time{margin:0 0 0 auto;float:none}
 </style><body><div id="app">
 <header><button id="home">Кодрик</button><nav><button id="more" aria-label="Действия с перепиской" popovertarget="options" disabled>•••</button></nav></header>
