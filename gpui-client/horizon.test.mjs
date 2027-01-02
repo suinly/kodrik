@@ -335,6 +335,10 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
       } else payload=await body.json()
       writes.push({payload,files})
       if(writes.length===1) return res.writeHead(503).end()
+      if(payload.text==='Measure streaming') {
+        runs=[live]
+        return json({request_id:payload.request_id,session_id:live.session_id,run_id:null})
+      }
       return json({request_id:payload.request_id,session_id:id(),thread_id:payload.thread})
     }
     res.writeHead(404).end()
@@ -445,6 +449,7 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   await click('Повторить отправку')
   await page.getByText('Отправка…').waitFor({state:'hidden'})
   assert.equal(await msg.inputValue(),'another draft')
+  assert.equal(await page.evaluate(()=>performance.getEntriesByName('horizon.send-ack').length),1)
   assert.deepEqual(writes[0],writes[1])
   assert.equal(writes[0].payload.thread,undefined)
   assert.ok(writes[0].payload.request_id)
@@ -522,10 +527,10 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   await poll()
   await page.locator('#app article').getByText(/^Already visible/).waitFor()
   assert.equal(await page.getByText(/^Новое:/).count(),0)
-  runs=[live]
-  await msg.fill('')
-  await poll()
+  await msg.fill('Measure streaming')
+  await msg.press('Enter')
   await page.locator('#app [data-streaming]').waitFor()
+  assert.ok(await page.evaluate(()=>performance.getEntriesByName('horizon.send-first-stream-dom')[0].duration >= performance.getEntriesByName('horizon.send-ack')[0].duration))
   const liveCode=page.locator('#app [data-streaming] .code-block')
   await liveCode.getByText('Python',{exact:true}).waitFor()
   await liveCode.locator('code span').first().waitFor()

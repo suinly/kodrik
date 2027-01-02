@@ -408,6 +408,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       }
       stream.body = body
       markdown(text,body)
+      if(stream.sentAt!=null) {
+        measure('horizon.send-first-stream-dom',stream.sentAt)
+        delete stream.sentAt
+      }
       if(!node.isConnected) {
         rows.querySelector('.speaker')?.classList.remove('speaker')
         rows.append(node)
@@ -1422,7 +1426,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(current.replyEvent) setReply(null)
     else if(current.id) backToMain()
   }
+  function measure(name,start) {
+    try {
+      performance.clearMeasures(name)
+      performance.measure(name,{start})
+    } catch {} // Timing support must never affect delivery or retries.
+  }
   async function deliver(payload,files,node) {
+    const sentAt = performance.now()
     delete node.dataset.failed
     node.replaceChildren(tr('Отправка…'))
     signal()
@@ -1438,6 +1449,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       }
       const ack = await api('/messages',options)
       if(ack.request_id!==payload.request_id || !uuid.test(ack.session_id) || (payload.thread && ack.thread_id!==payload.thread)) throw Error()
+      measure('horizon.send-ack',sentAt)
       // The first feed page can precede persistence of the session's images.
       const photos = files.filter(isPhoto)
       if(!closed && photos.length && uuid.test(ack.message_id)) {
@@ -1451,6 +1463,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       node.remove()
       if(!stream && (ack.thread_id??null)===current.id && !(current.id && ack.recipient==='kodrik') && 'run_id' in ack) {
         observe({session_id:ack.session_id,run_id:null})
+        stream.sentAt = sentAt
         stream.until = performance.now()+2000
         signal()
       }

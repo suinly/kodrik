@@ -824,6 +824,7 @@ async fn submit(
     uploads: Vec<crate::web::chat_upload::Upload>,
     telegram: Option<(String, crate::gateway::IncomingMessage)>,
 ) -> Result<Json<Value>, Response> {
+    let received = std::time::Instant::now();
     use crate::agent::inbox::{
         AdmissionRejected, BusyMode, SubmissionRequest, SubmissionStatus, admit_submission,
     };
@@ -831,6 +832,7 @@ async fn submit(
     tokio::spawn(async move {
         let directory=chat.attachment_directory.clone();
         let mut runs=chat.runs.lock().await;
+        let locked=std::time::Instant::now();
         let active=runs.clone();
         let runner=chat.runner.clone();
         let (session,target,message_id,record,recipient)=chat.sessions.with_connection(move |db|{
@@ -916,6 +918,7 @@ async fn submit(
             files.retain_accepted(&record.request.message.files);
             Ok(Ok((session,target,message_id,record,recipient)))
         }).await.map_err(|e|if e.is::<AdmissionRejected>(){StatusCode::CONFLICT.into_response()}else{internal(e)})?.map_err(|status|super::error(status,"Проверьте адресата и ответьте на конкретное сообщение"))?;
+        log::info!("horizon_latency submission={} lock_ms={} admission_db_ms={}", record.id,locked.duration_since(received).as_millis(),locked.elapsed().as_millis());
         if record.status==SubmissionStatus::Queued && runs.insert(session.clone()) {
             let worker=chat.clone();let id=super::web_conversation(&session);tokio::spawn(async move{worker.work(id,false).await;});
         }

@@ -171,6 +171,7 @@ impl AgentRunner {
             }
         }
         let store = associative.and_then(|_| self.sqlite_store());
+        let recall_start = std::time::Instant::now();
         let recalled = if let (Some(service), Some(store)) = (associative, store.as_ref()) {
             tokio::time::timeout(
                 std::time::Duration::from_millis(350),
@@ -182,6 +183,15 @@ impl AgentRunner {
             Vec::new()
         };
 
+        if let (Some(cp), Some(record)) = (&checkpoint, submission) {
+            log::info!(
+                "turn_latency run={} submission={} accepted_to_checkpoint_ms={} recall_ms={}",
+                cp.record.id,
+                record.id,
+                (cp.record.started_at - record.accepted_at).num_milliseconds(),
+                recall_start.elapsed().as_millis()
+            );
+        }
         Ok((
             Turn {
                 session,

@@ -489,7 +489,14 @@ mod tests {
         let context = builder.build(&session);
         let metadata: Vec<serde_json::Value> =
             serde_json::from_str(context.turn_clocks[0].1.lines().last().unwrap()).unwrap();
-        assert_eq!(metadata.len(), 257);
+        assert_eq!(metadata.len(), 9);
+        assert_eq!(
+            serde_json::to_value(&session).unwrap()["remote_context_events"][0]["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            261
+        );
         assert!(
             metadata
                 .iter()

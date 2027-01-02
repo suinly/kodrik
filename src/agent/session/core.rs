@@ -321,20 +321,18 @@ impl Session {
                 .rev()
                 .flat_map(|event| event.operations.iter())
             {
-                let key = (
-                    operation["run_id"].to_string(),
-                    operation["call_id"].to_string(),
-                );
-                if !seen.insert(key.clone()) {
+                let key = (&operation["run_id"], &operation["call_id"]);
+                if !seen.insert(key) {
                     continue;
                 }
                 if remote_operation_resolved(operation) {
                     resolved += 1;
-                    if resolved > 256 {
+                    // Keep a small handoff window; never cap uncertain effects.
+                    if resolved > 8 {
                         continue;
                     }
                 }
-                latest.insert(key, operation.clone());
+                latest.insert((key.0.to_string(), key.1.to_string()), operation.clone());
             }
             if !latest.is_empty() {
                 messages.push((

@@ -3,6 +3,7 @@ use super::*;
 impl ClassicRun<'_> {
     pub(super) async fn generate_turn(&mut self) -> anyhow::Result<agent_core::Turn<Self>> {
         use agent_core::Turn;
+        let turn_start = std::time::Instant::now();
         let agent = self.agent;
         let session = &mut *self.session;
         let progress = self.progress;
@@ -399,6 +400,7 @@ impl ClassicRun<'_> {
                 }
                 text
             });
+            let context_start = std::time::Instant::now();
             let mut context = agent
                 .context
                 .build_with(session, std::borrow::Cow::Borrowed(instructions));
@@ -481,6 +483,9 @@ impl ClassicRun<'_> {
             };
             let (stream_tx, mut stream_rx) = mpsc::channel(100);
             let mut answer_started = false;
+            let mut first_text_ms = None;
+            let mut gate_ms = None;
+            let model_start = std::time::Instant::now();
             // Keep the shared run future small enough for gateway callers' stacks.
             let generation = Box::pin(async {
                 let work = charge::scope(chat_charge, async {
@@ -502,8 +507,14 @@ impl ClassicRun<'_> {
                         biased;
                         Some(event) = stream_rx.recv() => {
                             if matches!(&event, AgentEvent::TextDelta(text) if !text.is_empty()) {
-                                if !answer_started && let Some(cp) = checkpoint.as_ref() && cp.has_interrupting_input().await? {
-                                    break Err(GenerationSuperseded.into());
+                                if !answer_started {
+                                    let received = std::time::Instant::now();
+                                    first_text_ms = Some(received.duration_since(model_start).as_millis());
+                                    if let Some(cp) = checkpoint.as_ref() {
+                                        let superseded = cp.has_interrupting_input().await?;
+                                        gate_ms = Some(received.elapsed().as_millis());
+                                        if superseded { break Err(GenerationSuperseded.into()); }
+                                    }
                                 }
                                 answer_started = true;
                             }
@@ -541,6 +552,7 @@ impl ClassicRun<'_> {
                         result = &mut work => {
                             while let Ok(event) = stream_rx.try_recv() {
                                 if matches!(&event, AgentEvent::TextDelta(text) if !text.is_empty()) {
+                                    first_text_ms.get_or_insert_with(|| model_start.elapsed().as_millis());
                                     answer_started = true;
                                 }
                                 if let Some(tx) = model_progress { let _ = tx.send(event).await; }
@@ -555,6 +567,22 @@ impl ClassicRun<'_> {
             } else {
                 generation.await
             };
+            if let Some(cp) = checkpoint.as_ref() {
+                let usage = generated.as_ref().ok().map(|(_, usage)| usage);
+                log::info!(
+                    "model_latency run={} attempt={} prepare_ms={} context_ms={} first_text_ms={:?} queue_check_ms={:?} model_total_ms={} input_tokens={:?} cached_tokens={:?} ok={}",
+                    cp.record.id,
+                    self.requests,
+                    model_start.duration_since(turn_start).as_millis(),
+                    model_start.duration_since(context_start).as_millis(),
+                    first_text_ms,
+                    gate_ms,
+                    model_start.elapsed().as_millis(),
+                    usage.map(|u| u.input_tokens),
+                    usage.and_then(|u| u.cached_tokens),
+                    generated.is_ok()
+                );
+            }
             if generated
                 .as_ref()
                 .is_err_and(|error| error.is::<GenerationSuperseded>())
