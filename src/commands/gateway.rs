@@ -78,7 +78,7 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
         log::warn!("Proactivity needs an owner, or companion.interface and companion.chat_id");
     }
     let mut gateway = GatewayRunner::new(app.agent_runner.clone())
-        .with_restart(restart)
+        .with_restart(restart.clone())
         .with_user_spaces(users)
         .with_telegram_spaces(config, &data, app.clone())
         .await?;
@@ -128,6 +128,10 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
     tokio::pin!(work);
     let outcome = tokio::select! {
         result=&mut work=>{result.map(|_| false)},
+        _=restart.watch_standalone()=>{
+            app.agent_runner.suspend();
+            work.await.map(|_| false)
+        },
         // The service supervisor starts the upgraded binary. Web-only mode has no gateway loop.
         Ok(_)=requested.wait_for(|ready| *ready), if config.gateway.is_empty()=>{
             app.agent_runner.suspend();

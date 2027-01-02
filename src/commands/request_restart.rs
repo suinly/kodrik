@@ -12,7 +12,15 @@ pub fn run(pid: u32) -> anyhow::Result<()> {
     let restart = RestartCoordinator::new(config::data_dir()?);
     match std::env::var("KODRIK_WEB_REQUEST") {
         Ok(request) => restart.request_for(pid, Some(request)),
-        Err(_) => restart.request(pid),
+        Err(_)
+            if std::env::var("KODRIK_EXEC_PID")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                == Some(pid) =>
+        {
+            restart.request(pid)
+        }
+        Err(_) => restart.request_standalone(pid),
     }
 }
 

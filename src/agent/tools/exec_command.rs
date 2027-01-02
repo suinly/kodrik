@@ -214,6 +214,7 @@ pub(crate) async fn run(
         command
     };
     command.kill_on_drop(true);
+    command.env("KODRIK_EXEC_PID", std::process::id().to_string());
     if let Ok(request) = crate::web::chat::WEB_REQUEST.try_with(Clone::clone) {
         command.env("KODRIK_WEB_REQUEST", request);
     }

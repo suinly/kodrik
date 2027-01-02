@@ -25,6 +25,8 @@ struct RestartRequest {
     target_pid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     web_request: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    standalone: bool,
     created_at: String,
 }
 
@@ -69,14 +71,52 @@ impl RestartCoordinator {
         target_pid: u32,
         web_request: Option<String>,
     ) -> anyhow::Result<()> {
+        self.submit(target_pid, web_request, false)
+    }
+
+    pub(crate) fn request_standalone(&self, pid: u32) -> anyhow::Result<()> {
+        self.submit(pid, None, true)
+    }
+
+    fn submit(
+        &self,
+        target_pid: u32,
+        web_request: Option<String>,
+        standalone: bool,
+    ) -> anyhow::Result<()> {
         ensure!(target_pid > 0, "Gateway PID must be positive");
         let _guard = self.state.lock().unwrap();
         fs::create_dir_all(&self.directory)?;
+        // Serialize stale-file replacement across concurrent CLI processes.
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .read(true)
+            .open(self.directory.join("restart.lock"))?;
+        lock.lock()?;
         ensure!(
             !self.directory.join(RECEIPT_FILE).exists(),
             "A restart confirmation is still pending"
         );
+        let path = self.directory.join(REQUEST_FILE);
+        if let Some(old) = read_optional::<RestartRequest>(&path)? {
+            ensure!(
+                old.version == VERSION && old.target_pid != target_pid && exited(old.target_pid),
+                "A restart request is already pending for PID {}",
+                old.target_pid
+            );
+            fs::rename(
+                &path,
+                self.directory.join(format!(
+                    "restart-request.stale-{}-{}.json",
+                    old.target_pid,
+                    uuid::Uuid::new_v4()
+                )),
+            )?;
+        }
         let request = RestartRequest {
+            standalone,
             version: VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
             target_pid,
@@ -85,6 +125,22 @@ impl RestartCoordinator {
         };
         write_new(&self.directory.join(REQUEST_FILE), &request)
             .context("A restart request is already pending")
+    }
+
+    pub(crate) async fn watch_standalone(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.directory.join(REQUEST_FILE).exists() {
+                match self.consume(None, None, true) {
+                    Ok(true) => return,
+                    Ok(false) => (),
+                    Err(error) => {
+                        log::warn!("Cannot process standalone restart: {error:#}");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn complete_response(
@@ -101,6 +157,15 @@ impl RestartCoordinator {
         web_request: Option<&str>,
         delivery: Option<(&MessageSource, &MessageId, &str)>,
     ) -> anyhow::Result<bool> {
+        self.consume(web_request, delivery, false)
+    }
+
+    fn consume(
+        &self,
+        web_request: Option<&str>,
+        delivery: Option<(&MessageSource, &MessageId, &str)>,
+        standalone: bool,
+    ) -> anyhow::Result<bool> {
         let _guard = self.state.lock().unwrap();
         let Some(request) = read_optional::<RestartRequest>(&self.directory.join(REQUEST_FILE))?
         else {
@@ -110,7 +175,9 @@ impl RestartCoordinator {
             request.version == VERSION,
             "Unsupported restart request version"
         );
-        if request.target_pid != std::process::id() || request.web_request.as_deref() != web_request
+        if request.standalone != standalone
+            || request.target_pid != std::process::id()
+            || request.web_request.as_deref() != web_request
         {
             return Ok(false);
         }
@@ -226,6 +293,45 @@ impl RestartCoordinator {
     }
 }
 
+fn exited(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal zero checks existence only. Permission errors are not proof of exit.
+        unsafe {
+            libc::kill(pid, 0) == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
+            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        };
+        // SAFETY: wait only on a valid process handle, then close it once.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return std::io::Error::last_os_error().raw_os_error()
+                    == Some(ERROR_INVALID_PARAMETER as i32);
+            }
+            let done = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+            CloseHandle(handle);
+            done
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
 fn read_optional<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
@@ -308,6 +414,7 @@ mod tests {
                 request_id: "request".into(),
                 target_pid: old_pid,
                 web_request: None,
+                standalone: false,
                 created_at: Utc::now().to_rfc3339(),
             },
         )

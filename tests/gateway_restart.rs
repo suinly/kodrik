@@ -147,4 +147,37 @@ base_url = "{base}"
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // A previous supervisor restart may have left an unconsumed request.
+    let dead = Command::new("/usr/bin/true").spawn().unwrap();
+    let old_pid = dead.id();
+    assert!(dead.wait_with_output().unwrap().status.success());
+    let path = data.join("restart-request.json");
+    std::fs::write(&path, serde_json::json!({"version":1,"request_id":"old","target_pid":old_pid,"created_at":"2026-01-01T00:00:00Z"}).to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_kodrik"))
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("request-restart")
+        .arg(pid.to_string())
+        .env_remove("KODRIK_WEB_REQUEST")
+        .env_remove("KODRIK_EXEC_PID")
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    // A standalone CLI request must exit for the supervisor without a chat turn.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = gateway.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < deadline, "standalone request ignored");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!path.exists());
+    assert!(!data.join("restart-receipt.json").exists());
 }
