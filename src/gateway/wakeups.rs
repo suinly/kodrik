@@ -151,14 +151,15 @@ impl Wakeups {
                 continue;
             }
             if matches!(task.status, Status::Pending | Status::Running) {
-                if let Err(error) = self
-                    .runner
-                    .execute_wakeup(
-                        interface.map(|i| i.as_ref()),
-                        &self.store,
-                        &task,
-                        attempt_now,
-                    )
+                let request = format!("wakeup:{}", task.id);
+                let execution = self.runner.execute_wakeup(
+                    interface.map(|i| i.as_ref()),
+                    &self.store,
+                    &task,
+                    attempt_now,
+                );
+                if let Err(error) = crate::web::chat::WEB_REQUEST
+                    .scope(request.clone(), execution)
                     .await
                 {
                     if matches!(
@@ -168,6 +169,12 @@ impl Wakeups {
                         continue;
                     }
                     return Err(error);
+                }
+                // The result is journaled; pending delivery survives gateway shutdown.
+                if let Some(restart) = self.runner.wakeup_restart.get()
+                    && restart.finish(Some(&request), None)?
+                {
+                    return Ok(());
                 }
             }
             if let Some((auth, user)) = &self.access
@@ -373,7 +380,7 @@ mod tests {
                 0 => Message::ToolCall(ToolCall {
                     call_id: format!("shell-{input_index}"),
                     name: "exec_command".into(),
-                    arguments: json!({"cmd":"sh -c 'printf x >> marker'", "workdir":self.root}),
+                    arguments: json!({"cmd":"printf x >> marker; printf %s \"$KODRIK_WEB_REQUEST\" > restart-scope", "workdir":self.root}),
                 }),
                 1 => Message::ToolCall(ToolCall {
                     call_id: format!("follow-up-{input_index}"),
@@ -532,8 +539,22 @@ mod tests {
                 .unwrap();
             scheduler.check(&[], now).await.unwrap();
             assert_eq!(model.calls.load(Ordering::SeqCst), 0);
+            let restart = Arc::new(crate::gateway::restart::RestartCoordinator::new(
+                root.path().to_owned(),
+            ));
+            assert!(scheduler.runner.wakeup_restart.set(restart.clone()).is_ok());
+            restart
+                .request_for(std::process::id(), Some(format!("wakeup:{id}")))
+                .unwrap();
+            assert!(!restart.finish(Some("wakeup:other"), None).unwrap());
             drop(guard);
             scheduler.check(&[], now).await.unwrap();
+            assert!(*restart.subscribe().borrow());
+            scheduler.check(&[], now).await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("restart-scope")).unwrap(),
+                format!("wakeup:{id}")
+            );
             let saved = sessions.load(source.id()).await.unwrap().unwrap();
             assert!(
                 matches!(saved.messages().last(), Some(Message::Assistant(answer)) if answer.content == "Build passed"),

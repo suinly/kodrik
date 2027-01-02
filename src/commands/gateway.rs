@@ -28,6 +28,10 @@ pub async fn run(config: &Config) -> anyhow::Result<bool> {
     let restart = std::sync::Arc::new(crate::gateway::restart::RestartCoordinator::new(
         data.clone(),
     ));
+    app.agent_runner
+        .wakeup_restart
+        .set(restart.clone())
+        .map_err(|_| anyhow::anyhow!("Restart coordinator already installed"))?;
     let mut requested = restart.subscribe();
     let mut web_chat = None;
     let web_server = match crate::web::Settings::from_config(&config.web)? {

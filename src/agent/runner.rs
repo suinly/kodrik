@@ -1,8 +1,8 @@
 mod conversations;
-mod scheduled;
-mod turn;
 #[cfg(test)]
 mod lock_tests;
+mod scheduled;
+mod turn;
 
 use super::run_state::{Checkpoint, RunPhase};
 use std::{collections::HashMap, sync::Arc};
@@ -34,6 +34,8 @@ pub struct AgentRunner {
     group_decider: Option<super::system_one::SystemOne>,
     pub(super) restart_limit: u32,
     pub(super) shutdown: tokio::sync::watch::Sender<bool>,
+    pub(crate) wakeup_restart:
+        std::sync::OnceLock<Arc<crate::gateway::restart::RestartCoordinator>>,
     environments: std::sync::OnceLock<Arc<crate::remote::service::EnvironmentService>>,
     pub(super) wakeup_delivery: tokio::sync::Mutex<()>,
     pub(super) conversations: conversations::Conversations,
@@ -163,6 +165,7 @@ impl AgentRunner {
             group_decider: None,
             wakeup_delivery: Default::default(),
             shutdown: tokio::sync::watch::channel(false).0,
+            wakeup_restart: Default::default(),
             environments: Default::default(),
         }
     }
@@ -880,7 +883,8 @@ mod tests {
             let id = created["reminder"]["id"].as_str().unwrap();
             let reminder = store.due(now).unwrap().pop().unwrap();
             let guard = runner
-                .conversations.active(&SessionId::new("telegram:test:42"))
+                .conversations
+                .active(&SessionId::new("telegram:test:42"))
                 .await;
             let interface = Arc::new(ReminderRaceInterface(Default::default()));
             let (delivery_runner, delivery_store, delivery_interface) =
@@ -938,7 +942,8 @@ mod tests {
             let id = created["wakeup"]["id"].as_str().unwrap();
             let wakeup = store.due(now).unwrap().pop().unwrap();
             let guard = runner
-                .conversations.active(&SessionId::new("telegram:test:42"))
+                .conversations
+                .active(&SessionId::new("telegram:test:42"))
                 .await;
             let interface = Arc::new(ReminderRaceInterface(Default::default()));
             let (waiting_runner, waiting_store, waiting_interface) =
