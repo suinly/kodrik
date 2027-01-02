@@ -1184,17 +1184,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     if(Number.isFinite(e.created_at)){
       const time=messageTime(e.created_at)
       if(e.source==='lxmf') time.prepend('Reticulum · ')
-      if(e.source==='telegram') {
-        const ns='http://www.w3.org/2000/svg'
-        const plane=document.createElementNS(ns,'svg')
-        plane.setAttribute('viewBox','0 0 16 16')
-        plane.setAttribute('role','img')
-        plane.setAttribute('aria-label','Telegram')
-        const path=document.createElementNS(ns,'path')
-        path.setAttribute('d','M1 7.3 14.1 2c.7-.3 1 .1.9.8l-2.2 10.5c-.1.7-.6.9-1.2.5L7 10.4l5-5.2-6.7 4.2L1 8.1q-.9-.4 0-.8')
-        plane.append(path)
-        time.prepend(plane)
-      }
+      if(e.source==='telegram') time.prepend('Telegram · ')
       node.append(time)
     }
     return node
