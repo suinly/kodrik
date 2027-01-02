@@ -792,7 +792,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       v.nodes.clear()
     }
     for(const e of pending) {
-      if(!v.id && e.kind==='outcome' && e.reply) {
+      if(!v.id && e.kind==='outcome' && e.reply && (e.stopped || e.failed)) {
         e.body=e.stopped?'Остановлено':'Не удалось выполнить задачу.'
         delete e.emotions
       }
@@ -1002,21 +1002,24 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   // The link and its parent can arrive on separate feed pages.
   function syncLinks(node,e) {
-    const key=(e.links??(e.thread_id?[e]:[])).map(link=>link.id).join()
+    // Deduplicate within this message, not across follow-ups in the same thread.
+    const ids=new Set((e.links??[]).map(link=>link.thread_id))
+    if(e.thread_id) ids.add(e.thread_id)
+    const key=[...ids].join()
     if((node.linkKey??'')===key) return
     node.linkKey=key
     const time=node.querySelector(':scope > time,:scope > .actions > time')
     node.querySelector(':scope > .actions')?.remove()
     const actions = element('div')
     actions.className = 'actions'
-    for(const branch of e.links??(e.thread_id?[e]:[])) {
-      const target = views.get(branch.thread_id)
-      const link = button('',()=>navigate(target,branch.id))
+    for(const id of ids) {
+      const target = views.get(id)
+      const link = button('',()=>navigate(target))
       const title=element('span',target.title)
       title.className='branch-title'
       link.append(branchIcon(),title)
       link.className = 'branch'
-      link.dataset.branch=branch.thread_id
+      link.dataset.branch=id
       link.append(element('span'))
       link.setAttribute('aria-label','Открыть ветку: '+target.title)
       actions.append(link)
@@ -1271,7 +1274,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         if(side.visible()) history.replaceState(state,'')
         else history.pushState(state,'')
       }
-      togglePane(()=>side.open(v,target))
+      togglePane(()=>side.open(v,target,restoring))
       return
     }
     if(!panel && side?.visible()) return backToMain(false,target)
@@ -1291,7 +1294,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     showRuns(v.runs)
     v.target = target
     home.disabled = !v.id
-    home.textContent = v.id?'‹ '+v.title:'kodrik'
+    if(panel) home.querySelector('span').textContent=v.title
+    else home.textContent='kodrik'
     home.setAttribute('aria-label',v.id?'Назад к диалогу: '+v.title:'Кодрик')
     feed.setAttribute('aria-label',v.id?v.title:'Диалог')
     msg.placeholder = v.id?'Ответить в ветке':'Написать Кодрику'
@@ -1428,9 +1432,11 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   if(panel) {
     timeline=panel.timeline
     return {
-      open(v,target) {
+      open(v,target,restoring) {
         if(!views.has(v.id)) views.set(v.id,view(v.id,v.title))
-        navigate(views.get(v.id),target,true)
+        const thread=views.get(v.id)
+        if(!restoring && !target) thread.offset=null
+        navigate(thread,target,true)
       },
       hide() {
         current.offset=feed.scrollTop
@@ -1470,6 +1476,7 @@ function createPane(app,back,timeline,decisions) {
   cross.className='round-action'
   cross.setAttribute('aria-label','Закрыть ветку')
   cross.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+  home.innerHTML='<svg viewBox="0 0 16 25" aria-hidden="true"><path d="M12.5 3.5l-9 9 9 9"/></svg><span></span>'
   header.append(home,cross)
   pane.append(header,feed,status,form,picker)
   app.after(pane)
@@ -1505,7 +1512,7 @@ function createPane(app,back,timeline,decisions) {
       const done=()=>{if(exit===animation) finish()}
       animation.finished.then(done,done)
     },
-    open(v,target) {
+    open(v,target,restoring) {
       exit=null
       pane.inert=false
       pane.removeAttribute('aria-hidden')
@@ -1513,7 +1520,7 @@ function createPane(app,back,timeline,decisions) {
       if(pane.hidden) anchor=document.activeElement
       pane.hidden=false
       layout()
-      controller.open(v,target)
+      controller.open(v,target,restoring)
     },
     hide() {
       exit=null

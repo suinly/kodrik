@@ -15,7 +15,8 @@ test('automatic enrollment, web questions, pagination, thread search, drafts and
   const event=(seq,body,kind,thread_id=null)=>({seq,id:id(),body,kind,thread_id,thread_title:thread_id?'Board':null,created_at:seq})
   const welcome=event(1,'Welcome','assistant')
   const branch={...event(2,'Accepted','accepted',thread),parent_answer:welcome.id}
-  const feed=[welcome,branch], detail=[branch,event(3,'Secret progress','progress',thread)]
+  const feed=[welcome,branch], detail=[branch,event(3,'Secret progress','progress',thread),
+    event(4,'Long answer. '.repeat(400),'assistant',thread)]
   const server=createServer(async(req,res)=>{
     const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
     const json=data=>res.end(JSON.stringify(data))
@@ -85,11 +86,45 @@ test('automatic enrollment, web questions, pagination, thread search, drafts and
   await click(actions)
   await page.keyboard.press('Escape')
   const msg=page.locator('#msg')
+  const assertThreadEnd=async()=>{
+    const [height,viewport,gap]=await page.locator('.thread-pane main').evaluate(el=>
+      [el.scrollHeight,el.clientHeight,el.scrollHeight-el.scrollTop-el.clientHeight])
+    assert.ok(height>viewport*3 && Math.abs(gap)<2,JSON.stringify({height,viewport,gap}))
+  }
+  await click(/Открыть ветку/)
+  await page.locator('.thread-pane').getByText(/Long answer/).waitFor()
+  await assertThreadEnd()
+  assert.ok(await page.locator('.thread-pane header').evaluate(header=>{
+    const [back,close]=header.querySelectorAll('button')
+    const icon=back.querySelector('svg'), title=back.querySelector('span')
+    if(!icon || !title) return false
+    const original=title.textContent
+    title.textContent=original.repeat(40)
+    const arrow=icon.getBoundingClientRect()
+    const fits=arrow.height>=20 && title.getBoundingClientRect().left-arrow.right>=8 &&
+      title.scrollWidth>title.clientWidth && getComputedStyle(title).textOverflow==='ellipsis' &&
+      back.getBoundingClientRect().right<=close.getBoundingClientRect().left && header.scrollWidth<=header.clientWidth
+    title.textContent=original
+    return fits
+  }))
+  await click(/Назад/)
+  await click('Поиск')
+  await page.getByRole('searchbox').fill('secret')
+  await click(/Board · Secret/)
+  await page.locator('.thread-pane [role=group]:focus').filter({hasText:'Secret progress'}).waitFor()
+  await click(/Назад/)
+  await click(/Открыть ветку/)
+  await assertThreadEnd()
+  await click(/Назад/)
+  detail.pop()
+  await page.reload()
+  await page.locator('#msg:enabled').waitFor()
   await msg.fill('draft')
   await click('Поиск')
   await page.getByRole('searchbox').fill('secret')
   await click(/Board · Secret/)
   const threadMsg=page.locator('.thread-pane textarea')
+  await page.locator('.thread-pane [role=group]:focus').filter({hasText:'Secret progress'}).waitFor()
   await threadMsg.fill('thread draft')
   await page.goBack()
   await page.getByPlaceholder('Написать Кодрику').waitFor({timeout:1500})
@@ -376,6 +411,12 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   const connectedLayout=await chatLayout()
   await page.context().setOffline(true)
   await page.getByText(/Нет связи/).waitFor()
+  assert.ok(await page.getByText(/Нет связи/).evaluate(el=>{
+    const style=getComputedStyle(el), form=el.closest('form')
+    const gap=form.getBoundingClientRect().top-el.getBoundingClientRect().bottom
+    return style.borderWidth==='0px' && style.backgroundColor==='rgba(0, 0, 0, 0)' && gap>=0 && gap<=4 && el.scrollWidth<=el.clientWidth
+  }))
+  await page.getByRole('button',{name:'Повторить',exact:true}).click({trial:true})
   assert.deepEqual(await chatLayout(),connectedLayout)
   await page.context().setOffline(false)
   await page.getByText(/Нет связи/).waitFor({state:'hidden'})
@@ -595,6 +636,17 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   const pane=await page.locator('.thread-pane').boundingBox()
   assert.equal(pane.x,(await page.locator('#app').boundingBox()).width)
   assert.equal(pane.x+pane.width,1280)
+  const centers=await page.locator('#home,#more,.thread-pane header button').evaluateAll(buttons=>buttons.map(button=>{
+    const {y,height}=button.getBoundingClientRect()
+    return y+height/2
+  }))
+  assert.equal(centers.length,4)
+  const strokes=await page.locator('#app header [aria-label="Поиск"] svg,.thread-pane header svg').evaluateAll(icons=>icons.map(icon=>{
+    const style=getComputedStyle(icon)
+    return [style.stroke,Number((parseFloat(style.strokeWidth)*icon.getScreenCTM().a).toFixed(2))]
+  }))
+  assert.deepEqual(strokes,[strokes[0],strokes[0],strokes[0]])
+  assert.ok(Math.max(...centers)-Math.min(...centers)<1,JSON.stringify(centers))
   await page.evaluate(()=>{
     window.exits=[]
     document.addEventListener('animationstart',e=>window.exits.push(e.animationName))
@@ -744,4 +796,66 @@ test('private Telegram shares context without toggles, replies stay on web, menu
   assert.equal(await msg.inputValue(),'private draft')
   assert.deepEqual(telegramRequests,[])
   assert.deepEqual(errors,[])
+})
+
+test('completed thread reopens for a follow-up; closing leaves it running and main links the result', async t=>{
+  const id=()=>crypto.randomUUID(), timeline_id=id(), thread=id(), base='/api/chat/horizon'
+  const answer={id:id(),seq:1,kind:'assistant',body:'Started'}
+  const branch={id:id(),seq:2,kind:'accepted',body:'Task',thread_id:thread,thread_title:'Board',parent_answer:answer.id}
+  const first={...branch,id:id(),seq:3,kind:'outcome',body:'Delegated result'}
+  const feed=[answer,branch,first], detail=[branch,first], writes=[], stops=[]
+  let runs=[]
+  const server=createServer(async(req,res)=>{
+    const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
+    const json=data=>res.end(JSON.stringify(data))
+    if(pathname==='/api/profile') return json({owner:true})
+    if(pathname==='/api/chat/sessions') return json([])
+    if(pathname===base) return json({timeline_id})
+    if(pathname===base+'/feed') {
+      const source=q.get('thread')===thread?detail:feed
+      const events=source.slice(source.findIndex(e=>e.id===q.get('after'))+1)
+      return json({events,cursor:source.at(-1).id,has_more:false,active_runs:runs,questions:[],unread:0})
+    }
+    if(pathname===base+'/messages') {
+      const payload=await new Response(req).json()
+      writes.push(payload)
+      detail.push({id:id(),seq:4,thread_id:thread,kind:'user',body:payload.text})
+      runs=[{thread_id:thread,run_id:id(),title:'Board'}]
+      return json({...runs[0],session_id:id(),request_id:payload.request_id})
+    }
+    if(pathname.endsWith('/stop')) stops.push(pathname)
+    res.writeHead(404).end()
+  }).listen(0,'127.0.0.1')
+  t.after(()=>server.close())
+  await once(server,'listening')
+  const page=await openPreview(`http://127.0.0.1:${server.address().port}`,true)
+  t.after(()=>page.context().browser().close())
+  page.setDefaultTimeout(7000)
+  const main=page.locator('#app article'), pane=page.locator('.thread-pane')
+  const links=main.locator(`[data-branch="${thread}"]`)
+  const poll=()=>page.evaluate(()=>window.dispatchEvent(new Event('online')))
+  await page.getByRole('button',{name:'Открыть единый диалог'}).click()
+  await main.locator('.branch[aria-description="Готово"]').click()
+  await pane.getByText(first.body).waitFor()
+  assert.equal(await main.getByText(first.body).count(),0)
+  await pane.locator('textarea').fill('Follow up')
+  await pane.locator('textarea').press('Enter')
+  await pane.getByRole('button',{name:'Остановить ответ'}).waitFor()
+  assert.deepEqual(writes.map(p=>[p.thread,p.text]),[[thread,'Follow up']])
+  await pane.getByRole('button',{name:'Закрыть ветку'}).click()
+  await pane.waitFor({state:'hidden'})
+  await poll()
+  await main.locator('.branch[aria-description="В работе"]').waitFor()
+  assert.deepEqual(stops,[])
+  const result={id:id(),seq:5,thread_id:thread,kind:'outcome',body:'Direct answer',reply:detail.at(-1)}
+  runs=[]
+  feed.push(result)
+  detail.push(result)
+  await poll()
+  const row=main.locator('[role=group]').filter({hasText:result.body})
+  await row.getByText('Follow up').waitFor()
+  assert.deepEqual(await links.evaluateAll(nodes=>nodes.map(n=>n.getAttribute('aria-description'))),['Готово','Готово'])
+  await row.locator('.branch').click()
+  await pane.getByText(result.body).waitFor()
+  await pane.getByText(first.body).waitFor()
 })

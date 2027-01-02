@@ -5086,17 +5086,54 @@ async fn horizon_parallel_tasks_retry_and_reply() {
     follow["thread"] = second["thread_id"].clone();
     assert_eq!(send(follow.clone()).await.unwrap().status(), 409);
     follow["thread"] = Value::Null;
-    assert_eq!(
-        send(follow)
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()["session_id"],
-        first["session_id"]
-    );
+    let resumed = send(follow.clone())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(resumed["session_id"], first["session_id"]);
+    assert_eq!(resumed["thread_id"], first["thread_id"]);
+    let replay = send(follow)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(replay["message_id"], resumed["message_id"]);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let feed = f
+                .request(reqwest::Method::GET, "horizon/feed")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let outcomes: Vec<_> = feed["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["thread_id"] == first["thread_id"] && e["kind"] == "outcome")
+                .collect();
+            if outcomes.len() >= 2 {
+                assert_eq!(outcomes.len(), 2);
+                assert_eq!(outcomes[1]["reply"]["id"], resumed["message_id"]);
+                assert_eq!(outcomes[1]["reply"]["body"], "продолжай");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -83,10 +83,11 @@ form>.blob-hit{pointer-events:none}
 [data-horizon] form.keyboard-open{margin-bottom:2px}
 @media(pointer:coarse){[data-horizon] form:has(textarea:focus){margin-bottom:2px}}
 .unified form>button{align-self:flex-end}
-.composer-notices{position:absolute;bottom:calc(100% + 6px);inset-inline:0;z-index:1;max-height:calc(var(--usable,100dvh) * .32);overflow:auto;pointer-events:none}
+.composer-notices{position:absolute;bottom:calc(100% + 3px);inset-inline:0;z-index:1;max-height:calc(var(--usable,100dvh) * .32);overflow:auto;pointer-events:none}
 .composer-notices>*{pointer-events:auto}
-.composer-notices>.hint:not(:empty){width:fit-content;max-width:100%;padding:4px 12px;gap:6px;border:1px solid var(--edge);border-radius:18px;background:var(--bg)}
-.composer-notices .hint .hint{width:100%;gap:6px}
+.composer-notices>.hint:not(:empty){width:fit-content;max-width:100%;gap:0 6px;text-align:center}
+.composer-notices .hint .hint{width:100%;gap:0 6px}
+.composer-notices .hint button{min-height:24px;padding:0 4px;background:none;text-decoration:underline;text-underline-offset:2px}
 .unified form .new-message:not([hidden]){display:block;white-space:nowrap;margin:3px auto;padding:0 16px;min-height:36px;border:1px solid var(--edge);background:var(--bar);color:var(--text);font-weight:500;box-shadow:0 2px 8px #0001}
 .unified .previews:not(:empty){flex-wrap:nowrap;justify-content:flex-start;overflow:auto;gap:8px;padding-block:4px;scrollbar-width:none;max-height:88px}
 .previews button{flex:none}.previews .thumbnail{position:relative;padding:0;border-radius:15px}
@@ -193,11 +194,14 @@ main:focus-visible{outline-offset:-3px}
 }
 .steps>*{margin-bottom:10px}.steps summary{color:var(--soft);font-size:14px;cursor:pointer}.steps pre{max-height:40vh;overflow:auto;white-space:pre-wrap;font-size:13px}
 .thread-pane{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--bg);container-type:inline-size;overflow:clip;z-index:2}
-.thread-pane header button:first-child{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;font-size:16px}
-.thread-pane header button:last-child{color:var(--soft);flex:none}
+.thread-pane header button:first-child{gap:10px;font-weight:600;font-size:16px}
+.thread-pane header button:first-child svg{flex:none;width:14px;height:22px}
+.thread-pane header button:first-child span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread-pane header button:last-child{flex:none}
 .thread-pane .thread-send{width:43px;justify-content:center;padding:0;background:var(--text);color:var(--bg)}
 .thread-pane.keyboard-open form{margin-bottom:2px}
 @media(min-width:1000px){
+ .thread-pane header{padding-block:18px}
  /* Keep the 670px conversation and both 12px gutters at desktop scale. */
  .unified{--split:max(50%,694px);--shift:min(50vw - 347px,360px)}
  #app:has(+.thread-pane:not([hidden])){container-type:normal;width:min(var(--split),720px);right:calc(100% - var(--split));left:auto}

@@ -423,22 +423,45 @@ fn page(
                 }
             }
         }
-        if db.table_exists(None, "horizon_created")?
-            && events
-                .iter()
-                .any(|e| matches!(e["kind"].as_str(), Some("accepted" | "outcome")))
-        {
-            // Only the dispatched task belongs to the original main-chat request.
-            // Later turns in the same branch must not reply to it again.
-            let mut parent=db.prepare("SELECT q.outcome_id,source.id,substr(source.body,1,180)
+        // A direct continuation quotes its own input, never the first assignment.
+        let mut direct = db.prepare(
+            "SELECT src.id,substr(src.body,1,180) FROM horizon_requests q
+            JOIN horizon_events src ON src.id=q.message_id AND src.kind='user'
+            WHERE q.outcome_id=?1 AND src.timeline_id=?2 AND src.thread_id=?3
+            AND EXISTS(SELECT 1 FROM horizon_events prev WHERE prev.timeline_id=src.timeline_id
+                AND prev.thread_id=src.thread_id AND prev.kind='outcome' AND prev.seq<src.seq)",
+        )?;
+        for e in events.iter_mut().filter(|e| e["kind"] == "outcome") {
+            if let Some((id, body)) = direct
+                .query_row(
+                    rusqlite::params![e["id"].as_str(), space, e["thread_id"].as_str()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+            {
+                e["reply"] = json!({"id":id,"kind":"user","body":body});
+            }
+        }
+        if db.table_exists(None, "horizon_created")? {
+            // Match each dispatch by request, including subsequent runs of the same thread.
+            // Empty discussions have no worker request, only their original creation record.
+            let dispatched = if db.table_exists(None, "horizon_returns")? {
+                "SELECT p.outcome_id,src.id,substr(src.body,1,180) FROM horizon_returns r
+                 JOIN horizon_requests task ON task.request_id=r.task
+                 JOIN horizon_requests p ON p.request_id=r.parent
+                 JOIN horizon_events src ON src.id=p.message_id AND src.timeline_id=?1
+                 JOIN horizon_routes h ON h.session_id=task.session_id AND h.timeline_id=?1 AND h.target=?2
+                 WHERE ?3 IN (task.accepted_id,task.outcome_id) UNION ALL "
+            } else {
+                ""
+            };
+            let mut parent=db.prepare(&format!("{dispatched}SELECT q.outcome_id,source.id,substr(source.body,1,180)
                 FROM horizon_created c JOIN submissions s ON s.run_id=c.run_id
                 JOIN horizon_requests q ON q.request_id=s.request_id AND q.session_id=s.conversation_id
                 JOIN horizon_routes h ON h.session_id=q.session_id AND h.timeline_id=?1 AND h.target=''
                 JOIN horizon_events source ON source.id=q.message_id AND source.timeline_id=h.timeline_id
-                JOIN horizon_events first ON first.id=(SELECT id FROM horizon_events WHERE timeline_id=?1 AND thread_id=?2 AND kind='accepted' ORDER BY seq LIMIT 1)
-                LEFT JOIN horizon_requests task ON task.accepted_id=first.id
-                WHERE c.thread_id=?2 AND (?3=first.id OR ?3=task.outcome_id)
-                ORDER BY s.sequence LIMIT 1")?;
+                WHERE c.thread_id=?2 AND ?3=(SELECT id FROM horizon_events WHERE timeline_id=?1 AND thread_id=?2 AND kind='accepted' ORDER BY seq LIMIT 1)
+                LIMIT 1"))?;
             for e in events
                 .iter_mut()
                 .filter(|e| matches!(e["kind"].as_str(), Some("accepted" | "outcome")))
