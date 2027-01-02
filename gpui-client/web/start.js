@@ -408,7 +408,9 @@ window.ready=host=>queueMicrotask(()=>{
   try { theme.value=localStorage.getItem(themeKey)||'system'; } catch {}
   if(!theme.value) theme.value='system';
   function applyTheme(){
-   document.documentElement.dataset.theme=theme.value==='system'?(systemLight.matches?'light':'dark'):theme.value;
+   const root=document.documentElement;
+   root.dataset.theme=theme.value==='system'?(systemLight.matches?'light':'dark'):theme.value;
+   $('meta[name=theme-color]').content=getComputedStyle(root).getPropertyValue('--bg').trim();
   }
   applyTheme();
   systemLight.addEventListener('change',applyTheme);

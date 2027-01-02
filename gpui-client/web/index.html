@@ -1,4 +1,4 @@
-<!doctype html><html lang="ru"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Кодрик / Горизонт — прототип</title>
+<!doctype html><html lang="ru"><meta charset=utf-8><meta name="theme-color" content="#161616"><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Кодрик / Горизонт — прототип</title>
 <style>
 /* Medeo: DNFDEVS/medeo-font@de4c4f06cbc949ce2699b07545fc77fb5f8904cf; SIL OFL 1.1 in OFL.txt. */
 @font-face {
@@ -33,7 +33,7 @@
   font-display: swap;
 }
 
-:root{color-scheme:dark;--font:"Medeo Sans",ui-sans-serif,system-ui,sans-serif;--bg:#161616;--text:#fafafa;--soft:#bbb;--link:#ccc;--bar:#252525;--code-bg:#191919;--box:#303030;--edge:#444;--zero:transparent}
+:root{background:var(--bg);color-scheme:dark;--font:"Medeo Sans",ui-sans-serif,system-ui,sans-serif;--bg:#161616;--text:#fafafa;--soft:#bbb;--link:#ccc;--bar:#252525;--code-bg:#191919;--box:#303030;--edge:#444;--zero:transparent}
 *{box-sizing:border-box}html,body{overflow-x:clip;margin:0}body{background:var(--bg);color:var(--text);font:17px/1.53 var(--font)}#app{background:var(--bg);height:100dvh;margin:auto;display:flex;flex-direction:column;position:relative;isolation:isolate;overflow:clip;container-type:inline-size}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 header,button,form,nav{display:flex;align-items:center;gap:7px}header{justify-content:space-between;padding:18px 26px}button,textarea{font:inherit;color:inherit;background:none;border:none;min-width:0}button{cursor:pointer;min-height:42px;padding:0 12px;border-radius:24px;font-size:14px}
 :is(#more,#add,.round-action):hover{background:var(--edge)}
@@ -76,7 +76,8 @@ svg.branch-icon,svg.question-icon{width:14px;height:14px;vertical-align:-2px;fle
 .decision button:first-child:not(:only-child){background:var(--text);color:var(--bg);border-color:transparent}
 .decision button:first-child:not(:only-child):enabled:hover{background:var(--action-hover,var(--link))}
 .decision button:last-child:enabled:hover{box-shadow:inset 0 0 0 1px currentColor}
-:root[data-theme="light"] .unified{color-scheme:light;--bg:#eff1f5;--text:#4c4f69;--soft:#5c5f77;--box:#ccd0da;--bar:#e6e9ef;--code-bg:#dce0e7;--link:#195add;--composer-focus:#80838e;--action-hover:var(--soft);--edge:#bcc0cc}
+:root[data-theme="light"]{color-scheme:light;--bg:#eff1f5}
+:root[data-theme="light"] .unified{--text:#4c4f69;--soft:#5c5f77;--box:#ccd0da;--bar:#e6e9ef;--code-bg:#dce0e7;--link:#195add;--composer-focus:#80838e;--action-hover:var(--soft);--edge:#bcc0cc}
 .unified .assistant{white-space:pre-wrap;overflow-wrap:anywhere}
 .unified [hidden]{display:none}.unified .hint{max-height:calc(var(--usable,100dvh) * .18);overflow:auto}.unified #status button{margin:auto;color:var(--link)}
 .unified #home{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

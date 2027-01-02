@@ -77,7 +77,15 @@ test('automatic enrollment, web questions, pagination, thread search, drafts and
   assert.equal(await page.locator('#options').evaluate(n=>n.getBoundingClientRect().left>=0 && n.scrollWidth<=n.clientWidth),true)
   const language=page.locator('#language')
   const theme=page.locator('#theme')
-  const scheme=expected=>page.waitForFunction(value=>getComputedStyle(document.body).colorScheme===value,expected)
+  const scheme=async expected=>{
+    await page.waitForFunction(value=>getComputedStyle(document.body).colorScheme===value,expected)
+    const color=expected==='light'?'#eff1f5':'#161616'
+    assert.deepEqual(await page.evaluate(()=>[
+      getComputedStyle(document.documentElement).colorScheme,
+      document.querySelector('meta[name=theme-color]')?.content,
+      getComputedStyle(document.documentElement).backgroundColor===getComputedStyle(document.body).backgroundColor
+    ]),[expected,color,true])
+  }
   assert.equal(await theme.count(),1)
   assert.equal(await theme.inputValue(),'system')
   assert.equal(await language.count(),1)
