@@ -325,6 +325,7 @@ async fn command_review_errors_and_timeouts_require_confirmation() {
             false,
             &[],
             CommandAuditMode::Review,
+            None,
         )
         .await;
         assert_eq!(result[0].1, "unavailable");
@@ -491,11 +492,26 @@ async fn fast_description_is_persisted_without_granting_permission() {
     impl LlmProvider<crate::agent::llm::Kodrik> for Describer {
         async fn generate(
             &self,
-            _: &LlmContext<'_>,
+            context: &LlmContext<'_>,
             tools: &[&dyn Tool],
             _: Option<&tokio::sync::mpsc::Sender<crate::agent::AgentEvent>>,
         ) -> anyhow::Result<(Vec<Message>, Option<u64>)> {
             assert!(tools.is_empty());
+            let [Message::User(input)] = &*context.messages else {
+                panic!("expected audit input")
+            };
+            let input: Value = serde_json::from_str(&input.content)?;
+            let history = input["state"]["conversation"]
+                .as_array()
+                .expect("audit conversation");
+            assert_eq!(history.len(), 10);
+            assert_eq!(history[0]["text"], "2");
+            assert_eq!(
+                history[8],
+                json!({"author":"kodrik","text":"Проверить историю?"})
+            );
+            assert_eq!(history[9], json!({"author":"user","text":"Давай"}));
+            assert!(input["state"]["branch_history"].is_null());
             Ok((
                 vec![Message::Assistant(AssistantMessage {
                     phase: None,
@@ -513,7 +529,25 @@ async fn fast_description_is_persisted_without_granting_permission() {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteSessionStore::open(dir.path().into()).unwrap();
         store.set_default_command_audit_mode(mode).await.unwrap();
-        let (cp, session, call) = pending_run(&store).await;
+        let (cp, mut session, call) = pending_run(&store).await;
+        for n in 0..10 {
+            session.push(Message::Assistant(AssistantMessage {
+                phase: None,
+                content: n.to_string(),
+            }));
+        }
+        session.push(Message::Assistant(AssistantMessage {
+            phase: None,
+            content: "Проверить историю?".into(),
+        }));
+        session.push(Message::User(UserMessage {
+            content: "Давай".into(),
+            files: vec![],
+            images: vec![],
+            browser_client_id: None,
+            browser_context: None,
+        }));
+        session.push(Message::ToolCall(call.clone()));
         let reply = json!({"choices":[{"id":"shell-1","choice":choice,"description":"Deletes\nimportant.txt in /workspace.","description_ru":"Удаляет\nimportant.txt в /workspace."}]}).to_string();
         prepare(
             &SystemOne::new(Arc::new(Describer(reply))),
@@ -2502,6 +2536,7 @@ async fn ai_review_requires_approval_to_read_dotenv_even_without_the_model() {
         false,
         &[],
         CommandAuditMode::Review,
+        None,
     )
     .await;
     assert_eq!(result[0].1, "disclosure");

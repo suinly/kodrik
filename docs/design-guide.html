@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kodrik design guide</title>
+<style>
+@font-face{font-family:Medeo;src:url(../gpui-client/web/MedeoSansVariable.woff2)}
+@font-face{font-family:Mono;src:url(../gpui-client/web/MedeoMonoVariable.woff2)}
+:root{color-scheme:dark;--page:#161616;--inset:#252525;--code-bg:#191919;--user:#3e639e;--assistant:#252525;--line:#444444;--text:#fafafa;--soft:#bbbbbb;--primary:var(--text);--focus:#909090;--ink:#cccccc;--keyword:#cba6f7;--string:#a6e3a1}
+.light{color-scheme:light;--action-hover:var(--soft);--page:#eff1f5;--inset:#e6e9ef;--code-bg:#dce0e7;--user:#d6dfea;--assistant:#e6e9ef;--line:#bcc0cc;--text:#4c4f69;--soft:#5c5f77;--primary:var(--text);--focus:#80838e;--ink:#195add;--keyword:#7930dc;--string:#2e6d18}
+*{box-sizing:border-box}
+#theme{width:44px;justify-content:center;color:var(--text);border-radius:50%}
+#theme:hover{background:var(--inset)}
+.light .sun,:root:not(.light) .moon{display:none}
+.rules{margin:0;padding:0;list-style:none}
+.rules li{padding:16px 0;border-bottom:1px solid var(--line)}
+.rules li:first-child{padding-top:0}.rules li:last-child{border:0}
+.rules h3{margin:0 0 4px;font-size:16px;font-weight:600}
+.rules p{color:var(--soft);font-size:14px}
+.rules .example{margin-top:8px;color:var(--text)}.rules .me{margin-bottom:0}
+
+body{margin:auto;padding:0 20px 48px;max-width:1060px;background:var(--page);color:var(--text);font:16px/1.5 Medeo,system-ui,sans-serif;overflow-wrap:anywhere}
+header,nav,.bar,form,.scales{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding:16px 0;border-bottom:1px solid var(--line);margin-bottom:32px}
+header img{width:104px}nav{margin-left:auto;gap:16px}
+button,summary,a{color:var(--ink);font:500 1rem Medeo,system-ui,sans-serif;cursor:pointer;min-height:44px;display:inline-flex;align-items:center;gap:8px}
+@media(prefers-reduced-motion:no-preference){:is(button,summary,a):hover{transition:color 140ms}}
+button{background:var(--page);border:0;padding:0 8px;border-radius:12px}
+button{background:none}button:hover,summary:hover,a:hover{color:var(--text);text-decoration:underline}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+form:has(textarea:focus){border-color:var(--focus)}
+form:has(textarea:focus) textarea{outline:none}
+h1,h2,p{margin:0}h1{font-size:22px;font-weight:600}h2{font-size:18px;font-weight:600;margin-bottom:8px}
+small,.bar,.bar button,#feedback{font-size:13px}aside,p.note,footer{color:var(--soft);font-size:14px}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,670px);gap:32px;padding:32px 0;border-bottom:1px solid var(--line)}
+aside p{max-width:30ch;margin-bottom:16px}article{min-width:0}
+:root{--message-size:17px}
+#chat,.sample,.rules :is(.me,.assistant){font-size:var(--message-size);line-height:1.53;--turn:clamp(22px,4.4vh,48px)}
+.sample::after{content:'17 px'}
+@media(max-width:780px){:root{--message-size:16px}#chat,.sample,.rules :is(.me,.assistant){--turn:22px}.sample::after{content:'16 px'}}
+.assistant,.approval{background:var(--assistant);border-radius:23px;padding:11px 16px;width:fit-content;max-width:86%}
+.face+.me{margin-top:var(--turn)}
+#chat .assistant{padding-bottom:22px}
+#chat .me,.rules .me{font-size:calc(var(--message-size) - 1px)}
+.me{background:var(--user);border-radius:23px;padding:9px 16px;max-width:86%;width:fit-content;margin:0 0 var(--turn) auto;white-space:pre-wrap}
+.light figure{--ink:#1856d4}
+figure{border:1px solid var(--line);background:var(--code-bg);border-radius:12px;margin:12px 0 4px;padding:0 12px 12px}
+.bar{justify-content:space-between;color:var(--ink)}.bar button{padding:0}
+pre,code{font:14px/1.5 Mono,monospace}pre{overflow:auto;margin:0}em{color:var(--string);font-style:normal}b{color:var(--keyword);font-weight:500}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+summary{list-style:none;color:var(--soft);font-size:13px;line-height:16px;gap:4px;max-width:100%}
+summary svg{width:14px;height:14px;flex:none;stroke-width:1.9}
+summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+summary small{flex:none;margin-left:4px}
+summary::-webkit-details-marker{display:none}details p{border-left:2px solid var(--line);padding-left:12px}
+.face{display:block;position:relative;width:56px;height:56px;stroke:none;margin:-20px 0 0 8px;pointer-events:none;transform-origin:center bottom}
+@media(prefers-reduced-motion:no-preference){
+ .face{animation:breathe 4s ease-in-out infinite}
+ .eyes{transform-origin:22px 23px;animation:blink 5s infinite}
+}
+@keyframes breathe{50%{transform:translateY(-2px) scale(.98,1.02)}}
+@keyframes blink{0%,44%,49%,100%{transform:scaleY(1)}46%{transform:scaleY(.12)}}
+#feedback{margin-top:0;justify-content:center;gap:6px;color:var(--soft);min-height:44px;display:flex;align-items:center}#feedback button{padding-inline:0;font-size:inherit;text-decoration:underline;text-underline-offset:2px}
+form{background:var(--inset);border:1px solid var(--line);padding:8px 5px;border-radius:36px;flex-wrap:nowrap}textarea{padding:8px;flex:1;min-width:0;border:none;background:none;color:inherit;font:inherit;resize:none;max-height:33vh}textarea::placeholder{color:var(--soft)}
+form button{height:43px;width:43px;justify-content:center;background:var(--primary);color:var(--page);border-radius:50%}form button:enabled:hover{background:var(--action-hover,var(--ink));color:var(--page)}form button:disabled{cursor:default}
+#colors{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 12px;font-size:14px}
+.swatch{height:56px;border-radius:12px;border:1px solid var(--line);margin-bottom:4px}small{display:block;color:var(--soft)}
+.scales{justify-content:space-between;align-items:end}.scales i{display:block;background:var(--primary);height:12px;margin:0 auto 8px}.scales span{text-align:center;font-size:14px}
+.approval{margin-top:12px;font-size:14px}
+.approval summary{font:inherit;color:var(--text);min-height:0;flex-wrap:wrap}
+.approval[open]>summary{margin-bottom:8px}
+.approval summary span{white-space:normal;overflow:visible}
+.approval summary svg{vertical-align:-2px;margin-right:5px}
+.approval summary:is(:hover,:focus-visible){text-decoration:none}
+.approval summary:is(:hover,:focus-visible) span{text-decoration:underline;text-underline-offset:2px}
+.approval .approval-info{margin:6px 0;overflow-wrap:anywhere}
+.approval .approval-info>summary{display:flex;align-items:center;gap:6px;width:fit-content;color:var(--soft);cursor:pointer}
+.approval-info>summary::after{content:'';width:5px;height:5px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+.approval-info[open]>summary::after{transform:rotate(135deg)}
+.approval .approval-info>summary:is(:hover,:focus-visible){text-decoration:underline}
+.approval pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--page);border-radius:8px;padding:10px;margin:6px 0;font-size:13px}
+.approval [role=status]{font-weight:600;margin-inline-start:8px}
+.decision{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.decision button{min-height:42px;border:1px solid var(--line);border-radius:24px;padding:0 18px;font-size:14px;font-weight:500;color:var(--text)}
+.decision button:first-child{background:var(--primary);border-color:transparent;color:var(--page)}
+.decision button:first-child:enabled:hover{background:var(--action-hover,var(--ink));text-decoration:none}
+.decision button:last-child:enabled:hover{text-decoration:none;box-shadow:inset 0 0 0 1px currentColor}
+.decision button:disabled{opacity:.55;cursor:default}
+@media(pointer:coarse){.decision button{min-height:44px}}
+form{gap:7px}
+form button{flex:none;padding:0}
+#add{background:none;color:var(--text)}#add:hover{background:var(--line)}
+#send:disabled{visibility:hidden}
+#previews{display:flex;gap:8px;overflow:auto;max-height:88px}
+#previews button{flex:none;padding:4px}#previews img{border-radius:15px;object-fit:cover}
+@media(max-width:780px){form{gap:0;padding:5px}textarea{padding:0 8px}}
+@media(max-width:600px){#colors{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:901px){#elements aside{align-self:start;position:sticky;top:24px}}
+footer{padding-top:24px}
+@media(max-width:900px){section{grid-template-columns:minmax(0,1fr);gap:16px}body{max-width:710px}aside p{max-width:none;margin-bottom:8px}nav{gap:8px}}
+[hidden]{display:none}
+</style>
+<header><img src="../gpui-client/web/logo-dark.svg" alt="Kodrik">
+<nav><a href="design-guide.md">Read the guide</a><button id="theme" aria-label="Switch to Horizon Light">
+<svg viewBox="0 0 24 24" aria-hidden="true">
+ <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+ <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+</svg></button></nav></header>
+<main>
+<h1>Interface examples</h1>
+<p class="note">Try the controls with sample messages. Files stay on this device and commands never run.</p>
+<section><aside><h2>Conversation</h2></aside>
+<article id="chat">
+<p class="me" lang="en">How do I read a file in Python?</p>
+<div class="assistant">
+<p lang="en">Use <code>Path.read_text()</code> for a small UTF-8 file.</p>
+<figure><div class="bar">Python<button id="copy">Copy code</button></div>
+<pre tabindex="0"><code><b>from</b> pathlib <b>import</b> Path
+
+text = Path(<em>"notes.txt"</em>).read_text(encoding=<em>"utf-8"</em>)
+print(text)</code></pre></figure>
+<details><summary><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="18" cy="6" r="3"/><path d="M5 8v8M18 9c0 6-13 3-13 7"/></svg><span lang="en">Large files</span><small>Done</small></summary>
+<p lang="en">For large files, iterate over the open file one line at a time.</p></details>
+</div>
+<svg class="face" viewBox="0 0 44 44" aria-hidden="true">
+ <defs><radialGradient id="sky" cx="33%" cy="20%" r="85%"><stop stop-color="#cad3f5"/><stop offset=".45" stop-color="#91d7e3"/><stop offset=".85" stop-color="#8aadf4"/><stop offset="1" stop-color="#7dc4e4"/></radialGradient></defs>
+ <path fill="url(#sky)" d="M2 25C2 14 10 3 22 3S42 14 42 25Q42 41 22 41T2 25"/>
+ <g fill="#f5bde6" opacity=".65"><ellipse cx="10" cy="28" rx="4" ry="2"/><ellipse cx="34" cy="28" rx="4" ry="2"/></g>
+ <g class="eyes" fill="#1e2030"><rect x="13" y="19" width="4" height="8" rx="2"/><rect x="27" y="19" width="4" height="8" rx="2"/></g>
+</svg>
+<div id="feedback" role="status"><span id="state"></span><button id="retry">Retry</button></div>
+<div id="previews"></div><input hidden type="file" multiple id="files">
+<form><button type="button" id="add" aria-label="Attach files"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg></button><textarea id="draft" rows="1" aria-label="Message">What if the file is missing?</textarea><button id="send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></form>
+</article></section>
+<section id="elements"><aside><h2>Component rules</h2></aside>
+<ul class="rules">
+<li><h3>User message</h3><p>Set user text 1 px smaller than the reply. Align right, fit short text closely and cap width at 86%. Use 9 px vertical and 16 px horizontal padding.</p><p class="me example">Can you show one example?</p></li>
+<li><h3>Assistant reply</h3><p>Align left. Keep code and thread links inside the reply. Both speakers use 23 px corners; the reply has 11 px vertical and 16 px horizontal padding.</p><div class="assistant example">Read the file one line at a time.</div></li>
+<li><h3>Code block</h3><p>Use a darker surface than the reply, a thin border and 12 px corners. Keep indentation and let long lines scroll inside the block. Copy only the source.</p><figure><div class="bar">Python<button>Copy code</button></div><pre tabindex="0"><code><b>for</b> line <b>in</b> file:
+    print(line)</code></pre></figure></li>
+<li><h3>Thread link</h3><p>Keep related work quieter than the reply. Put a small branch icon beside the title. Truncate the title before the status. Open the example to see its result.</p>
+<details><summary><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="18" cy="6" r="3"/><path d="M5 8v8M18 9c0 6-13 3-13 7"/></svg><span>Check memory use when reading a very large log file line by line</span><small>Done</small></summary><p>Only the current line needs to stay in memory.</p></details></li>
+<li><h3>Composer and Send</h3><p>Let the draft grow to one third of the available height. Focus follows the rounded border. Give the circular Send control a contrasting arrow and an accessible name.</p><p class="example"><a href="#draft">Focus the sample draft</a>. Add a file with +, tap its preview to remove it, or send and stop the simulated response.</p></li>
+<li><h3>Delivery status</h3><p>State what happened above the composer. Offer Retry only when it is safe. Keep the draft intact.</p><p class="example">“Could not send.” Place Retry beside the message, centered above the field.</p></li>
+<li><h3>Asking permission</h3><p>Identify the target and consequence before offering a choice. Keep refusal visible. This example never writes a file.</p>
+<details class="approval" open>
+<summary><span><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.6 2.5Q12 12.5 12 14m0 3h.01"/></svg>Can I go ahead?</span><strong role="status"></strong></summary>
+<div>I’ll replace the contents of notes.txt with the text from draft.txt. You’ll lose the current contents of notes.txt.</div>
+<details class="approval-info"><summary>More details</summary><pre>cp draft.txt notes.txt</pre></details>
+<div class="decision"><button type="button">Allow</button><button type="button">Deny</button></div>
+</details><button id="reset" hidden>Reset example</button></li>
+<li><h3>Appearance</h3><p>Horizon offers System, Light and Dark. Switch themes with the sun or moon in the header. In light mode, Send and Allow fade slightly on hover without turning blue.</p></li>
+<li><h3>Kodrik</h3><p>The face represents the speaker, not a button. Reserve its space so motion never moves text. Keep delivery feedback readable even when motion is disabled.</p><p class="example">The 56 px avatar overlaps the lower left of the latest reply by 20 px. With reduced motion it stays still.</p></li>
+</ul></section>
+<section><aside><h2>Color roles</h2><p id="palette">Horizon Dark</p></aside><div id="colors"></div></section>
+<section><aside><h2>Type</h2><p>Medeo Sans and Medeo Mono</p></aside>
+<div><div style="font-size:22px;font-weight:600">Page title, 22 px</div><h2>Section heading, 18 px</h2><p class="sample">Assistant reply, </p><p class="note">Supporting text, 14 px</p><code>print("Mono, 14 px")</code><small>Today, 13:15</small></div></section>
+<section><aside><h2>Spacing</h2><p>Actual distances in CSS pixels. Chat messages use a separate gap: 22 px in compact views and 22–48 px in wide views.</p></aside><div class="scales"></div></section>
+</main>
+<footer><a href="index.md">Kodrik documentation</a></footer>
+<script>
+const $=s=>document.querySelector(s)
+const theme=$('#theme'), draft=$('textarea'), send=$('#send')
+function recolor(){
+  theme.title=light?'Switch to Horizon Dark':'Switch to Horizon Light'
+  theme.setAttribute('aria-label',theme.title)
+  document.documentElement.classList.toggle('light',light)
+  $('header img').src=`../gpui-client/web/logo${light?'':'-dark'}.svg`
+  $('#palette').textContent=light?'Horizon Light':'Horizon Dark'
+  $('#colors').replaceChildren()
+  const roles={page:'Page',inset:'Composer','code-bg':'Code block',user:'User message',assistant:'Assistant reply',
+    line:'Borders',text:'Text',soft:'Supporting text',ink:'Links',primary:'Send and Allow',
+    focus:'Composer focus',keyword:'Code keywords',string:'Code strings'}
+  for(const [name,label] of Object.entries(roles)){
+    const color=getComputedStyle(document.documentElement).getPropertyValue('--'+name)
+    const item=document.createElement('div')
+    item.innerHTML=`<div class="swatch" style="background:${color}"></div>${label}<small>${color}</small>`
+    $('#colors').append(item)
+  }
+}
+let light=matchMedia('(prefers-color-scheme:light)').matches
+theme.onclick=()=>{light=!light;recolor()}
+const decision=$('.decision'), approval=$('.approval')
+let result=''
+function showDecision(){
+  $('.approval strong').textContent=({busy:'Sending…',yes:'Allowed',no:'Denied'})[result]||''
+  decision.hidden=!!result&&result!=='busy'
+  $('#reset').hidden=!decision.hidden
+  for(const button of decision.children) button.disabled=!!result
+}
+for(const button of decision.children) button.onclick=()=>{
+  result='busy';showDecision()
+  setTimeout(()=>{
+    result=button===decision.firstElementChild?'yes':'no'
+    approval.open=false;showDecision();approval.querySelector('summary').focus({preventScroll:true})
+  },350)
+}
+$('#reset').onclick=()=>{result='';approval.open=true;showDecision();decision.firstElementChild.focus()}
+recolor()
+for(const size of [4,8,12,16,20,24,32,48]) $('.scales').insertAdjacentHTML('beforeend',`<span><i style="width:${size}px"></i>${size}</span>`)
+let state='error', responseTimer
+const files=[], add=$('#add'), input=$('#files'), previews=$('#previews')
+add.onclick=()=>input.click()
+input.onchange=()=>{files.push(...input.files);input.value='';updateFiles()}
+draft.onpaste=e=>{
+  if(e.clipboardData.files.length){e.preventDefault();files.push(...e.clipboardData.files);updateFiles()}
+}
+function updateFiles(){
+  previews.replaceChildren()
+  files.forEach((file,index)=>{
+    const remove=document.createElement('button')
+    remove.onclick=()=>{files.splice(index,1);updateFiles();add.focus()}
+    if(/^image\/(jpeg|png|gif|webp)$/.test(file.type)){
+      const image=new Image(64,64),url=URL.createObjectURL(file)
+      image.alt='';image.onload=image.onerror=()=>URL.revokeObjectURL(url)
+      image.src=url;remove.append(image)
+    }else remove.textContent=file.name+' ×'
+    previews.append(remove)
+  })
+  draft.oninput()
+}
+const states={error:'Could not send.',pending:'Responding…',stopped:'Stopped',sent:'Sent',idle:''}
+function refresh(){
+  $('#state').textContent=states[state]
+  $('#retry').hidden=state!=='error'
+  draft.placeholder='Message Kodrik'
+  draft.setAttribute('aria-label',draft.placeholder)
+  showDecision()
+  add.setAttribute('aria-label','Attach files')
+  files.forEach((file,i)=>previews.children[i].setAttribute('aria-label',('Remove: ')+file.name))
+  const running=state==='pending'
+  send.title=running?('Stop response'):('Send')
+  send.setAttribute('aria-label',send.title)
+  const arrow=send.querySelector('path')
+  arrow.setAttribute('d',running?'M6 6H18V18H6Z':'M12 20V4m-7 7 7-7 7 7')
+  arrow.style.fill=running?'currentColor':'none'
+  send.disabled=!running&&!draft.value.trim()&&!files.length
+  draft.style.height='auto'
+  draft.style.height=draft.scrollHeight+'px'
+}
+draft.oninput=()=>{if(state!=='pending')state='idle';refresh()}
+window.addEventListener('resize',refresh)
+refresh()
+for(const copy of document.querySelectorAll('figure .bar button')){
+  let timer
+  copy.onclick=async()=>{
+    clearTimeout(timer)
+    try{await navigator.clipboard.writeText(copy.closest('figure').querySelector('pre').textContent);copy.textContent='Copied'}
+    catch{copy.textContent='Copy failed'}
+    timer=setTimeout(()=>copy.textContent='Copy code',1800)
+  }
+}
+$('form').onsubmit=$('#retry').onclick=e=>{
+  e.preventDefault()
+  if(send.disabled)return
+  if(state==='pending'){
+    clearTimeout(responseTimer);state='stopped';refresh();draft.focus();return
+  }
+  const message=document.createElement('p')
+  message.className='me'
+  message.textContent=[draft.value,...files.map(file=>file.name)].filter(Boolean).join('\n')
+  $('#feedback').before(message)
+  draft.value='';files.length=0;state='pending';updateFiles();draft.focus()
+  responseTimer=setTimeout(()=>{state='sent';refresh()},3500)
+}
+draft.onkeydown=e=>{
+  if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){
+    e.preventDefault();if(!e.repeat&&state!=='pending')$('form').requestSubmit()
+  }
+}
+</script>
+</html>

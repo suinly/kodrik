@@ -665,6 +665,10 @@ pub(super) fn routes(settings: Settings, data: &FsPath, chat: Option<Chat>) -> R
                         .post(horizon::enroll)
                         .delete(horizon::disable),
                 )
+                .route(
+                    "/api/chat/horizon/command-audit",
+                    get(horizon::command_audit).put(horizon::set_command_audit),
+                )
                 .route("/api/chat/horizon/feed", get(horizon::feed))
                 .route(
                     "/api/chat/horizon/messages",
@@ -875,6 +879,7 @@ async fn horizon_asset(Path(file): Path<String>) -> Response {
         "horizon.js" => asset!("horizon.js"),
         "marked.js" => asset!("marked.js"),
         "syntax.js" => asset!("syntax.js"),
+        "i18n.js" => asset!("i18n.js"),
         "portable.js" => asset!("portable.js"),
         "transport.js" => asset!("transport.js"),
         "MedeoMonoVariable-Italic.woff2" => asset!("MedeoMonoVariable-Italic.woff2"),

@@ -110,8 +110,121 @@ pub(super) async fn enroll(Extension(state): Extension<WebState>) -> Result<Json
     link_status(chat, id).await
 }
 
+use crate::agent::command_audit::{CommandAuditMode, audit_mode, default_mode, set_audit_mode};
 use axum::{extract::Query, http::StatusCode};
 use uuid::Uuid;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AuditQuery {
+    timeline_id: Uuid,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AuditUpdate {
+    timeline_id: Uuid,
+    mode: CommandAuditMode,
+}
+
+fn active_route(db: &Connection, space: &str, target: &str) -> anyhow::Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT h.session_id FROM horizon_routes h JOIN active_sessions a
+         ON a.session_id=h.session_id AND a.conversation_id=h.session_id
+         WHERE h.timeline_id=?1 AND h.target=?2",
+            [space, target],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+// Called inside the same immediate transaction as message admission or an audit update.
+fn route_session(db: &Connection, space: &str, target: &str) -> anyhow::Result<String> {
+    if let Some(id) = active_route(db, space, target)? {
+        return Ok(id);
+    }
+    // Retain the old route as a deduplication tombstone, never reuse deleted state.
+    db.execute(
+        "UPDATE horizon_routes SET target='deleted:'||session_id WHERE timeline_id=?1 AND target=?2",
+        [space, target],
+    )?;
+    let id = Uuid::new_v4().to_string();
+    crate::agent::session::save_in_transaction(
+        db,
+        &super::Session::new(super::web_conversation(&id)),
+    )?;
+    db.execute(
+        "INSERT INTO active_sessions(conversation_id,session_id) VALUES(?1,?1)",
+        [&id],
+    )?;
+    db.execute(
+        "INSERT INTO horizon_routes VALUES(?1,?2,?3)",
+        [space, target, &id],
+    )?;
+    if !target.is_empty()
+        && let Some(main) = active_route(db, space, "")?
+    {
+        set_audit_mode(db, &id, audit_mode(db, &main)?)?;
+    }
+    Ok(id)
+}
+
+pub(super) async fn command_audit(
+    Extension(state): Extension<WebState>,
+    Query(input): Query<AuditQuery>,
+) -> Result<Json<Value>, Response> {
+    let chat = state.chat().map_err(IntoResponse::into_response)?;
+    let space = input.timeline_id.to_string();
+    let mode = chat
+        .sessions
+        .with_connection(move |db| {
+            let tx = db.transaction()?;
+            if timeline(&tx)?.as_ref() != Some(&space) {
+                return Ok(None);
+            }
+            let mode = match active_route(&tx, &space, "")? {
+                Some(main) => audit_mode(&tx, &main)?,
+                None => default_mode(&tx)?,
+            };
+            Ok(Some(mode))
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    Ok(Json(json!({"mode":mode})))
+}
+
+pub(super) async fn set_command_audit(
+    Extension(state): Extension<WebState>,
+    Json(input): Json<AuditUpdate>,
+) -> Result<StatusCode, Response> {
+    let chat = state.chat().map_err(IntoResponse::into_response)?;
+    let space = input.timeline_id.to_string();
+    chat.sessions
+        .with_connection(move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if timeline(&tx)?.as_ref() != Some(&space) {
+                return Ok(StatusCode::NOT_FOUND);
+            }
+            let main = route_session(&tx, &space, "")?;
+            set_audit_mode(&tx, &main, input.mode)?;
+            let mut branches = tx.prepare(
+                "SELECT h.session_id FROM horizon_routes h
+             JOIN horizon_threads t ON t.timeline_id=h.timeline_id AND t.id=h.target
+             JOIN active_sessions a ON a.session_id=h.session_id AND a.conversation_id=h.session_id
+             WHERE h.timeline_id=?1",
+            )?;
+            for id in branches.query_map([space], |r| r.get::<_, String>(0))? {
+                set_audit_mode(&tx, &id?, input.mode)?;
+            }
+            drop(branches);
+            tx.commit()?;
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+        .map_err(internal)
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -744,14 +857,7 @@ async fn submit(
                 let target=match resolve(&tx,&space,&m)? {Ok(t)=>t,Err(e)=>return Ok(Err(e))};
                 let to_kodrik=if let Some(reply)=m.reply_to { !target.is_empty() && tx.query_row("SELECT EXISTS(SELECT 1 FROM horizon_events WHERE timeline_id=?1 AND thread_id=?2 AND id=?3 AND kind='assistant')",[&space,&target,&reply.to_string()],|r|r.get::<_,bool>(0))? }else{false};
                 let route=if to_kodrik {String::new()}else{target.clone()};
-                // Retain the old route as a deduplication tombstone, never reuse deleted state.
-                tx.execute("UPDATE horizon_routes SET target='deleted:'||session_id WHERE timeline_id=?1 AND target=?2 AND NOT EXISTS (SELECT 1 FROM active_sessions a WHERE a.session_id=horizon_routes.session_id AND a.conversation_id=a.session_id)",[&space,&route])?;
-                let session=if let Some(id)=tx.query_row("SELECT session_id FROM horizon_routes WHERE timeline_id=?1 AND target=?2",[&space,&route],|r|r.get::<_,String>(0)).optional()?{id}else{
-                    let id=Uuid::new_v4().to_string();
-                    crate::agent::session::save_in_transaction(&tx, &super::Session::new(super::web_conversation(&id)))?;
-                    tx.execute("INSERT INTO active_sessions(conversation_id,session_id) VALUES(?1,?1)",[&id])?;
-                    tx.execute("INSERT INTO horizon_routes VALUES(?1,?2,?3)",[&space,&route,&id])?;id
-                };
+                let session=route_session(&tx,&space,&route)?;
                 if !target.is_empty() && active.len()>=4 && !active.contains(&session){return Ok(Err(StatusCode::TOO_MANY_REQUESTS))}
                 let files=match chat_upload::Attachments::save(&directory.join(&session),uploads.take().unwrap()) {Ok(v)=>v,Err(_)=>return Ok(Err(StatusCode::BAD_REQUEST))};
                 for file in &files.files {body.push_str(&format!("\n📎 {}",file.filename));}

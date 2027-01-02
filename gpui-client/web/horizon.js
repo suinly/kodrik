@@ -1,3 +1,4 @@
+import {language,t as tr} from './i18n.js'
 import {lexer} from './marked.js'
 
 // Only build known DOM elements. Raw HTML and remote images stay inert.
@@ -43,21 +44,21 @@ function codeBlock(text,info='') {
   pre.append(code)
   const key=info.trim().split(/\s+/,1)[0]
   if(/^[\w#+.-]{1,32}$/.test(key)) {
-    const language=languages.get(key.toLowerCase())
-    const label=element('span',language?.name??key)
+    const syntax=languages.get(key.toLowerCase())
+    const label=element('span',syntax?.name??key)
     label.className='code-language'
     header.append(label)
     // Keep plain text available while loading, on failure and for large pastes.
-    if(language && text.length<=32768) highlight(code,text,language.grammar).catch(()=>{})
+    if(syntax && text.length<=32768) highlight(code,text,syntax.grammar).catch(()=>{})
   }
   let timer
-  const copy = button('Копировать код',async()=>{
+  const copy = button(tr('Копировать код'),async()=>{
     try {
       await navigator.clipboard.writeText(text)
-      copy.textContent = 'Скопировано'
-    } catch { copy.textContent = 'Не удалось скопировать' }
+      copy.textContent = tr('Скопировано')
+    } catch { copy.textContent = tr('Не удалось скопировать') }
     clearTimeout(timer)
-    timer = setTimeout(()=>copy.textContent='Копировать код',2000)
+    timer = setTimeout(()=>copy.textContent=tr('Копировать код'),2000)
   })
   copy.setAttribute('aria-live','polite')
   header.append(copy)
@@ -109,7 +110,7 @@ function markdown(root, source, cues) {
       }
       if(t.type==='image') {
         const src = attachmentImage(t.href)
-        const alt = t.text || 'Изображение'
+        const alt = t.text || tr('Изображение')
         if(src) {
           const image = element('img')
           image.alt = alt
@@ -169,24 +170,24 @@ function view(id, title) {
 
 export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position,project,panel}) {
   document.body.classList.add('unified')
-  document.title = 'Горизонт · Кодрик'
+  document.title = tr('Горизонт · Кодрик')
   const root=form.closest('#app,.thread-pane')
   let side
-  const main = view(null,'Кодрик'), views = new Map([[null,main]])
+  const main = view(null,tr('Кодрик')), views = new Map([[null,main]])
   let current = main, timeline, closed = false, timer, generation = 0
   const lifetime = new AbortController()
   if(!panel) home.textContent = 'kodrik'
   const search = button('',openSearch)
   search.className='round-action'
-  search.setAttribute('aria-label','Поиск')
+  search.setAttribute('aria-label',tr('Поиск'))
   search.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>'
   more?.before(search)
   search.hidden = home.disabled = true
   const dialog = element('dialog'), query = element('input'), results = element('div'), count = element('div')
   query.type = 'search'
-  query.placeholder = 'Поиск по диалогу и веткам'
+  query.placeholder = tr('Поиск по диалогу и веткам')
   query.setAttribute('aria-label',query.placeholder)
-  dialog.setAttribute('aria-label','Поиск сообщений')
+  dialog.setAttribute('aria-label',tr('Поиск сообщений'))
   count.setAttribute('role','status')
   dialog.append(query,count,results)
   dialog.setAttribute('closedby','any')
@@ -200,6 +201,52 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   if(more) more.disabled = false
   if(menu) menu.querySelector('#save').disabled = true
   if(menu) {
+    const audit=menu.querySelector('#audit'), error=menu.querySelector('#audit-error')
+    const modes={read_only:'Только просмотр',ask:'Всегда спрашивать',review:'Автоматически',trusted:'Полное доверие'}
+    let saved='', busy=false
+    function labels(){
+      menu.querySelector('label[for=audit] span').textContent=tr('Подтверждение действий')
+      audit.replaceChildren(...Object.entries(modes).map(([id,name])=>new Option(tr(name),id)))
+      audit.value=saved
+      error.textContent=tr('Не удалось проверить режим. Откройте меню снова.')
+    }
+    labels()
+    window.addEventListener('horizon-language',labels,{signal:lifetime.signal})
+    async function syncMode(next){
+      if(!timeline || closed || busy) return
+      busy=true
+      audit.disabled=true
+      error.hidden=true
+      const path=base+'/command-audit'
+      const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(15000)])
+      try {
+        if(next){
+          await request(path,{method:'PUT',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({timeline_id:timeline,mode:next})})
+          saved=next
+        } else {
+          const response=await request(path+'?timeline_id='+timeline,{signal})
+          const {mode}=await response.json()
+          if(!Object.hasOwn(modes,mode)) throw Error()
+          saved=mode
+        }
+      } catch {
+        saved=''
+        error.hidden=false
+      } finally {
+        audit.value=saved
+        audit.disabled=!saved
+        busy=false
+      }
+    }
+    audit.onchange=()=>{
+      const next=audit.value
+      if(next==='trusted' && !window.confirm(tr('Кодрик сможет выполнять действия без подтверждения в основном чате и всех его ветках. Включить полное доверие?'))){
+        audit.value=saved
+        return
+      }
+      syncMode(next)
+    }
+    menu.addEventListener('beforetoggle',e=>{if(e.newState==='open') syncMode()},{signal:lifetime.signal})
     const align=()=>{
       const rect=more.getBoundingClientRect()
       menu.style.right=`${innerWidth-rect.right}px`
@@ -223,7 +270,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   announcement.classList.add('sr-only')
   rows.setAttribute('aria-live','off') // Announce new events only, not history or search jumps.
   attachments.classList.add('previews')
-  const unread = button('Новое сообщение ↓',()=>{
+  const unread = button(tr('Новое сообщение ↓'),()=>{
     if(current.id) return backToMain(true)
     feed.scrollTop=feed.scrollHeight
     feed.focus({preventScroll:true})
@@ -381,17 +428,19 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     for(const link of rows.querySelectorAll('[data-branch]')) {
       const id=link.dataset.branch
       const run=runs.find(r=>r.thread_id===id)
-      const status=(run?.approval_required || run?.approvals?.length) ? 'Нужно подтверждение'
-        : v.questions?.some(q=>q.thread_id===id) ? 'Ждёт ответа'
-        : run ? 'В работе' : views.get(id)?.outcome
+      const status=(run?.approval_required || run?.approvals?.length) ? tr('Нужно подтверждение')
+        : v.questions?.some(q=>q.thread_id===id) ? tr('Ждёт ответа')
+        : run ? tr('В работе') : tr(views.get(id)?.outcome)
       const text=status?' · '+status:''
       if(link.lastElementChild.textContent!==text) link.lastElementChild.textContent=text
       link.setAttribute('aria-description',status??'')
     }
   }
+  let unreadCount=0
   function updateUnread(n) {
+    unreadCount=n
     if(panel) return
-    document.title = (n ? `(${n}) ` : '')+'Горизонт · Кодрик'
+    document.title = (n ? `(${n}) ` : '')+tr('Горизонт · Кодрик')
     if(!n) readError.replaceChildren()
     unread.hidden = !n
   }
@@ -406,7 +455,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(main.lastID===id) updateUnread(0)
       readError.replaceChildren()
     } catch {
-      if(!closed) readError.replaceChildren('Не удалось отметить прочитанным.',button('Повторить',markRead))
+      if(!closed) readError.replaceChildren(tr('Не удалось отметить прочитанным.'),button(tr('Повторить'),markRead))
     } finally {
       reading = false
       if(main.lastID!==id) markRead()
@@ -419,7 +468,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   const picker = root.querySelector('input[type=file]'), send = form.querySelector('#send,.thread-send')
   const attach = button('＋',()=>picker.click())
   attach.className='round-action'
-  attach.setAttribute('aria-label','Прикрепить файлы')
+  attach.setAttribute('aria-label',tr('Прикрепить файлы'))
   quote.className='quote'
   form.prepend(quote,attach)
   picker.multiple = true
@@ -458,7 +507,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       await api(`${path}/runs/${run_id}/stop`,{method:'POST'},{expected:202,discard:true,root:run.thread_id?base:chatRoot})
     } catch(error) {
       if(stream?.id===run_id) stream.hold=false
-      if(!closed && error.status!==409) announcement.textContent = 'Не удалось остановить ответ. Попробуйте снова.'
+      if(!closed && error.status!==409) announcement.textContent = tr('Не удалось остановить ответ. Попробуйте снова.')
     } finally {
       if(!closed) await poll()
       stopping.delete(run_id)
@@ -469,7 +518,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     attach.disabled = msg.disabled
     const run = stopTarget()
     send.type = run?'button':'submit'
-    send.title = run?'Остановить ответ':'Отправить'
+    send.title = run?tr('Остановить ответ'):tr('Отправить')
     send.setAttribute('aria-label',send.title)
     arrow.setAttribute('d',run?'M6 6H18V18H6Z':original)
     arrow.style.fill = run?'currentColor':'none'
@@ -487,7 +536,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   function preview() {
     attachments.replaceChildren()
     current.files.forEach((file,i)=>{
-      const remove = button('Убрать: '+file.name,()=>{
+      const remove = button(tr('Убрать: ')+file.name,()=>{
         current.files.splice(i,1)
         preview()
         attach.focus()
@@ -519,7 +568,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const date=new Date(timestamp)
     const time=element('time',clock.format(date))
     time.dateTime=date.toISOString()
-    time.title=date.toLocaleString('ru-RU')
+    time.title=date.toLocaleString(language)
     return time
   }
   function branchIcon() {
@@ -536,30 +585,50 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     node.open = true
     const card = {node,seq:v.high,pending:true,run:run.run_id,call:a.call_id}
     node.className = 'approval'
-    const heading=element('strong','Подтверждение команды')
+    const heading=element('strong',tr('Можно продолжить?'))
     if(run.thread_id) {
-      const title=run.title||views.get(run.thread_id)?.title||'Ветка'
+      const title=run.title||views.get(run.thread_id)?.title||tr('Ветка')
       heading.prepend(branchIcon(),title+' · ')
+    } else {
+      const icon=document.createElementNS('http://www.w3.org/2000/svg','svg')
+      icon.setAttribute('class','question-icon')
+      icon.setAttribute('viewBox','0 0 24 24')
+      icon.setAttribute('aria-hidden','true')
+      icon.innerHTML='<circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.6 2.5Q12 12.5 12 14m0 3h.01"/>'
+      heading.prepend(icon)
     }
     summary.append(heading,note)
     if(Number.isFinite(a.created_at)) summary.append(messageTime(a.created_at))
     node.append(summary)
-    if(a.description_ru || a.description) node.append(element('div',a.description_ru || a.description))
-    if(a.reason) node.append(element('div',a.reason))
-    if(a.target) {
-      const {label,tool_kind,project_root,environment} = a.target
-      node.append(element('div','Устройство: '+[label,tool_kind,project_root,environment?.connection_id,environment?.generation].filter(Boolean).join(' · ')))
-    }
-    if(a.workdir) node.append(element('div','Рабочая папка: '+a.workdir))
-    node.append(element('div',a.tool_name || 'exec_command'))
+    const description=element('div'), device=element('div'), folder=element('div')
+    const ru=a.description_ru?.trim(), en=a.description?.trim()
+    if(ru || en) node.append(description)
+    const {label,tool_kind,project_root,environment}=a.target || {}
+    const more=element('summary'), details=element('details')
+    details.className='approval-info'
+    details.open=!(ru || en)
+    details.append(more)
+    if(label) details.append(device)
+    const target=[tool_kind,project_root,environment?.connection_id,environment?.generation].filter(Boolean)
+    if(target.length) details.append(element('div',target.join(' · ')))
+    if(a.workdir) details.append(folder)
+    details.append(element('div',a.tool_name || 'exec_command'))
     // Non-shell cmd is a legacy copy of the arguments and target. Never parse large IDs.
-    node.append(element('pre',typeof a.arguments_json==='string' && a.arguments_json.trim()?a.arguments_json:a.cmd))
-    const yes = button('Разрешить',()=>decide(true)), no = button('Отклонить',()=>decide(false))
+    details.append(element('pre',typeof a.arguments_json==='string' && a.arguments_json.trim()?a.arguments_json:a.cmd))
+    node.append(details)
+    const yes = button(tr('Разрешить'),()=>decide(true)), no = button(tr('Отклонить'),()=>decide(false))
     controls.className = 'decision'
     controls.append(yes,no)
     note.setAttribute('role','status')
     node.append(controls)
     function refresh() {
+      heading.lastChild.textContent=tr('Можно продолжить?')
+      description.textContent=language==='en'?en||ru:ru||en
+      more.textContent=tr('Подробнее')
+      if(label) device.textContent=tr('Устройство: ')+label
+      if(a.workdir) folder.textContent=tr('Рабочая папка: ')+a.workdir
+      yes.textContent=tr('Разрешить')
+      no.textContent=tr('Отклонить')
       if(entry.approve!==undefined && !card.resolved) {
         card.resolved = true
         node.open = false
@@ -567,8 +636,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       card.pending = entry.approve===undefined && !entry.expired
       yes.disabled = no.disabled = entry.busy || !card.pending
       if(!card.pending) controls.remove()
-      note.textContent = entry.approve!==undefined ? (entry.approve?'Разрешено':'Отклонено')
-        : entry.expired ? 'Запрос больше не активен' : entry.busy ? 'Отправка…' : entry.error || ''
+      note.textContent = entry.approve!==undefined ? (entry.approve?tr('Разрешено'):tr('Отклонено'))
+        : entry.expired ? tr('Запрос больше не активен') : entry.busy ? tr('Отправка…') : entry.error || ''
       if(!closed && current===v) signal()
     }
     card.connect = ()=>{entry.listeners.add(refresh);refresh()}
@@ -584,7 +653,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         updateDecision(entry,{approve,busy:false})
       } catch(error) {
         if(error.status===409) updateDecision(entry,{expired:true,busy:false})
-        else updateDecision(entry,{busy:false,error:'Не удалось отправить решение. Попробуйте снова.'})
+        else updateDecision(entry,{busy:false,error:tr('Не удалось отправить решение. Попробуйте снова.')})
       }
       if(!closed && current===v) poll()
     }
@@ -639,7 +708,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       fallback.dataset.key = key
       fallback.replaceChildren()
       for(const [session,title] of missing) {
-        const link = element('a','Требуется подтверждение: '+(title||'Кодрик'))
+        const link = element('a',tr('Требуется подтверждение: ')+(title||tr('Кодрик')))
         link.href = uuid.test(session)?legacy.href+'/'+session:new URL('../app/legacy',location.href).href
         link.target = '_blank'
         link.rel = 'noopener'
@@ -661,7 +730,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     card.style.width = '100%'
     if(thread_title) card.append(element('strong',thread_title))
     card.append(element('div',prompt))
-    input.placeholder = 'Свой ответ'
+    input.placeholder = tr('Свой ответ')
     input.setAttribute('aria-label',prompt)
     input.style.cssText = 'font:inherit;padding:8px;max-width:100%'
     const controls = element('div')
@@ -674,7 +743,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     input.onkeydown = e=>{
       if(e.key==='Enter' && !e.isComposing) { e.preventDefault(); submit() }
     }
-    controls.append(input,button('Отправить ответ',submit))
+    controls.append(input,button(tr('Отправить ответ'),submit))
     card.append(controls,error)
     async function answer(payload) {
       if(closed || !card.isConnected || input.readOnly || resolved.has(id)) return
@@ -688,7 +757,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         if(e.status!==409) {
           input.readOnly = false
           for(const b of controls.querySelectorAll('button')) b.disabled = false
-          error.textContent = 'Не удалось отправить ответ. Попробуйте снова.'
+          error.textContent = tr('Не удалось отправить ответ. Попробуйте снова.')
           return
         }
       }
@@ -739,8 +808,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     project([],false)
     if(more) more.disabled = false
     if(menu) menu.querySelector('#save').disabled = true
-    home.setAttribute('aria-label','Кодрик')
-    feed.setAttribute('aria-label','Диалог')
+    home.setAttribute('aria-label',tr('Кодрик'))
+    feed.setAttribute('aria-label',tr('Диалог'))
     fit()
   }
   window.addEventListener('pagehide',close,listen)
@@ -756,13 +825,13 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(!closed && [401,403].includes(error.status)) {
         close()
         status.hidden = false
-        status.textContent = 'Доступ закрыт. Войдите снова.'
+        status.textContent = tr('Доступ закрыт. Войдите снова.')
       }
       throw error
     }
   }
   async function start() {
-    status.textContent = 'Подключение…'
+    status.textContent = tr('Подключение…')
     try {
       let {timeline_id:id} = await api()
       if(id===null) id=(await api('',{method:'POST'})).timeline_id
@@ -772,7 +841,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       search.hidden = false
       navigate(main)
     } catch {
-      if(!closed) {offline=true;signal();status.replaceChildren('Не удалось подключиться.',button('Повторить',()=>start()))}
+      if(!closed) {offline=true;signal();status.replaceChildren(tr('Не удалось подключиться.'),button(tr('Повторить'),()=>start()))}
     }
   }
   // Coalesce polling, search indexing and navigation for each projection.
@@ -794,7 +863,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         if((await api()).timeline_id!==timeline) {
           close()
           status.hidden = false
-          status.textContent = 'Диалог изменился. Обновите страницу.'
+          status.textContent = tr('Диалог изменился. Обновите страницу.')
           throw Error()
         }
         reset = true
@@ -828,14 +897,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     for(const e of pending) {
       if(!v.id && e.kind==='outcome' && e.reply && (e.stopped || e.failed)) {
-        e.body=e.stopped?'Остановлено':'Не удалось выполнить задачу.'
+        e.body=e.stopped?tr('Остановлено'):tr('Не удалось выполнить задачу.')
         delete e.emotions
       }
       for(const link of e.links??[]) if(!views.has(link.thread_id)) views.set(link.thread_id,view(link.thread_id,link.thread_title))
       const title = e.thread_title || ''
       v.journal.insert(BigInt(e.seq),e.id,e.body,title,JSON.stringify(e))
       if(!v.id && e.thread_id) {
-        if(!views.has(e.thread_id)) views.set(e.thread_id,view(e.thread_id,title||'Ветка'))
+        if(!views.has(e.thread_id)) views.set(e.thread_id,view(e.thread_id,title||tr('Ветка')))
         if(e.kind==='outcome') views.get(e.thread_id).outcome=e.stopped?'Остановлено':e.failed?'Ошибка':'Готово'
       }
     }
@@ -865,7 +934,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
 
     const alert = fresh.findLast(e=>(v.id || !e.thread_id || (e.kind==='outcome' && e.reply)) && e.source!=='telegram' && ['assistant','needs_user','material_change','outcome'].includes(e.kind))
     if(alert && alert.seq>alertedThrough && snapshot.unread!==0) {
-      announcement.textContent = follow ? alert.body : 'Новое сообщение'
+      announcement.textContent = follow ? alert.body : tr('Новое сообщение')
     }
     alertedThrough = Math.max(alertedThrough,v.high)
     if(approvalsAdded || stepsChanged || pending.length || reset || v.today!==new Date().toDateString()) render(v,false,follow)
@@ -892,13 +961,13 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(error.status===404) {
         close()
         status.hidden = false
-        status.replaceChildren('Диалог недоступен.',button('Повторить',()=>location.reload()))
+        status.replaceChildren(tr('Диалог недоступен.'),button(tr('Повторить'),()=>location.reload()))
         return
       }
       offline = true
       signal()
       msg.disabled = false
-      connection.replaceChildren('Нет связи. Не удалось обновить ленту.',button('Повторить',poll))
+      connection.replaceChildren(tr('Нет связи. Не удалось обновить ленту.'),button(tr('Повторить'),poll))
       fit()
     }
     timer = setTimeout(poll,stream?.hold>performance.now() && !offline ? 400 : 2500)
@@ -909,7 +978,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     return e.kind==='user'?'user':'kodrik'
   }
   function authorName(e) {
-    return {kodrik:'Кодрик',worker:'Сабагент',user:'Вы'}[authorRole(e)]
+    return {kodrik:tr('Кодрик'),worker:tr('Сабагент'),user:tr('Вы')}[authorRole(e)]
   }
   function addBranchAuthor(node,event) {
     const label = element('strong',authorName(event))
@@ -928,14 +997,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     const event = current.replyEvent
     if(!event) return
     const author=authorName(event)
-    const title=event.source==='telegram'?author+' · Только в веб-чате, не в Telegram':'В ответ · '+author
+    const title=event.source==='telegram'?author+tr(' · Только в веб-чате, не в Telegram'):tr('В ответ · ')+author
     const preview=element('div')
     preview.append(element('strong',title),element('span',event.body))
     const cancel=button('×',()=>setReply(null))
-    cancel.setAttribute('aria-label','Убрать цитату')
+    cancel.setAttribute('aria-label',tr('Убрать цитату'))
     quote.append(preview,cancel)
   }
-  const clock=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'})
+  let clock=new Intl.DateTimeFormat(language,{hour:'2-digit',minute:'2-digit'})
   let wheelLockedUntil=0
   function enableReply(node,event){
     const direction=event.kind==='user'?-1:1
@@ -958,7 +1027,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     node.tabIndex=0
     node.setAttribute('aria-keyshortcuts','Enter')
-    node.setAttribute('aria-description','Enter — ответить на сообщение')
+    node.setAttribute('aria-description',tr('Enter — ответить на сообщение'))
     node.onkeydown=ev=>{
       if(ev.target===node && ev.key==='Enter'){ev.preventDefault();setReply(event)}
     }
@@ -1024,7 +1093,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       const details=element('details')
       details.dataset.call=step.toolCallId
       details.open=opened.has(step.toolCallId)
-      const status=step.state==='output-error'?'Ошибка':step.state==='output-available'?'Выполнено':live?'Выполняется':'Без результата'
+      const status=step.state==='output-error'?tr('Ошибка'):step.state==='output-available'?tr('Выполнено'):live?tr('Выполняется'):tr('Без результата')
       details.append(element('summary',step.toolName+' · '+status))
       for(const value of [step.input,step.output??step.errorText]) {
         if(value!==undefined) details.append(element('pre',typeof value==='string'?value:JSON.stringify(value,null,2)))
@@ -1056,7 +1125,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       link.className = 'branch'
       link.dataset.branch=id
       link.append(element('span'))
-      link.setAttribute('aria-label','Открыть ветку: '+target.title)
+      link.setAttribute('aria-label',tr('Открыть ветку: ')+target.title)
       actions.append(link)
     }
     if(actions.childElementCount) node.append(actions)
@@ -1075,7 +1144,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         gallery.className = 'sent-photos'
         for(const url of urls) {
           const photo = element('img')
-          photo.alt = 'Изображение'
+          photo.alt = tr('Изображение')
           if(local) photo.onload = photo.onerror = ()=>URL.revokeObjectURL(url)
           photo.src = url
           gallery.append(photo)
@@ -1089,9 +1158,9 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       markdown(body,e.body,e.emotions)
       node.replaceChildren(body)
       if(e.stopped) {
-        const label = element('small','Остановлено')
+        const label = element('small',tr('Остановлено'))
         label.className = 'stopped'
-        if(e.body==='Остановлено') node.replaceChildren(label)
+        if(e.body===tr('Остановлено')) node.replaceChildren(label)
         else node.append(label)
       }
     }
@@ -1125,7 +1194,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     }
     return node
   }
-  const older = button('Загрузить более ранние сообщения',()=>{
+  const older = button(tr('Загрузить более ранние сообщения'),()=>{
     const first = rows.querySelector('[role=group]'), top = first.getBoundingClientRect().top
     current.limit += 80
     render(current,false,false)
@@ -1220,8 +1289,8 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
           dividers.delete(e.id)
           divider.className='day'
           divider.dataset.first=e.id
-          const label=day===v.today?'Сегодня':day===yesterday.toDateString()?'Вчера':
-            date.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:date.getFullYear()===today.getFullYear()?undefined:'numeric'})
+          const label=day===v.today?tr('Сегодня'):day===yesterday.toDateString()?tr('Вчера'):
+            date.toLocaleDateString(language,{day:'numeric',month:'long',year:date.getFullYear()===today.getFullYear()?undefined:'numeric'})
           if(divider.textContent!==label) divider.textContent=label
           if(rows.children[i]!==divider) rows.insertBefore(divider,rows.children[i]??null)
           i++
@@ -1331,14 +1400,14 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     home.disabled = !v.id
     if(panel) home.querySelector('span').textContent=v.title
     else home.textContent='kodrik'
-    home.setAttribute('aria-label',v.id?'Назад к диалогу: '+v.title:'Кодрик')
-    feed.setAttribute('aria-label',v.id?v.title:'Диалог')
-    msg.placeholder = v.id?'Ответить в ветке':'Написать Кодрику'
+    home.setAttribute('aria-label',v.id?tr('Назад к диалогу: ')+v.title:tr('Кодрик'))
+    feed.setAttribute('aria-label',v.id?v.title:tr('Диалог'))
+    msg.placeholder = v.id?tr('Ответить в ветке'):tr('Написать Кодрику')
     msg.value = v.journal.draft()
     msg.disabled = !v.loaded
     preview()
     showQuote()
-    connection.textContent = v.loaded?'':'Загрузка…'
+    connection.textContent = v.loaded?'':tr('Загрузка…')
     fit()
     if(v.id) home.focus({preventScroll:true})
     else feed.focus({preventScroll:true})
@@ -1355,7 +1424,7 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
   }
   async function deliver(payload,files,node) {
     delete node.dataset.failed
-    node.replaceChildren('Отправка…')
+    node.replaceChildren(tr('Отправка…'))
     signal()
     try {
       const options = {method:'POST'}
@@ -1389,10 +1458,10 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
     } catch(error) {
       if(closed) return
       node.dataset.failed = 'true'
-      const reason = error.status===409 ? 'Конфликт. Уточните задачу в ветке: '
-        : error.status===413 ? 'Файл слишком большой: ' : 'Доставка не подтверждена: '
+      const reason = error.status===409 ? tr('Конфликт. Уточните задачу в ветке: ')
+        : error.status===413 ? tr('Файл слишком большой: ') : tr('Доставка не подтверждена: ')
       node.replaceChildren(reason+[payload.text.slice(0,48),...files.map(f=>f.name)].join(' '),
-        button('Повторить отправку',()=>deliver(payload,files,node)),button('Снять',()=>{node.remove();signal()}))
+        button(tr('Повторить отправку'),()=>deliver(payload,files,node)),button(tr('Снять'),()=>{node.remove();signal()}))
       signal()
     }
   }
@@ -1434,21 +1503,21 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
         }))
       }
       offset += 80
-      if(offset<matches.length) results.append(button('Ещё результаты',e=>{
+      if(offset<matches.length) results.append(button(tr('Ещё результаты'),e=>{
         e.currentTarget.remove()
         batch()
       }))
       if(start) results.children[start].focus()
     }
     batch()
-    count.textContent = `Найдено: ${hits.size}`
+    count.textContent = tr('Найдено: ')+hits.size
   }
   query.oninput = find
   async function openSearch() {
     dialog.showModal()
     query.focus()
     find()
-    const progress = element('div','Загрузка веток…')
+    const progress = element('div',tr('Загрузка веток…'))
     progress.setAttribute('role','status')
     count.after(progress)
     dialog.addEventListener('close',()=>progress.remove(),{once:true})
@@ -1461,9 +1530,39 @@ export function mount({msg,form,home,feed,rows,status,more,fit,atBottom,position
       if(dialog.open) find()
       progress.remove()
     } catch {
-      progress.textContent = 'Поиск неполный. Откройте поиск снова.'
+      progress.textContent = tr('Поиск неполный. Откройте поиск снова.')
     }
   }
+  window.addEventListener('horizon-language',()=>{
+    clock=new Intl.DateTimeFormat(language,{hour:'2-digit',minute:'2-digit'})
+    updateUnread(unreadCount)
+    unread.textContent=tr('Новое сообщение ↓')
+    older.textContent=tr('Загрузить более ранние сообщения')
+    search.setAttribute('aria-label',tr('Поиск'))
+    query.placeholder=tr('Поиск по диалогу и веткам')
+    query.setAttribute('aria-label',query.placeholder)
+    dialog.setAttribute('aria-label',tr('Поиск сообщений'))
+    attach.setAttribute('aria-label',tr('Прикрепить файлы'))
+    if(panel) {
+      root.setAttribute('aria-label',tr('Ветка'))
+      root.querySelector('header .round-action').setAttribute('aria-label',tr('Закрыть ветку'))
+      msg.setAttribute('aria-label',tr('Ответить в ветке'))
+    }
+    for(const v of views.values()) v.nodes.clear()
+    if(panel && !current.id) return
+    home.setAttribute('aria-label',current.id?tr('Назад к диалогу: ')+current.title:tr('Кодрик'))
+    feed.setAttribute('aria-label',current.id?current.title:tr('Диалог'))
+    msg.placeholder=current.id?tr('Ответить в ветке'):tr('Написать Кодрику')
+    for(const card of cards.values()) {
+      card.querySelector('input').placeholder=tr('Свой ответ')
+      card.querySelector('button:last-child').textContent=tr('Отправить ответ')
+    }
+    for(const card of current.approvals.values()) card.connect()
+    showQuote()
+    preview()
+    if(current.loaded) render(current)
+    for(const copy of rows.querySelectorAll('[data-streaming] .code-header button')) copy.textContent=tr('Копировать код')
+  },listen)
   if(panel) {
     timeline=panel.timeline
     return {
@@ -1495,11 +1594,11 @@ function createPane(app,back,timeline,decisions) {
   const pane=element('section'), header=element('header'), home=button('',back)
   pane.className='thread-pane'
   pane.hidden=true
-  pane.setAttribute('aria-label','Ветка')
+  pane.setAttribute('aria-label',tr('Ветка'))
   const feed=element('main'), rows=element('article'), form=element('form'), status=element('div')
   const msg=app.querySelector('textarea').cloneNode(), send=app.querySelector('#send').cloneNode(true)
   msg.removeAttribute('id')
-  msg.setAttribute('aria-label','Ответить в ветке')
+  msg.setAttribute('aria-label',tr('Ответить в ветке'))
   send.removeAttribute('id')
   send.className='thread-send'
   const picker=app.querySelector('input[type=file]').cloneNode()
@@ -1509,7 +1608,7 @@ function createPane(app,back,timeline,decisions) {
   feed.append(rows)
   const cross=button('',back)
   cross.className='round-action'
-  cross.setAttribute('aria-label','Закрыть ветку')
+  cross.setAttribute('aria-label',tr('Закрыть ветку'))
   cross.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>'
   home.innerHTML='<svg viewBox="0 0 16 25" aria-hidden="true"><path d="M12.5 3.5l-9 9 9 9"/></svg><span></span>'
   header.append(home,cross)

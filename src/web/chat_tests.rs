@@ -4973,6 +4973,153 @@ async fn horizon_feed_requires_enrollment_and_rejects_unknown_targets() {
 }
 
 #[tokio::test]
+async fn horizon_command_audit_requires_auth_origin_and_active_timeline() {
+    use reqwest::Method;
+    let f = Fixture::new().await;
+    let path = "horizon/command-audit";
+    let url = format!("{}api/chat/{path}", f.base);
+    let status: Value = f
+        .request(Method::POST, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = status["timeline_id"].as_str().unwrap();
+    let body = |id: &str| json!({"timeline_id":id,"mode":"trusted"});
+    assert_eq!(
+        f.client
+            .get(format!("{url}?timeline_id={id}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        f.client
+            .put(&url)
+            .header("Origin", &f.origin)
+            .json(&body(id))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        f.client
+            .put(&url)
+            .header("Origin", "https://other.invalid")
+            .header("Cookie", &f.cookie)
+            .json(&body(id))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let get = |id: &str| {
+        f.request(Method::GET, &format!("{path}?timeline_id={id}"))
+            .send()
+    };
+    let put = |id: &str| f.request(Method::PUT, path).json(&body(id)).send();
+    let stale = uuid::Uuid::new_v4().to_string();
+    assert_eq!(get(&stale).await.unwrap().status(), 404);
+    assert_eq!(put(&stale).await.unwrap().status(), 404);
+    assert_eq!(
+        get(id).await.unwrap().json::<Value>().await.unwrap(),
+        json!({"mode":"review"})
+    );
+    f.request(Method::DELETE, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(get(id).await.unwrap().status(), 404);
+    assert_eq!(put(id).await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn horizon_command_audit_empty_main_and_branch_isolation() {
+    use crate::agent::command_audit::CommandAuditMode::{Ask, ReadOnly, Review};
+    use reqwest::Method;
+    let f = Fixture::new().await;
+    let other = f.create().await;
+    f.sessions
+        .set_default_command_audit_mode(Ask)
+        .await
+        .unwrap();
+    let status: Value = f
+        .request(Method::POST, "horizon")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = status["timeline_id"].as_str().unwrap();
+    let path = "horizon/command-audit";
+    let get = || {
+        f.request(Method::GET, &format!("{path}?timeline_id={id}"))
+            .send()
+    };
+    let put = |mode: &str| {
+        f.request(Method::PUT, path)
+            .json(&json!({"timeline_id":id,"mode":mode}))
+            .send()
+    };
+    assert_eq!(
+        get().await.unwrap().json::<Value>().await.unwrap(),
+        json!({"mode":"ask"})
+    );
+    f.sessions
+        .with_connection(|db| {
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM horizon_routes", [], |r| r
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let f = &f;
+    let send = |branch: bool| async move {
+        let response: Value = f
+            .request(Method::POST, "horizon/messages")
+            .json(&json!({"text":"hello","request_id":uuid::Uuid::new_v4(),"new_thread":branch}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        response["session_id"].as_str().unwrap().to_owned()
+    };
+    let existing = send(true).await;
+    assert_eq!(put("read_only").await.unwrap().status(), 204);
+    assert_eq!(
+        get().await.unwrap().json::<Value>().await.unwrap(),
+        json!({"mode":"read_only"})
+    );
+    let main = send(false).await;
+    let future = send(true).await;
+    for session in [main, existing, future] {
+        assert_eq!(
+            f.sessions.command_audit_mode(&session).await.unwrap(),
+            ReadOnly
+        );
+    }
+    assert_eq!(f.sessions.default_command_audit_mode().await.unwrap(), Ask);
+    assert_eq!(f.sessions.command_audit_mode(&other).await.unwrap(), Review);
+}
+
+#[tokio::test]
 async fn horizon_parallel_tasks_retry_and_reply() {
     let f = Fixture::new().await;
     f.request(reqwest::Method::POST, "horizon")
@@ -5652,6 +5799,7 @@ async fn horizon_browser_login_and_assets() {
         "transport.js",
         "horizon.js",
         "syntax.js",
+        "i18n.js",
     ] {
         let response = f.client.get(format!("{url}{file}")).send().await.unwrap();
         assert_eq!(response.status(), 200);

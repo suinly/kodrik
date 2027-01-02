@@ -1,10 +1,11 @@
+import {language,setLanguage,t as tr} from './i18n.js'
 const hosted=document.documentElement.hasAttribute('data-horizon');
 const $=s=>document.querySelector(s);
 const msg=$('#msg'), form=$('form'), home=$('#home'), feed=$('main'), rows=$('article');
 const status=$('#status'), drafts=['',''];
 const app=$('#app'),menu=$('#options');
 let thread=false;
-const fail=()=>status.textContent=hosted?'Не удалось открыть Горизонт. Обновите страницу.':'Не удалось запустить GPUI. Проверьте поддержку WebGPU или WebGL2.';
+const fail=()=>status.textContent=hosted?tr('Не удалось открыть Горизонт. Обновите страницу.'):'Не удалось запустить GPUI. Проверьте поддержку WebGPU или WebGL2.';
 const timeout=setTimeout(fail,20000);
 window.ready=host=>queueMicrotask(()=>{
  clearTimeout(timeout);status.hidden=true;
@@ -15,7 +16,7 @@ window.ready=host=>queueMicrotask(()=>{
  msg.disabled=live;
  if(live){
   $('#add').remove();
-  status.hidden=false;status.textContent='Подключение…';
+  status.hidden=false;status.textContent=tr('Подключение…');
  }
  const offsets=[null,null];
  const surface=$('body>canvas');
@@ -154,7 +155,7 @@ window.ready=host=>queueMicrotask(()=>{
   }
   if(phase!==next){
    clearTimeout(finishTimer);phase=next;followingMouse=false;
-   activity.textContent=states[next];
+   activity.textContent=tr(states[next]);
    if(next==='done')finishTimer=setTimeout(()=>setPhase('idle'),unified?2000:850);
    wake();
   }
@@ -263,7 +264,7 @@ window.ready=host=>queueMicrotask(()=>{
  }
  // Each feed has independent message IDs, but both reference one demo task.
  const events=[new Map([[1,'Backup']]),new Map([[1,'Backup']])];
- const labels={Backup:'В работе',Waiting:'Требуется решение',Installing:'В работе',Done:'Завершено',Cancelled:'Отменено'};
+ const labels={Backup:tr('В работе'),Waiting:'Требуется решение',Installing:tr('В работе'),Done:'Завершено',Cancelled:'Отменено'};
  function taskEvent(event){
   const follow=atBottom(), before=host.count(thread);
   const counts=[host.count(false),host.count(true)];
@@ -302,7 +303,7 @@ window.ready=host=>queueMicrotask(()=>{
   const row=document.createElement(user?'div':'p');
   row.className=user?'me':'assistant';
   row.setAttribute('role','group');
-  row.setAttribute('aria-label',user?'Вы':'Кодрик');
+  row.setAttribute('aria-label',user?tr('Вы'):tr('Кодрик'));
   const text=host.text(thread,id);
   const event=events[+thread].get(id);
   if(event)row.classList.add('task');
@@ -325,7 +326,7 @@ window.ready=host=>queueMicrotask(()=>{
   rows.replaceChildren(time);
   for(let i=0;i<host.count(thread);i++)add(i);
   refreshTask();
-  feed.setAttribute('aria-label',thread?'Настройка ESP32':'Диалог');
+  feed.setAttribute('aria-label',thread?'Настройка ESP32':tr('Диалог'));
   feed.scrollTop=offsets[+thread]??feed.scrollHeight;
   position();
  }
@@ -363,24 +364,24 @@ window.ready=host=>queueMicrotask(()=>{
   if(e.newState!=='open')return;
   notice.textContent='';
   $('#copy').disabled=!lastReply();
-  $('#save span').textContent=thread?'Сохранить ветку':'Сохранить диалог';
+  $('#save span').textContent=thread?tr('Сохранить ветку'):tr('Сохранить диалог');
  };
  $('#copy').onclick=async()=>{
   menu.hidePopover();
   try{
    await navigator.clipboard.writeText(lastReply());
-   notice.textContent='Ответ скопирован';
-  }catch{notice.textContent='Не удалось скопировать ответ'}
+   notice.textContent=tr('Ответ скопирован');
+  }catch{notice.textContent=tr('Не удалось скопировать ответ')}
   clearTimeout(noticeTimer);
   noticeTimer=setTimeout(()=>notice.textContent='',2200);
  };
  $('#save').onclick=()=>{
   menu.hidePopover();
-  const lines=live?history.map(m=>`${m.user?'Вы':'Кодрик'}: ${m.text}`):Array.from({length:host.count(thread)},(_,i)=>
-   `${host.user(thread,i)?'Вы':'Кодрик'}: ${host.text(thread,i)}`);
+  const lines=live?history.map(m=>`${m.user?tr('Вы'):tr('Кодрик')}: ${m.text}`):Array.from({length:host.count(thread)},(_,i)=>
+   `${host.user(thread,i)?tr('Вы'):tr('Кодрик')}: ${host.text(thread,i)}`);
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob([lines.join('\n\n')],{type:'text/plain;charset=utf-8'}));
-  link.download=thread?(unified?'Ветка.txt':'Настройка ESP32.txt'):'Диалог с Кодриком.txt';
+  link.download=thread?(unified?tr('Ветка.txt'):'Настройка ESP32.txt'):tr('Диалог с Кодриком.txt');
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
  };
@@ -390,7 +391,7 @@ window.ready=host=>queueMicrotask(()=>{
   offsets[+thread]=atBottom()?null:feed.scrollTop;
   drafts[+thread]=msg.value;thread=!thread;msg.value=drafts[+thread];
   home.innerHTML=thread?'‹ &nbsp; Настройка ESP32':title;
-  msg.placeholder=thread?'Ответить в ветке':'Написать Кодрику';
+  msg.placeholder=thread?tr('Ответить в ветке'):tr('Написать Кодрику');
   menu.hidePopover();notice.textContent='';fit();show();
   setPhase(streams[+thread].has(host.count(thread)-1)?'working':'idle');
   (thread?home:feed).focus({preventScroll:true});
@@ -401,6 +402,40 @@ window.ready=host=>queueMicrotask(()=>{
   if(!e.repeat && $('#send').type==='submit' && !$('#send').disabled)form.requestSubmit();
  };
  if(unified){
+  const picker=$('#language'),theme=$('#theme');
+  const themeKey='kodrik.horizon.theme';
+  const systemLight=matchMedia('(prefers-color-scheme: light)');
+  try { theme.value=localStorage.getItem(themeKey)||'system'; } catch {}
+  if(!theme.value) theme.value='system';
+  function applyTheme(){
+   document.documentElement.dataset.theme=theme.value==='system'?(systemLight.matches?'light':'dark'):theme.value;
+  }
+  applyTheme();
+  systemLight.addEventListener('change',applyTheme);
+  theme.onchange=()=>{
+   applyTheme();
+   try { localStorage.setItem(themeKey,theme.value); } catch {}
+   menu.hidePopover();
+  };
+  function localize(){
+   document.documentElement.lang=language;
+   picker.value=language;
+   more.setAttribute('aria-label',tr('Действия с перепиской'));
+   $('label[for=language] span').textContent=tr('Язык');
+   $('label[for=theme] span').textContent=tr('Тема');
+   theme.options[0].textContent=tr('Системная');
+   theme.options[1].textContent=tr('Светлая');
+   theme.options[2].textContent=tr('Тёмная');
+   $('#copy span').textContent=tr('Скопировать ответ');
+   $('#save span').textContent=thread?tr('Сохранить ветку'):tr('Сохранить диалог');
+   form.setAttribute('aria-label',tr('Написать сообщение'));
+   msg.setAttribute('aria-label',tr('Сообщение'));
+   msg.placeholder=tr('Написать Кодрику');
+   activity.textContent=tr(states[phase]);
+  }
+  localize();
+  picker.onchange=()=>{setLanguage(picker.value);menu.hidePopover()};
+  window.addEventListener('horizon-language',localize);
   more.disabled=true;
   form.addEventListener('submit',()=>{
    if(!$('#send').disabled)waitingForUserRow=true;
@@ -413,7 +448,7 @@ window.ready=host=>queueMicrotask(()=>{
     else setPhase(phase);
     history=items;thread=inThread;more.disabled=!items.length;
    }
-  })).catch(()=>{status.hidden=false;status.textContent='Не удалось открыть Горизонт. Обновите страницу.'});
+  })).catch(()=>{status.hidden=false;status.textContent=tr('Не удалось открыть Горизонт. Обновите страницу.')});
   return;
  }
  if(live){
@@ -421,7 +456,7 @@ window.ready=host=>queueMicrotask(()=>{
   connection.style.cssText='text-align:center;color:var(--soft);font-size:14px';
   form.before(connection);
   const stop=document.createElement('button');
-  stop.type='button';stop.textContent='Остановить ответ';
+  stop.type='button';stop.textContent=tr('Остановить ответ');
   stop.style.cssText='display:inline-flex;width:auto;margin-left:8px;font-size:inherit';
   let canFinish=false;
   function update(state){
@@ -433,7 +468,7 @@ window.ready=host=>queueMicrotask(()=>{
     if(!row||row.classList.contains('me')!==user){
      const next=document.createElement(user?'div':'p');
      next.className=user?'me':'assistant';
-     next.setAttribute('role','group');next.setAttribute('aria-label',user?'Вы':'Кодрик');
+     next.setAttribute('role','group');next.setAttribute('aria-label',user?tr('Вы'):tr('Кодрик'));
      if(row)row.replaceWith(next);else rows.append(next);
      row=next;
     }
@@ -448,7 +483,7 @@ window.ready=host=>queueMicrotask(()=>{
    else if(phase==='working' || phase==='error')setPhase(canFinish && rows.lastChild?.matches('p')?'done':'idle');
    canFinish=state.running && !!state.stopTarget && !state.error;
    status.hidden=true;
-   connection.textContent=state.error||(state.running?'Кодрик отвечает…':state.connected?'':'Подключение…');
+   connection.textContent=state.error||(state.running?'Кодрик отвечает…':state.connected?'':tr('Подключение…'));
    if(state.stopTarget){
     stop.onclick=()=>client.stop(state.stopTarget);
     connection.append(stop);

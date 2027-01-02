@@ -21,6 +21,7 @@ The terminal UI and one-shot CLI share the owner's state. Each Telegram chat has
 | Create a reusable workflow | [Skills](skills.md) |
 | Send a photo or inspect a screenshot | [Images and vision](vision.md) |
 | Search the web or read a link | [Web research](web-research.md) |
+| Explore the interface and its design patterns | [Design guide](design-guide.md) · [Interactive examples](design-guide.html) |
 | Create a persistent page or dashboard | [Web pages](web-pages.md) |
 | Show native tables, metrics and charts inside chat | [UI documents](ui-documents.md) |
 | Talk to the agent in a browser | [Web chat](web-chat.md) |

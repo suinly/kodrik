@@ -23,7 +23,7 @@ export async function openPreview(origin, headless=false) {
       if (!file && !['1','unified'].includes(u.searchParams.get('horizon'))) {
         return route.fulfill({path:fileURLToPath(new URL('./picker.html',import.meta.url))})
       }
-      if (!['','start.js','transport.js','horizon.js','marked.js','syntax.js','app.js','IBMPlexSans-Regular.ttf',
+      if (!['','start.js','transport.js','horizon.js','marked.js','syntax.js','i18n.js','app.js','IBMPlexSans-Regular.ttf',
         'MedeoMonoVariable-Italic.woff2','MedeoMonoVariable.woff2','MedeoSansVariable-Italic.woff2','MedeoSansVariable.woff2','OFL.txt','apple-touch-icon.png','logo-dark.svg','logo.svg'].includes(file)) return route.abort()
       return route.fulfill({path:fileURLToPath(new URL(file || 'index.html',site))})
     })

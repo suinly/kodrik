@@ -75,6 +75,44 @@ test('automatic enrollment, web questions, pagination, thread search, drafts and
   await click(actions)
   assert.equal(await page.locator('#options').getByText('Новая ветка',{exact:true}).count(),0)
   assert.equal(await page.locator('#options').evaluate(n=>n.getBoundingClientRect().left>=0 && n.scrollWidth<=n.clientWidth),true)
+  const language=page.locator('#language')
+  const theme=page.locator('#theme')
+  const scheme=expected=>page.waitForFunction(value=>getComputedStyle(document.body).colorScheme===value,expected)
+  assert.equal(await theme.count(),1)
+  assert.equal(await theme.inputValue(),'system')
+  assert.equal(await language.count(),1)
+  assert.equal(await language.inputValue(),'ru')
+  await page.keyboard.press('Escape')
+  await page.locator('#msg').fill('Сегодня')
+  await click(actions)
+  await page.emulateMedia({colorScheme:'dark'})
+  await theme.selectOption('light')
+  await scheme('light')
+  assert.equal(await page.locator('#msg').inputValue(),'Сегодня')
+  await click(actions)
+  await language.selectOption('en')
+  assert.equal(await page.locator('html').getAttribute('lang'),'en')
+  assert.equal(await page.locator('#msg').inputValue(),'Сегодня')
+  assert.equal(await page.locator('#msg').getAttribute('placeholder'),'Message Kodrik')
+  await page.getByRole('button',{name:'Open thread: Board'}).waitFor()
+  await page.reload()
+  await click('Chat actions')
+  assert.equal(await language.inputValue(),'en')
+  await scheme('light')
+  assert.equal(await theme.inputValue(),'light')
+  assert.equal(await theme.locator('option:checked').innerText(),'Light')
+  await page.emulateMedia({colorScheme:'light'})
+  await theme.selectOption('dark')
+  await scheme('dark')
+  await click('Chat actions')
+  await theme.selectOption('system')
+  await scheme('light')
+  await page.emulateMedia({colorScheme:'dark'})
+  await scheme('dark')
+  await click('Chat actions')
+  await page.getByRole('button',{name:'Save conversation'}).waitFor()
+  await language.selectOption('ru')
+  await page.getByRole('button',{name:actions}).waitFor()
   empty=true
   await page.reload()
   await click(actions)
@@ -495,25 +533,44 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   const args='{"id":9007199254740993123,"value":"<img src=x>'+ 'x'.repeat(500)+'"}'
   liveSteps=[steps[0],{...steps[1],state:'input-available'}]
   const command={id:id(),call_id:'second',created_at:1700000000000,run_id:approval.run_id,tool_name:'device_exec',cmd:`device_exec\n${args}\nDevice Laptop`,
-    arguments_json:args,workdir:'/tmp/example',description_ru:'Описание команды',
+    arguments_json:args,workdir:'/tmp/example',description_ru:'Я проверю историю ветки.',reason:'May delete data, overwrite work or change a live service',
     target:{label:'Laptop',tool_kind:'exec',project_root:'/project',environment:{connection_id:id(),generation:id()}}}
   const other={...tasks[1],session_id:id(),approvals:[{id:id(),cmd:'weather'}]}
-  const remote={id:id(),cmd:'remote command'}
+  const remote={id:id(),cmd:'remote command',reason:'Command effects could not be established safely'}
   runs=[{...approval,approvals:[command]},other,{...live,approvals:[remote]}]
   await poll()
   const cards=page.locator('#app article .approval'), board=cards.filter({hasText:'Board'})
   await board.waitFor()
   assert.equal(await cards.count(),3)
-  const heading='Board · Подтверждение команды'
+  const plain=cards.filter({hasText:remote.cmd})
+  assert.equal(await plain.locator('summary svg.question-icon circle').count(),1)
+  for(const card of [plain,board]) {
+    const title=card.locator('summary strong')
+    assert.deepEqual(await card.evaluate(node=>{
+      const css=getComputedStyle(node)
+      return [css.borderWidth,css.borderRadius,css.padding,css.maxWidth]
+    }),['0px','23px','11px 16px','86%'])
+    await title.hover()
+    assert.deepEqual(await title.evaluate(el=>[getComputedStyle(el).fontWeight,getComputedStyle(el).textDecorationLine]),['400','underline'])
+  }
+  const heading='Board · Можно продолжить?'
   assert.ok(await board.locator('summary strong > svg.branch-icon:first-child').isVisible())
   assert.ok(await page.locator('#app .branch svg.branch-icon').first().isVisible())
   assert.equal(await cards.filter({hasText:remote.cmd}).locator('.branch-icon').count(),0)
   assert.equal(await board.locator('summary strong').textContent(),heading)
-  assert.equal(await cards.filter({hasText:remote.cmd}).locator('summary strong').textContent(),'Подтверждение команды')
+  assert.equal(await cards.filter({hasText:remote.cmd}).locator('summary strong').textContent(),'Можно продолжить?')
   const stamp=board.locator('summary time')
   assert.equal(await stamp.count(),1)
   assert.equal(await stamp.getAttribute('datetime'),new Date(command.created_at).toISOString())
   assert.equal(await review.count(),0)
+  assert.ok(!(await plain.textContent()).includes(remote.reason))
+  assert.ok(await plain.locator('pre').isVisible())
+  assert.ok(!(await board.textContent()).includes(command.reason))
+  assert.ok(await board.getByText(command.description_ru,{exact:true}).isVisible())
+  assert.ok(await board.locator('pre').isHidden())
+  assert.ok(await board.locator('.decision').isVisible())
+  await board.getByText('Подробнее',{exact:true}).click()
+  assert.ok(await board.locator('pre').isVisible())
   assert.equal(await board.locator('pre').textContent(),args)
   assert.equal((await board.textContent()).split(args).length,2)
   for(const text of [command.workdir,command.tool_name,command.description_ru,'Laptop','/project',command.target.environment.generation]) {
@@ -529,7 +586,7 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   const thinking=page.locator('.thread-pane [data-thinking]')
   await thinking.waitFor({state:'attached'})
   assert.ok(await thinking.isHidden())
-  assert.equal(await local.locator('summary').evaluate(el=>getComputedStyle(el).listStyleType),'none')
+  assert.equal(await local.locator(':scope > summary').evaluate(el=>getComputedStyle(el).listStyleType),'none')
   assert.equal(await local.count(),1)
   const order=()=>page.locator('.thread-pane article > :is(.assistant,.approval)').evaluateAll(nodes=>nodes.map(n=>n.matches('.approval')?'approval':[...n.querySelectorAll('details')].map(d=>d.dataset.call).join(',')).filter(Boolean))
   assert.deepEqual(await order(),['first','approval'])
@@ -546,7 +603,7 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   assert.ok(await stamp.isVisible())
   const inset=()=>board.evaluate(el=>el.querySelector('summary').getBoundingClientRect().top-el.getBoundingClientRect().top)
   const collapsedInset=await inset()
-  await board.locator('summary').click()
+  await board.locator(':scope > summary').click()
   await board.locator('pre').waitFor()
   assert.equal(await inset(),collapsedInset)
   liveSteps=steps
@@ -693,7 +750,9 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   await page.locator('.thread-pane').getByText('Branch finished').waitFor()
   assert.deepEqual(await order(),['first','approval','second,third'])
   assert.ok(await local.locator('pre').isHidden())
-  await local.locator('summary').click()
+  await local.locator(':scope > summary').click()
+  assert.ok(await local.locator('pre').isHidden())
+  await local.getByText('Подробнее',{exact:true}).click()
   assert.equal(await local.locator('pre').innerText(),args)
   assert.equal(actions.length,2)
   assert.deepEqual(errors,[])
@@ -709,7 +768,8 @@ test('private Telegram shares context without toggles, replies stay on web, menu
     {seq:3,id:id(),parent_answer:answer,thread_id:thread,thread_title:'Work',kind:'accepted',body:'Task'}
   ]
   const base='/api/chat/horizon', telegramRequests=[], writes=[], errors=[]
-  let enrolled=false, deletes=0
+  let enrolled=false, deletes=0, mode='review'
+  const settings=[]
   const server=createServer(async(req,res)=>{
     const {pathname,searchParams:q}=new URL(req.url,'http://localhost')
     const json=data=>res.end(JSON.stringify(data))
@@ -733,6 +793,14 @@ test('private Telegram shares context without toggles, replies stay on web, menu
       return json({events:q.has('after')?[]:source,cursor:source.at(-1).id,questions:[]})
     }
     let body=''; for await(const chunk of req) body+=chunk
+    if(pathname===base+'/command-audit') {
+      if(req.method==='GET' && q.get('timeline_id')===timeline_id) return json({mode})
+      if(req.method!=='PUT') return res.writeHead(400).end()
+      const payload=JSON.parse(body)
+      settings.push(payload)
+      mode=payload.mode
+      return res.writeHead(204).end()
+    }
     if(pathname===base+'/messages') {
       const payload=JSON.parse(body)
       writes.push(payload)
@@ -752,6 +820,9 @@ test('private Telegram shares context without toggles, replies stay on web, menu
   const checkMenu=async()=>{
     await menu()
     await page.locator('#options:popover-open').waitFor()
+    await page.locator('#audit:enabled').waitFor()
+    assert.equal(await audit.inputValue(),'ask')
+    assert.ok(await page.locator('#options').evaluate(el=>el.scrollWidth<=el.clientWidth))
     assert.equal(await page.locator('#options button,#options a').count(),2)
     assert.equal(await page.locator('#options').getByRole('switch',{includeHidden:true}).count(),0)
     assert.equal(await page.locator('#options').getByText(/Вопросы в Telegram|Копировать сообщения из Telegram/).count(),0)
@@ -759,7 +830,17 @@ test('private Telegram shares context without toggles, replies stay on web, menu
   }
   await click('Открыть единый диалог')
   await page.getByText(/^Private answer/).waitFor()
-  await checkMenu()
+  await menu()
+  const audit=page.getByRole('combobox',{name:'Подтверждение действий'})
+  await page.locator('#audit:enabled').waitFor()
+  assert.equal(await audit.inputValue(),'review')
+  page.once('dialog',d=>d.dismiss())
+  await audit.selectOption('trusted')
+  assert.equal(await audit.inputValue(),'review')
+  assert.deepEqual(settings,[])
+  await audit.selectOption('ask')
+  await page.locator('#audit:enabled').waitFor()
+  assert.deepEqual(settings,[{timeline_id,mode:'ask'}])
   await page.reload()
   await page.getByText(/^Private answer/).waitFor()
   await page.emulateMedia({reducedMotion:'reduce'})

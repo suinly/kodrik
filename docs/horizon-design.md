@@ -109,14 +109,14 @@ The node is online. The server received the first reading.
   ( +   Message Kodrik…                               ↑ )
 ```
 
-- One centered scroll column, approximately 670 logical pixels wide; 18–20 px mobile gutters. Right-aligned rounded user bubbles; unboxed assistant text, 16–17 px, roughly 1.5 line spacing. Keep the header quiet. No persistent task list, token counts, costs or tool logs. Search includes authorized thread content; results open at the matching message.
+- One centered scroll column, approximately 670 logical pixels wide; 18–20 px mobile gutters. Right-aligned user bubbles use 15 px in compact panes and 16 px in wide panes. Left-aligned replies are 1 px larger. Both use roughly 1.5 line spacing. Keep the header quiet. No persistent task list, token counts, costs or tool logs. Search includes authorized thread content; results open at the matching message.
 - Pin the translucent rounded composer above the keyboard and safe area. Grow to one third of the usable viewport, then scroll internally. Preserve separate drafts per view. Enter sends on desktop, Shift+Enter inserts a newline; never submit during IME composition. Mobile Return inserts a newline. Show Send for content, including attachment-only input. Support file/photo selection, paste, drop, preview, removal and upload retry. Show only working controls. Dictation and Live are separate later features.
 - Render streaming text and Markdown, including selectable code with copy, links, lists, tables and images. Preserve the reading anchor during pagination and reflow. Follow new output only while at the bottom; otherwise offer a jump to latest. Keep input available during errors and reconnects. Show pending, failed and retry states without silently resending an uncertain action.
-- Dark: Catppuccin Macchiato, base `#24273a`, text `#cad3f5`, bubble `#363a4f`, composer `#1e2030`, links `#91d7e3`. Light: Catppuccin Latte, base `#eff1f5`, text `#4c4f69`, bubble `#ccd0da`, links `#1e66f5`. Support system appearance. Deferred built-in Horizon scene (item 1): distant layered forest, mountains, sky and slowly shifting light at the margins. Keep the text area calm and readable.
+- Dark: Horizon neutral base `#161616`, text `#fafafa`, user bubble `#3e639e`, assistant bubble `#252525`, composer `#252525`, Send `#fafafa`. Light: Horizon Light, base `#eff1f5`, text `#4c4f69`, user bubble `#d6dfea`, assistant bubble `#e6e9ef`, Send `#4c4f69`. Support system appearance. Deferred built-in Horizon scene (item 1): distant layered forest, mountains, sky and slowly shifting light at the margins. Keep the text area calm and readable.
 
 ### Blob is the speaker, not a button
 
-Render **one** soft blue, gently deforming character below the latest assistant response, after any thread link, left-aligned with the text. Use a roughly 64 px drawing area with a 40 px visible body. Gradient: `#cad3f5`, `#91d7e3`, `#8aadf4`, `#7dc4e4`; capsule eyes `#1e2030`, translucent cheeks `#f5bde6`. No mouth. No pinned copy in the header or composer.
+Render **one** soft blue, gently deforming character below the latest assistant response, after any thread link, left-aligned with the text. Use a roughly 64 px drawing area with a 40 px visible body. Gradient: `#fafafa`, `#91d7e3`, `#8aadf4`, `#7dc4e4`; capsule eyes `#1e2030`, translucent cheeks `#f5bde6`. No mouth. No pinned copy in the header or composer.
 
 | Event | Behavior |
 | --- | --- |

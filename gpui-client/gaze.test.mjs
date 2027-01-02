@@ -12,6 +12,7 @@ for(const engine of [chromium,webkit])test(`steady upper-right gaze and multilin
   await page.route('http://localhost/**',route=>{
     const path=new URL(route.request().url()).pathname
     if(path==='/')return route.fulfill({contentType:'text/html',body:html.replace('<html ','<html data-horizon ')})
+    if(path==='/i18n.js')return route.fulfill({path:new URL('./web/i18n.js',import.meta.url).pathname})
     if(path==='/start.js')return route.fulfill({path:new URL('./web/start.js',import.meta.url).pathname})
     const body=path==='/portable.js'?`export function start(){
       document.body.append(document.createElement('canvas'))
