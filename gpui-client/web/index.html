@@ -145,7 +145,18 @@ main:focus-visible{outline-offset:-3px}
 .markdown :is(ul,ol){padding-left:1.45em}.markdown blockquote{border-left:3px solid var(--edge);padding-left:1em;color:var(--soft)}
 .markdown img{display:block;max-width:100%;max-height:55dvh;object-fit:contain;border-radius:10px}
 .markdown .code-block{margin:.7em 0;overflow:hidden;border:1px solid var(--edge);border-radius:12px;background:var(--bar)}
-.markdown .code-block button{margin-left:auto;font-size:13px;color:var(--link);padding:6px 12px;user-select:none}
+.markdown .code-header{display:flex;align-items:center;font-size:13px;color:var(--link);user-select:none}
+.markdown .code-language{padding-left:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.markdown .code-block button{margin-left:auto;font:inherit;color:inherit;padding:6px 12px;flex:none}
+.markdown .code-block{--kw:#cba6f7;--fn:#89b4fa;--str:#a6e3a1;--num:#fab387;--op:#89dceb;--err:#f38ba8}
+@media(prefers-color-scheme:light){.markdown .code-block{--kw:#8839ef;--fn:#1e66f5;--str:#33751b;--num:#ac4900;--op:#087287;--err:#d20f39}}
+.syntax-kwd,.syntax-section{color:var(--kw)}
+.syntax-func,.syntax-class{color:var(--fn)}
+.syntax-str,.syntax-insert{color:var(--str)}
+.syntax-num,.syntax-bool,.syntax-type{color:var(--num)}
+.syntax-oper,.syntax-esc{color:var(--op)}
+.syntax-var,.syntax-err,.syntax-deleted{color:var(--err)}
+.syntax-cmnt{color:var(--soft)}
 .markdown .code-block pre{border:0;margin:0;padding-top:0}
 .markdown code,.markdown pre{background:var(--bar);border-radius:5px;padding:.13em .3em;font: .9em/1.5 "Medeo Mono",ui-monospace,monospace}
 .markdown pre,.markdown table{display:block;overflow-x:auto}.markdown pre{white-space:pre;padding:12px;border:1px solid var(--edge);border-radius:12px}.markdown pre code{font:inherit;background:none;padding:0}

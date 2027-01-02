@@ -12,10 +12,44 @@ function attachmentImage(href) {
   const match = /^([^/]+)\/attachments\/\d+\/(?:tool_)?images\/\d+$/.exec(path)
   if(match && uuid.test(match[1])) return url.href
 }
-function codeBlock(text) {
+const languages = new Map()
+for(const entry of [
+  'Python py python3', 'JavaScript js jsx mjs', 'TypeScript ts tsx', 'Rust rs',
+  'Bash bash sh shell zsh', 'HTML html', 'CSS css', 'XML xml svg', 'JSON json',
+  'SQL sql', 'YAML yaml yml', 'TOML toml', 'Markdown md', 'Dockerfile docker',
+  'C c', 'Java java', 'Go go golang', 'Lua lua', 'Perl pl', 'Diff diff patch',
+  'Makefile make', 'Assembly asm', 'CSV csv', 'HTTP http', 'INI ini', 'Regex regex'
+]) {
+  const [name,grammar,...aliases]=entry.split(' ')
+  for(const key of [name.toLowerCase(),grammar,...aliases]) languages.set(key,{name,grammar})
+}
+async function highlight(code,text,grammar) {
+  const {tokenize}=await import('./syntax.js')
+  if(!code.isConnected) return
+  const fragment=document.createDocumentFragment()
+  await tokenize(text,grammar,(part,type)=>{
+    if(!type) return fragment.append(part)
+    const token=element('span',part)
+    token.className='syntax-'+type
+    fragment.append(token)
+  })
+  if(fragment.textContent===text) code.replaceChildren(fragment)
+}
+function codeBlock(text,info='') {
   const block = element('div'), pre = element('pre')
   block.className = 'code-block'
-  pre.append(element('code',text))
+  const header=element('div'), code=element('code',text)
+  header.className='code-header'
+  pre.append(code)
+  const key=info.trim().split(/\s+/,1)[0]
+  if(/^[\w#+.-]{1,32}$/.test(key)) {
+    const language=languages.get(key.toLowerCase())
+    const label=element('span',language?.name??key)
+    label.className='code-language'
+    header.append(label)
+    // Keep plain text available while loading, on failure and for large pastes.
+    if(language && text.length<=32768) highlight(code,text,language.grammar).catch(()=>{})
+  }
   let timer
   const copy = button('Копировать код',async()=>{
     try {
@@ -26,7 +60,8 @@ function codeBlock(text) {
     timer = setTimeout(()=>copy.textContent='Копировать код',2000)
   })
   copy.setAttribute('aria-live','polite')
-  block.append(copy,pre)
+  header.append(copy)
+  block.append(header,pre)
   return block
 }
 function markdown(root, source, cues) {
@@ -68,7 +103,7 @@ function markdown(root, source, cues) {
         continue
       }
       if(t.type==='code') {
-        parent.append(codeBlock(t.text))
+        parent.append(codeBlock(t.text,t.lang))
         if(start>=0) cursor=start+t.raw.length
         continue
       }

@@ -874,6 +874,7 @@ async fn horizon_asset(Path(file): Path<String>) -> Response {
         "start.js" => asset!("start.js"),
         "horizon.js" => asset!("horizon.js"),
         "marked.js" => asset!("marked.js"),
+        "syntax.js" => asset!("syntax.js"),
         "portable.js" => asset!("portable.js"),
         "transport.js" => asset!("transport.js"),
         "MedeoMonoVariable-Italic.woff2" => asset!("MedeoMonoVariable-Italic.woff2"),

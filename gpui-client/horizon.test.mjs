@@ -265,7 +265,7 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
     const streaming=[live,approval].find(run=>pathname===`/api/chat/sessions/${run.session_id}/events`)
     if(streaming) {
       res.writeHead(200,{'Content-Type':'text/event-stream'})
-      return res.write(`data: ${JSON.stringify({...streaming,type:'snapshot',busy:true,revision:1,live:{current:{text:streaming===live?'Partial reply':actions.length?'Partial branch reply':''}}})}\n\n`)
+      return res.write(`data: ${JSON.stringify({...streaming,type:'snapshot',busy:true,revision:1,live:{current:{text:streaming===live?'Partial reply\n\n```python\nprint("Привет")' :actions.length?'Partial branch reply':''}}})}\n\n`)
     }
     if(req.method==='POST' && pathname.endsWith('/stop')) {
       stops.push(pathname)
@@ -326,6 +326,17 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   assert.equal(await page.locator('article a[href^="javascript:"]').count(),0)
   const copy=page.getByRole('button',{name:'Копировать код',exact:true})
   assert.equal(await copy.count(),2)
+  const blocks=page.locator('article .code-block')
+  assert.equal(await blocks.first().locator('.code-language').allTextContents().then(a=>a.join()),'JavaScript')
+  assert.equal(await blocks.last().locator('.code-language,code span').count(),0)
+  const keyword=blocks.first().locator('code span').first()
+  await keyword.waitFor()
+  assert.equal(await keyword.textContent(),'if')
+  for(const colorScheme of ['dark','light']) {
+    await page.emulateMedia({colorScheme})
+    assert.ok(await keyword.evaluate(el=>getComputedStyle(el).color!==getComputedStyle(el.parentNode).color))
+  }
+  await page.emulateMedia({colorScheme:null})
   await copy.last().click()
   await page.waitForFunction(()=>window.copied==='second')
   await copy.first().press('Enter')
@@ -469,6 +480,10 @@ test('daily use: history, targeted stop, direct main send, uploads, reconnect, r
   await msg.fill('')
   await poll()
   await page.locator('#app [data-streaming]').waitFor()
+  const liveCode=page.locator('#app [data-streaming] .code-block')
+  await liveCode.getByText('Python',{exact:true}).waitFor()
+  await liveCode.locator('code span').first().waitFor()
+  assert.equal(await liveCode.locator('code').textContent(),'print("Привет")')
   assert.equal(await page.locator('#app [data-streaming] .branch-author').count(),0)
   await click('Остановить ответ')
   await page.getByRole('button',{name:'Остановить ответ'}).waitFor({state:'hidden'})

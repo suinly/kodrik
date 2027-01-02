@@ -5646,7 +5646,13 @@ async fn horizon_browser_login_and_assets() {
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()["content-type"], mime);
     }
-    for file in ["start.js", "portable.js", "transport.js", "horizon.js"] {
+    for file in [
+        "start.js",
+        "portable.js",
+        "transport.js",
+        "horizon.js",
+        "syntax.js",
+    ] {
         let response = f.client.get(format!("{url}{file}")).send().await.unwrap();
         assert_eq!(response.status(), 200);
         assert!(
